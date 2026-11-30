@@ -660,6 +660,11 @@ build\windows\Release\gaussian_splatting_handle_vk_win.exe
 
 The `common/` and `openxr_includes/` directories are also used by other DisplayXR demos — content is synchronized from the DisplayXR runtime source tree on each release tag.
 
+## Credits
+
+Sample scene and icon: "butterfly" Gaussian splat, from the examples of the Spark renderer (sparkjs.dev). Author and licence: TODO.
+Full credits: [docs/CREDITS.md](docs/CREDITS.md).
+
 ## License
 
 Apache-2.0 — see `LICENSE`. (Vendored OpenXR extension headers under

@@ -116,9 +116,14 @@ ShowUninstDetails show
 
 !define MUI_ABORTWARNING
 
-; Installer / wizard / uninstaller icon — the demo's own (rounded) app logo.
+; Installer / wizard / uninstaller icon + wizard artwork — DisplayXR icon v3.
 !define MUI_ICON   "${SOURCE_DIR}\windows\displayxr\icon.ico"
-!define MUI_UNICON "${SOURCE_DIR}\windows\displayxr\icon.ico"
+!define MUI_UNICON "${SOURCE_DIR}\windows\displayxr\icon_uninstall.ico"
+!define MUI_HEADERIMAGE
+!define MUI_HEADERIMAGE_RIGHT
+!define MUI_HEADERIMAGE_BITMAP "${SOURCE_DIR}\installer\assets\nsis_header.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP   "${SOURCE_DIR}\installer\assets\nsis_welcome.bmp"
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP "${SOURCE_DIR}\installer\assets\nsis_welcome.bmp"
 !define MUI_WELCOMEPAGE_TITLE "DisplayXR Gaussian Splat Demo Setup"
 !define MUI_WELCOMEPAGE_TEXT "This will install the Gaussian Splat reference demo for the DisplayXR runtime.$\r$\n$\r$\nThe DisplayXR runtime must be installed first."
 
