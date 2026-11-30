@@ -104,6 +104,17 @@ ShowUninstDetails show
     Abort
 !macroend
 
+; Older releases installed the launcher icons as icon.png / icon_sbs.png in
+; the shared %ProgramData%\DisplayXR\apps\. remove_legacy_icons.ps1 deletes
+; one only if its hash matches an icon this demo shipped AND no other app's
+; manifest references it; otherwise it is left in place.
+!macro RemoveLegacyIcons
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\remove_legacy_icons.ps1" "${SOURCE_DIR}\installer\remove_legacy_icons.ps1"
+    nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\remove_legacy_icons.ps1" -AppsDir "$APPDATA\DisplayXR\apps" -OwnManifest gaussian_splatting.displayxr.json'
+    Pop $1
+!macroend
+
 ; Minimum runtime version. Bumped to 1.3.0 with the Ctrl+T transparent-bg
 ; toggle: the demo now creates the HWND with WS_EX_NOREDIRECTIONBITMAP and the
 ; session with transparentBackgroundEnabled=XR_TRUE unconditionally, which
@@ -214,9 +225,11 @@ Section "Gaussian Splat Demo" SecDemo
     SetOutPath "$APPDATA\DisplayXR\apps"
 
     ; Manifest + icons live together; icon paths inside the manifest are
-    ; resolved relative to the manifest file (per spec §2.3).
-    File "${SOURCE_DIR}\windows\displayxr\icon.png"
-    File "${SOURCE_DIR}\windows\displayxr\icon_sbs.png"
+    ; resolved relative to the manifest file (per spec §2.3). Per-app icon
+    ; names — the apps dir is shared by every registered DisplayXR app, so a
+    ; generic icon.png / icon_sbs.png collides with another app's.
+    File "${SOURCE_DIR}\windows\displayxr\gaussian_splatting_icon.png"
+    File "${SOURCE_DIR}\windows\displayxr\gaussian_splatting_icon_sbs.png"
 
     ; Generate the manifest with an absolute exe_path pointing at the
     ; install dir we just populated. We can't reuse the in-tree sidecar
@@ -230,8 +243,8 @@ Section "Gaussian Splat Demo" SecDemo
     FileWrite $0 '  "category": "demo",$\r$\n'
     FileWrite $0 '  "display_mode": "auto",$\r$\n'
     FileWrite $0 '  "description": "Interactive viewer for 3D Gaussian Splatting scenes (.spz / .ply). Drag-and-drop a scene or press L to load. Bundled with a butterfly demo scene.",$\r$\n'
-    FileWrite $0 '  "icon": "icon.png",$\r$\n'
-    FileWrite $0 '  "icon_3d": "icon_sbs.png",$\r$\n'
+    FileWrite $0 '  "icon": "gaussian_splatting_icon.png",$\r$\n'
+    FileWrite $0 '  "icon_3d": "gaussian_splatting_icon_sbs.png",$\r$\n'
     FileWrite $0 '  "icon_3d_layout": "sbs-lr",$\r$\n'
     ; Use forward slashes in exe_path so the JSON parses with any strict
     ; library — the manifest spec accepts either separator and normalizes.
@@ -239,6 +252,11 @@ Section "Gaussian Splat Demo" SecDemo
     FileWrite $0 '  "exe_path": "$1/gaussian_splatting_handle_vk_win.exe"$\r$\n'
     FileWrite $0 '}$\r$\n'
     FileClose $0
+
+    ; Upgrade from a release that installed the generic icon.png /
+    ; icon_sbs.png: remove them, but only when they are provably this demo's
+    ; (SHA-256 of an icon we shipped) and no other app's manifest uses them.
+    !insertmacro RemoveLegacyIcons
 
     ; Registry breadcrumbs.
     SetRegView 64
@@ -317,8 +335,11 @@ Section "Uninstall"
     ; /REBOOTOK schedules deletion on next reboot if the file is still locked
     ; at uninstall time (belt-and-suspenders on top of the taskkill above).
     Delete /REBOOTOK "$APPDATA\DisplayXR\apps\gaussian_splatting.displayxr.json"
-    Delete /REBOOTOK "$APPDATA\DisplayXR\apps\icon.png"
-    Delete /REBOOTOK "$APPDATA\DisplayXR\apps\icon_sbs.png"
+    Delete /REBOOTOK "$APPDATA\DisplayXR\apps\gaussian_splatting_icon.png"
+    Delete /REBOOTOK "$APPDATA\DisplayXR\apps\gaussian_splatting_icon_sbs.png"
+    ; Generic names left by an older release (normally already removed by
+    ; the upgrade). Same ownership rule as the installer — never by name alone.
+    !insertmacro RemoveLegacyIcons
     RMDir "$APPDATA\DisplayXR\apps"
 
     ; Remove install dir contents.
