@@ -101,6 +101,12 @@ exec "\$DIR/$BINARY" "\$@"
 EOF
 chmod 0755 "$STAGE/usr/bin/$PKG"
 
+# Menu icon (DisplayXR icon v3) into the hicolor theme, named after the package.
+for sz in 16 22 24 32 48 64 128 256 512; do
+  install -D -m 0644 "$ROOT/linux/hicolor/${sz}x${sz}/apps/$PKG.png" \
+    "$STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps/$PKG.png"
+done
+
 # Desktop menu entry.
 cat > "$STAGE/usr/share/applications/$PKG.desktop" <<EOF
 [Desktop Entry]
@@ -108,6 +114,7 @@ Type=Application
 Name=$DISPLAY_NAME
 Comment=$DESCRIPTION
 Exec=$PKG
+Icon=$PKG
 Terminal=false
 Categories=$DESKTOP_CATEGORIES
 EOF
