@@ -29,8 +29,8 @@ set "REPO_ROOT=%~dp0.."
 for %%I in ("%REPO_ROOT%") do set "REPO_ROOT=%%~fI"
 set "BUILD_DIR=%REPO_ROOT%\build\windows"
 set "EXE_PATH=%BUILD_DIR%\gaussian_splatting_handle_vk_win.exe"
-set "ICON_PNG=%BUILD_DIR%\icon.png"
-set "ICON_SBS=%BUILD_DIR%\icon_sbs.png"
+set "ICON_PNG=%BUILD_DIR%\gaussian_splatting_icon.png"
+set "ICON_SBS=%BUILD_DIR%\gaussian_splatting_icon_sbs.png"
 
 set "TARGET_DIR=%LOCALAPPDATA%\DisplayXR\apps"
 set "MANIFEST_PATH=%TARGET_DIR%\gaussian_splatting-dev.displayxr.json"
@@ -50,8 +50,8 @@ if not exist "%TARGET_DIR%" mkdir "%TARGET_DIR%"
 
 REM Copy icons next to the manifest (icon paths in the manifest are
 REM resolved relative to the manifest file per spec ?2.3).
-if exist "%ICON_PNG%" copy /y "%ICON_PNG%" "%TARGET_DIR%\icon.png" >nul
-if exist "%ICON_SBS%" copy /y "%ICON_SBS%" "%TARGET_DIR%\icon_sbs.png" >nul
+if exist "%ICON_PNG%" copy /y "%ICON_PNG%" "%TARGET_DIR%\gaussian_splatting_icon.png" >nul
+if exist "%ICON_SBS%" copy /y "%ICON_SBS%" "%TARGET_DIR%\gaussian_splatting_icon_sbs.png" >nul
 
 REM Forward slashes in exe_path (spec accepts either; fwd slashes parse
 REM cleanly with strict JSON readers).
@@ -65,8 +65,8 @@ set "EXE_FWD=%EXE_PATH:\=/%"
     echo   "category": "demo",
     echo   "display_mode": "auto",
     echo   "description": "DEV BUILD: Interactive viewer for 3D Gaussian Splatting scenes (.spz / .ply). Drag-and-drop a scene or press L to load.",
-    echo   "icon": "icon.png",
-    echo   "icon_3d": "icon_sbs.png",
+    echo   "icon": "gaussian_splatting_icon.png",
+    echo   "icon_3d": "gaussian_splatting_icon_sbs.png",
     echo   "icon_3d_layout": "sbs-lr",
     echo   "exe_path": "%EXE_FWD%"
     echo }
@@ -82,8 +82,8 @@ REM --- Unregister -------------------------------------------------------------
 
 :unregister
 if exist "%MANIFEST_PATH%" del /f /q "%MANIFEST_PATH%"
-if exist "%TARGET_DIR%\icon.png" del /f /q "%TARGET_DIR%\icon.png"
-if exist "%TARGET_DIR%\icon_sbs.png" del /f /q "%TARGET_DIR%\icon_sbs.png"
+if exist "%TARGET_DIR%\gaussian_splatting_icon.png" del /f /q "%TARGET_DIR%\gaussian_splatting_icon.png"
+if exist "%TARGET_DIR%\gaussian_splatting_icon_sbs.png" del /f /q "%TARGET_DIR%\gaussian_splatting_icon_sbs.png"
 echo [dev_register] Removed dev manifest. Shell will fall back to
 echo any %%ProgramData%% entry on next workspace activation.
 exit /b 0
