@@ -983,7 +983,7 @@ static bool CreateMacOSWindow(uint32_t width, uint32_t height, int32_t screenLef
                        NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable;
     g_window = [[NSWindow alloc] initWithContentRect:frame
         styleMask:style backing:NSBackingStoreBuffered defer:NO];
-    [g_window setTitle:@"DisplayXR Gaussian Splat Viewer Demo"];
+    [g_window setTitle:@"DXR Splat Viewer"];
     [g_window setDelegate:delegate];
     // Non-opaque window + clear background brush are required for the
     // transparent-bg path (Ctrl+T): the runtime's Metal compositor sets the
@@ -1671,7 +1671,7 @@ static bool InitializeOpenXR(AppXrSession& xr) {
              xr.cursorDepthSpecVersion);
 
     XrInstanceCreateInfo ci = {XR_TYPE_INSTANCE_CREATE_INFO};
-    strncpy(ci.applicationInfo.applicationName, "DisplayXR Gaussian Splat Viewer", sizeof(ci.applicationInfo.applicationName));
+    strncpy(ci.applicationInfo.applicationName, "DXR Splat Viewer", sizeof(ci.applicationInfo.applicationName));
     ci.applicationInfo.applicationVersion = 1;
     strncpy(ci.applicationInfo.engineName, "None", sizeof(ci.applicationInfo.engineName));
     ci.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
@@ -1781,7 +1781,7 @@ static bool CreateVulkanInstance(AppXrSession& xr, VkInstance& vkInstance) {
 
     VkApplicationInfo ai = {};
     ai.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    ai.pApplicationName = "DisplayXR Gaussian Splat Viewer";
+    ai.pApplicationName = "DXR Splat Viewer";
     ai.apiVersion = VK_API_VERSION_1_2;
     VkInstanceCreateInfo ci = {};
     ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -2642,7 +2642,7 @@ int main(int argc, char** argv) {
     signal(SIGINT, SignalHandler);
     signal(SIGTERM, SignalHandler);
 
-    LOG_INFO("=== SR 3DGS OpenXR + External macOS Window ===");
+    LOG_INFO("=== DXR Splat Viewer (Vulkan) + External macOS Window ===");
 
     // Drift guard: assert the view/unproject/orientation conventions are
     // self-consistent (round-trip + +NDC→+world). A non-zero result means the

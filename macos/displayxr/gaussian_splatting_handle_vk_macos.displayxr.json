@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "gaussiansplat",
-  "name": "Gaussian Splat Viewer",
+  "name": "Splat Viewer",
   "type": "3d",
   "category": "demo",
   "display_mode": "auto",

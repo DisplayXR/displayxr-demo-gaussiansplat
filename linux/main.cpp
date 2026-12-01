@@ -818,7 +818,7 @@ static bool InitializeOpenXR(AppXrSession& xr, DxrWindowBackend requestedBackend
     LOG_INFO("XR_DXR_workspace_client_input: %s", hasWorkspaceInput ? "ENABLED" : "NOT FOUND");
 
     XrInstanceCreateInfo ci = {XR_TYPE_INSTANCE_CREATE_INFO};
-    strncpy(ci.applicationInfo.applicationName, "DisplayXR Gaussian Splat Viewer",
+    strncpy(ci.applicationInfo.applicationName, "DXR Splat Viewer",
             sizeof(ci.applicationInfo.applicationName) - 1);
     ci.applicationInfo.applicationVersion = 1;
     strncpy(ci.applicationInfo.engineName, "None", sizeof(ci.applicationInfo.engineName) - 1);
@@ -920,7 +920,7 @@ static bool CreateVulkanInstance(AppXrSession& xr, VkInstance& vkInstance) {
 
     VkApplicationInfo ai = {};
     ai.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    ai.pApplicationName = "DisplayXR Gaussian Splat Viewer";
+    ai.pApplicationName = "DXR Splat Viewer";
     ai.apiVersion = VK_API_VERSION_1_2;
     VkInstanceCreateInfo ci = {};
     ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -1306,7 +1306,7 @@ static bool CreateAppWindow(AppXrSession& xr) {
     desc.panel_height = (uint32_t)prh;
     // --title is a SUFFIX, never a replacement (Windows CreateAppWindow).
     static std::string s_title;
-    s_title = "DisplayXR Gaussian Splat Viewer";
+    s_title = "DXR Splat Viewer";
     if (!g_launch.title.empty()) s_title += " - " + g_launch.title;
     desc.title = s_title.c_str();
     desc.app_id = "com.displayxr.gaussiansplat";
@@ -1770,7 +1770,7 @@ int main(int argc, char** argv) {
     signal(SIGINT, SignalHandler);
     signal(SIGTERM, SignalHandler);
 
-    LOG_INFO("=== DisplayXR Gaussian Splat Viewer (Vulkan, Linux) ===");
+    LOG_INFO("=== DXR Splat Viewer (Vulkan, Linux) ===");
 
     // Command line. The shared grammar is displayxr-common's launch-args parser
     // — the same one the Windows and macOS arms use, so `--vh=`, `--src=` and a

@@ -1,4 +1,4 @@
-# DisplayXR Demo — Gaussian Splatting
+# DXR Splat Viewer
 
 Real-time 3D Gaussian Splatting viewer for glasses-free 3D displays, built on the DisplayXR runtime via OpenXR with Vulkan. Loads `.spz`, `.ply` and `.sog` files, renders with asymmetric per-eye Kooima projection for the full stereo/multiview experience.
 
@@ -11,7 +11,7 @@ Two framing models, chosen by scene type — an object-centric scene is fitted t
 Prebuilt binaries are attached to every [release](https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases):
 
 - **Windows** — `gaussian_splatting_handle_vk_win-v<version>.zip` (unzip, run the exe next to its bundled DLLs)
-- **macOS** — `DisplayXRGaussianSplat-<version>.pkg` (double-click to install — lands at `/Applications/Gaussian Splat Viewer.app`). Requires the DisplayXR runtime `.pkg` to be installed first.
+- **macOS** — `DisplayXRGaussianSplat-<version>.pkg` (double-click to install — lands at `/Applications/DXR Splat Viewer.app`). Requires the DisplayXR runtime `.pkg` to be installed first.
 
 A test scene, `butterfly.spz`, is bundled and auto-loads at startup.
 

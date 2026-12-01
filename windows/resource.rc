@@ -21,12 +21,12 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName",      "The DisplayXR Project"
-            VALUE "FileDescription",  "SR 3DGS OpenXR Ext Vulkan Test Application"
+            VALUE "FileDescription",  "DXR Splat Viewer"
             VALUE "FileVersion",      "1.0.0.0"
             VALUE "InternalName",     "gaussian_splatting_handle_vk_win"
             VALUE "LegalCopyright",   "Copyright 2025 The DisplayXR Project and its contributors"
             VALUE "OriginalFilename", "gaussian_splatting_handle_vk_win.exe"
-            VALUE "ProductName",      "DisplayXR 3D Gaussian Splatting"
+            VALUE "ProductName",      "DXR Splat Viewer"
             VALUE "ProductVersion",   "1.0.0.0"
         END
     END

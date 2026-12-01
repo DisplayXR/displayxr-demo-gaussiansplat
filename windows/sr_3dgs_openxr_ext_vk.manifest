@@ -6,7 +6,7 @@
     name="DisplayXR.SR3DGSOpenXRExtVK"
     type="win32"
   />
-  <description>Leia SR 3DGS OpenXR Ext Vulkan Test Application</description>
+  <description>DXR Splat Viewer OpenXR Vulkan Application</description>
 
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>

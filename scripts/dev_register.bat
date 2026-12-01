@@ -60,7 +60,7 @@ set "EXE_FWD=%EXE_PATH:\=/%"
 (
     echo {
     echo   "schema_version": 1,
-    echo   "name": "Gaussian Splat Viewer (dev)",
+    echo   "name": "Splat Viewer (dev)",
     echo   "type": "3d",
     echo   "category": "demo",
     echo   "display_mode": "auto",
