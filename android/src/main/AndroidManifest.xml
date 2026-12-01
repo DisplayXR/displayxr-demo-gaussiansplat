@@ -97,7 +97,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="DisplayXR Gauss VK">
+        android:label="DXR Splat Viewer">
 
         <!--
             MainActivity is a thin Kotlin wrapper around NativeActivity

@@ -75,7 +75,7 @@ using namespace DirectX;
 static const char* APP_NAME = "gaussian_splatting_handle_vk_win";
 
 static const wchar_t* WINDOW_CLASS = L"SR3DGSOpenXRExtVKClass";
-static const wchar_t* WINDOW_TITLE = L"DisplayXR Gaussian Splat Viewer Demo";
+static const wchar_t* WINDOW_TITLE = L"DXR Splat Viewer";
 
 // HUD overlay fractions. Layer spans full window height so chrome buttons
 // can sit at the window top while the info panel anchors to the bottom-left
@@ -249,7 +249,7 @@ static void LaunchMessageBox(const std::wstring& text, UINT icon) {
         LOG_WARN("DXR_LAUNCH_QUIET=1 - dialog suppressed: %ls", text.c_str());
         return;
     }
-    MessageBoxW(nullptr, text.c_str(), L"DisplayXR Gaussian Splat Viewer", MB_OK | icon);
+    MessageBoxW(nullptr, text.c_str(), L"DXR Splat Viewer", MB_OK | icon);
 }
 
 // Toast window-space layer resources (render-thread owned after creation).
@@ -3998,7 +3998,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         MessageBox(nullptr, L"Failed to initialize logging", L"Warning", MB_OK | MB_ICONWARNING);
     }
 
-    LOG_INFO("=== SR 3DGS OpenXR Ext Vulkan Application ===");
+    LOG_INFO("=== DXR Splat Viewer (Vulkan) ===");
 
     // ── The undock launch contract ──────────────────────────────────────────
     // GetCommandLineW, not WinMain's ANSI lpCmdLine, so a non-ASCII path
@@ -4098,7 +4098,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     // already owns the scheme is left alone (type forwarding covers that).
     {
         const bool reg = dxr::EnsureViewProtocolRegistered(
-            dxr::ThisExePath(), L"DisplayXR Gaussian Splat Viewer");
+            dxr::ThisExePath(), L"DXR Splat Viewer");
         LOG_INFO("displayxr-view protocol association: %s", reg ? "usable" : "FAILED");
     }
 

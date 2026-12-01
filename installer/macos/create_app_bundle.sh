@@ -20,11 +20,11 @@
 set -e
 
 ARTIFACT_DIR="${1:?Usage: $0 <artifact-dir> [output.app]}"
-APP_BUNDLE="${2:-Gaussian Splat Viewer.app}"
+APP_BUNDLE="${2:-DXR Splat Viewer.app}"
 BINARY_NAME="gaussian_splatting_handle_vk_macos"
 VERSION="${DISPLAYXR_VERSION:-1.0.0}"
 
-BUNDLE_DISPLAY_NAME="Gaussian Splat Viewer"
+BUNDLE_DISPLAY_NAME="DXR Splat Viewer"
 BUNDLE_ID="com.displayxr.gaussiansplat"
 
 if [ ! -f "$ARTIFACT_DIR/bin/$BINARY_NAME" ]; then

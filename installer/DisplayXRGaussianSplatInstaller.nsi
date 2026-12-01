@@ -1,4 +1,4 @@
-; DisplayXR Gaussian Splat Demo — Windows Installer
+; DXR Splat Viewer — Windows Installer
 ; Copyright 2026, DisplayXR
 ; SPDX-License-Identifier: Apache-2.0
 ;
@@ -62,7 +62,7 @@
 ;--------------------------------
 ; General
 
-Name "DisplayXR Gaussian Splat Demo ${VERSION}"
+Name "DXR Splat Viewer ${VERSION}"
 !ifdef INNER
     ; Throwaway inner installer: only emits the uninstaller to %TEMP%.
     OutFile "$%TEMP%\DisplayXRGaussianSplatSetup_inner.exe"
@@ -135,8 +135,8 @@ ShowUninstDetails show
 !define MUI_HEADERIMAGE_BITMAP "${SOURCE_DIR}\installer\assets\nsis_header.bmp"
 !define MUI_WELCOMEFINISHPAGE_BITMAP   "${SOURCE_DIR}\installer\assets\nsis_welcome.bmp"
 !define MUI_UNWELCOMEFINISHPAGE_BITMAP "${SOURCE_DIR}\installer\assets\nsis_welcome.bmp"
-!define MUI_WELCOMEPAGE_TITLE "DisplayXR Gaussian Splat Demo Setup"
-!define MUI_WELCOMEPAGE_TEXT "This will install the Gaussian Splat reference demo for the DisplayXR runtime.$\r$\n$\r$\nThe DisplayXR runtime must be installed first."
+!define MUI_WELCOMEPAGE_TITLE "DXR Splat Viewer Setup"
+!define MUI_WELCOMEPAGE_TEXT "This will install DXR Splat Viewer for the DisplayXR runtime.$\r$\n$\r$\nThe DisplayXR runtime must be installed first."
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -189,7 +189,7 @@ FunctionEnd
 ;--------------------------------
 ; Install
 
-Section "Gaussian Splat Demo" SecDemo
+Section "DXR Splat Viewer" SecDemo
     SectionIn RO
 
     ; Match the runtime installer's 64-bit registry view so HKLM keys land
@@ -238,7 +238,7 @@ Section "Gaussian Splat Demo" SecDemo
     FileOpen $0 "$APPDATA\DisplayXR\apps\gaussian_splatting.displayxr.json" w
     FileWrite $0 '{$\r$\n'
     FileWrite $0 '  "schema_version": 1,$\r$\n'
-    FileWrite $0 '  "name": "Gaussian Splat Viewer",$\r$\n'
+    FileWrite $0 '  "name": "Splat Viewer",$\r$\n'
     FileWrite $0 '  "type": "3d",$\r$\n'
     FileWrite $0 '  "category": "demo",$\r$\n'
     FileWrite $0 '  "display_mode": "auto",$\r$\n'
@@ -276,7 +276,7 @@ Section "Gaussian Splat Demo" SecDemo
     WriteUninstaller "$INSTDIR\Uninstall.exe"
 !endif
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\DisplayXRGaussianSplat" \
-        "DisplayName" "DisplayXR Gaussian Splat Demo"
+        "DisplayName" "DXR Splat Viewer"
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\DisplayXRGaussianSplat" \
         "UninstallString" "$\"$INSTDIR\Uninstall.exe$\""
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\DisplayXRGaussianSplat" \
@@ -303,10 +303,22 @@ Section "Gaussian Splat Demo" SecDemo
         "EstimatedSize" "$0"
 SectionEnd
 
-Section "Start Menu Shortcut" SecShortcut
+Section "Shortcuts" SecShortcut
     SetShellVarContext all
+    ; Shortcut working dir = $OUTPATH at CreateShortCut time; pin it to the
+    ; install dir so the Start-menu and desktop shortcuts match.
+    SetOutPath "$INSTDIR"
+    ; Pre-rename name (before "DXR Splat Viewer"): an upgrade would otherwise leave
+    ; the old .lnk behind next to the new one.
+    Delete "$SMPROGRAMS\DisplayXR\Gaussian Splat Viewer.lnk"
+    Delete "$DESKTOP\Gaussian Splat Viewer.lnk"
     CreateDirectory "$SMPROGRAMS\DisplayXR"
-    CreateShortCut "$SMPROGRAMS\DisplayXR\Gaussian Splat Viewer.lnk" \
+    CreateShortCut "$SMPROGRAMS\DisplayXR\DXR Splat Viewer.lnk" \
+        "$INSTDIR\gaussian_splatting_handle_vk_win.exe" "" \
+        "$INSTDIR\gaussian_splatting_handle_vk_win.exe" 0
+    ; Desktop shortcut. All-users context, so it lands on the Public desktop
+    ; (matches the HKLM install and the all-users Start-menu entry).
+    CreateShortCut "$DESKTOP\DXR Splat Viewer.lnk" \
         "$INSTDIR\gaussian_splatting_handle_vk_win.exe" "" \
         "$INSTDIR\gaussian_splatting_handle_vk_win.exe" 0
 SectionEnd
@@ -350,8 +362,11 @@ Section "Uninstall"
     RMDir "$INSTDIR"
     RMDir "$PROGRAMFILES64\DisplayXR\Demos"
 
-    ; Start menu shortcut.
+    ; Start-menu + desktop shortcuts (current name and the pre-rename name).
+    Delete "$SMPROGRAMS\DisplayXR\DXR Splat Viewer.lnk"
     Delete "$SMPROGRAMS\DisplayXR\Gaussian Splat Viewer.lnk"
+    Delete "$DESKTOP\DXR Splat Viewer.lnk"
+    Delete "$DESKTOP\Gaussian Splat Viewer.lnk"
     ; Don't RMDir $SMPROGRAMS\DisplayXR — the runtime's own shortcuts may
     ; still live there.
 
@@ -392,9 +407,9 @@ SectionEnd
 ; Version metadata
 
 VIProductVersion "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}.0"
-VIAddVersionKey "ProductName" "DisplayXR Gaussian Splat Demo"
+VIAddVersionKey "ProductName" "DXR Splat Viewer"
 VIAddVersionKey "CompanyName" "DisplayXR"
 VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 DisplayXR"
-VIAddVersionKey "FileDescription" "DisplayXR Gaussian Splat Demo Installer"
+VIAddVersionKey "FileDescription" "DXR Splat Viewer Installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"

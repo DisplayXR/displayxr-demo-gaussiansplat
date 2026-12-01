@@ -26,7 +26,9 @@
 APP="gauss"                                         # short id (dir + component)
 PKG="displayxr-gaussiansplat"                       # .deb package + wrapper name
 REPO_SLUG="displayxr-demo-gaussiansplat"            # GitHub repo (Homepage)
-DISPLAY_NAME="DisplayXR Gaussian Splat Viewer"
+DISPLAY_NAME="DXR Splat Viewer"
+GENERIC_NAME="Gaussian Splat Viewer"               # .desktop GenericName= (plain description)
+KEYWORDS="DisplayXR;DXR;3D;Gaussian;splat;splatting;3DGS;viewer;"
 DESCRIPTION="Real-time 3D Gaussian splat (.spz/.ply) viewer for glasses-free 3D displays."
 BINARY="gaussian_splatting_handle_vk_linux"         # build/linux/<BINARY>
 DESKTOP_CATEGORIES="Graphics;Viewer;"
@@ -112,6 +114,8 @@ cat > "$STAGE/usr/share/applications/$PKG.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=$DISPLAY_NAME
+GenericName=$GENERIC_NAME
+Keywords=$KEYWORDS
 Comment=$DESCRIPTION
 Exec=$PKG
 Icon=$PKG
