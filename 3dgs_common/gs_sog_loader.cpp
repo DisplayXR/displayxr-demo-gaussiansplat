@@ -17,7 +17,15 @@
  *      key-scanners already in the platform mains cannot express; this one is
  *      ~200 lines and refuses depth/size abuse rather than recursing forever.
  *   3. the texel decode itself, a straight port of splat-transform's
- *      `readSogSourceV2`.
+ *      `readSogSourceV2`, which reads both SOG version 2 and version 3.
+ *
+ * Version 3 (splat-transform 3.x, PlayCanvas engine 2.24.1+) keeps v2's
+ * planes, file layout and codebooks and changes three encodings:
+ *   - quats: a 24-bit exponential map in RGB (alpha unused), not the
+ *     smallest-three + tag of v2;
+ *   - opacity (sh0 alpha): `A = (b / 204)^2`, which reaches 1.5625 at b=255,
+ *     not v2's linear `b / 255`;
+ *   - shN labels: a 24-bit palette index (R | G<<8 | B<<16), not 16-bit.
  *
  * The decoded attributes are staged in a `spz::GaussianCloud` and righted with
  * `convertCoordinates(RDF, RUB)` — the exact call the SPZ loader makes for a
@@ -482,11 +490,72 @@ void UnpackQuat(uint8_t px, uint8_t py, uint8_t pz, uint8_t tag, float wxyz[4]) 
     wxyz[maxComp] = std::sqrt(t > 0.0f ? t : 0.0f);
 }
 
+//! SOG v3: decode a 24-bit exponential-map quaternion into wxyz[4]. Port of
+//! splat-transform's decodeQuatExpMap (and PlayCanvas's v3 getRotation): the
+//! three bytes are a rotation vector p in [-1, 1]^3 scaled so |p| = 1 is a
+//! half-turn, which also makes w = cos(pi/2 |p|) >= 0 by construction.
+void DecodeQuatExpMap(uint8_t a, uint8_t b, uint8_t c, float wxyz[4]) {
+    const float px = ((float)a - 128.0f) / 127.0f;
+    const float py = ((float)b - 128.0f) / 127.0f;
+    const float pz = ((float)c - 128.0f) / 127.0f;
+    const float r = std::sqrt(px * px + py * py + pz * pz);
+    const float halfPi = 1.57079632679489662f;
+    const float t = halfPi * r;
+    const float k = r > 1.0e-12f ? std::sin(t) / r : halfPi;
+    wxyz[0] = std::cos(t);
+    wxyz[1] = px * k;
+    wxyz[2] = py * k;
+    wxyz[3] = pz * k;
+}
+
+//! SOG v3 opacity byte: A = (b / 204)^2 (splat-transform's decodeOpacityByte).
+//! Byte 204 is exactly 1; larger bytes encode an over-unity opacity, which
+//! this renderer's logit/sigmoid round trip clamps just below 1.
+float DecodeOpacityByteV3(uint8_t b) {
+    const float s = (float)b / 204.0f;
+    return s * s;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 5. The optional `camera` block
 // ─────────────────────────────────────────────────────────────────────────────
 
-//! Fill `out` from meta.json's optional top-level `camera` object.
+//! Highest `extras.displayxr.version` this build understands.
+constexpr int kDxrExtrasVersionMax = 1;
+
+//! Where the camera block lives. SOG v3 bundles written by the DisplayXR
+//! gallery carry it at `extras.displayxr.camera` (the format's own extension
+//! point; `extras.displayxr = {version, camera, collision}`); v2 bundles carry
+//! it as a top-level `camera`. Same rules as the runtime's reader
+//! (displayxr-runtime conv_camera_block.c, #2918): an object at the extras path
+//! wins; anything else there (absent, null, not an object) falls through to the
+//! top level; a namespace whose `version` is present and not an integer in
+//! 1..kDxrExtrasVersionMax is not read at all, since its fields may mean
+//! something else.
+const JsonValue* FindCameraBlock(const JsonValue& meta) {
+    if (const JsonValue* extras = meta.Find("extras")) {
+        const JsonValue* ns = extras->kind == JsonValue::Kind::Object
+                                  ? extras->Find("displayxr") : nullptr;
+        if (ns && ns->kind == JsonValue::Kind::Object) {
+            const JsonValue* ver = ns->Find("version");
+            bool known = true;
+            if (ver) {
+                const double v = ver->IsNum() ? ver->num : -1.0;
+                known = v >= 1.0 && v <= (double)kDxrExtrasVersionMax && v == std::floor(v);
+            }
+            if (!known) {
+                fprintf(stderr, "ParseSogFile: extras.displayxr.version is not one this "
+                                "build reads (1-%d) — ignoring that namespace\n",
+                        kDxrExtrasVersionMax);
+            } else if (const JsonValue* cam = ns->Find("camera")) {
+                if (cam->kind == JsonValue::Kind::Object) return cam;
+            }
+        }
+    }
+    return meta.Find("camera");
+}
+
+//! Fill `out` from meta.json's optional camera block (see FindCameraBlock).
 //!
 //! Absent -> leaves `out.present == false` and returns true: a bundle without
 //! the block is the overwhelming majority and is NOT an error. Present but
@@ -494,7 +563,7 @@ void UnpackQuat(uint8_t px, uint8_t py, uint8_t pz, uint8_t tag, float wxyz[4]) 
 //! would frame the scene through a camera that never existed; falling back to
 //! the display rig is the safe failure.
 bool ReadCameraBlock(const JsonValue& meta, GsSceneCamera& out) {
-    const JsonValue* cam = meta.Find("camera");
+    const JsonValue* cam = FindCameraBlock(meta);
     if (!cam) return true;
     if (cam->kind != JsonValue::Kind::Object) {
         fprintf(stderr, "ParseSogFile: 'camera' is not an object — ignoring it\n");
@@ -713,12 +782,12 @@ bool ParseSogFile(const std::string& path,
         if (const JsonValue* g = a->Find("generator"))
             if (g->kind == JsonValue::Kind::String) fi.generator = g->str;
     }
-    if (fi.version != 2) {
+    if (fi.version != 2 && fi.version != 3) {
         // V1 SOG (per-plane mins/maxs, no codebooks) is a different decode and
         // is not in the wild for DisplayXR content — name it rather than
-        // half-reading it.
+        // half-reading it. A version past 3 may change any encoding.
         fi.error = "unsupported SOG version " + std::to_string(fi.version) +
-                   " (this build reads version 2)";
+                   " (this build reads versions 2 and 3)";
         fprintf(stderr, "ParseSogFile: %s — %s\n", path.c_str(), fi.error.c_str());
         return false;
     }
@@ -732,6 +801,7 @@ bool ParseSogFile(const std::string& path,
     }
     const uint32_t count = (uint32_t)countD;
     fi.numPoints = (int)count;
+    const bool v3 = fi.version == 3;
 
     // The camera block is read before the (expensive) texel decode so a
     // malformed one is reported next to the header, not after a 10 s load.
@@ -882,13 +952,17 @@ bool ParseSogFile(const std::string& path,
         cloud.positions[(size_t)g * 3 + 1] = InvLogTransform(yMin + yScale * ((float)yv / 65535.0f));
         cloud.positions[(size_t)g * 3 + 2] = InvLogTransform(zMin + zScale * ((float)zv / 65535.0f));
 
-        // Quaternion: SOG packs smallest-three and tags the dropped component
-        // in alpha. An out-of-range tag is an unset texel (the encoder pads the
-        // texture past `count`), so fall back to identity rather than indexing
-        // the table out of bounds.
-        const uint8_t tag = qr[o4 + 3];
+        // Quaternion. v3: an exponential map in RGB. v2: smallest-three with
+        // the dropped component tagged in alpha; an out-of-range tag is an
+        // unset texel (the encoder pads the texture past `count`), so fall
+        // back to identity rather than indexing the table out of bounds.
         float wxyz[4] = {1.0f, 0.0f, 0.0f, 0.0f};
-        if (tag >= 252 && tag <= 255) UnpackQuat(qr[o4 + 0], qr[o4 + 1], qr[o4 + 2], tag, wxyz);
+        if (v3) {
+            DecodeQuatExpMap(qr[o4 + 0], qr[o4 + 1], qr[o4 + 2], wxyz);
+        } else {
+            const uint8_t tag = qr[o4 + 3];
+            if (tag >= 252 && tag <= 255) UnpackQuat(qr[o4 + 0], qr[o4 + 1], qr[o4 + 2], tag, wxyz);
+        }
         // spz stores xyzw.
         cloud.rotations[(size_t)g * 4 + 0] = wxyz[1];
         cloud.rotations[(size_t)g * 4 + 1] = wxyz[2];
@@ -902,7 +976,10 @@ bool ParseSogFile(const std::string& path,
         // SOG stores the ALREADY-sigmoided opacity; spz wants the logit, and
         // the vertex loop below re-applies sigmoid. The round trip is clamped
         // at 1e-6 and is what the reference decoder does on its way to PLY.
-        cloud.alphas[g] = SogSigmoidInv((float)c0[o4 + 3] / 255.0f);
+        // v3's over-unity opacities (bytes past 204) land on that clamp.
+        const float opacity = v3 ? DecodeOpacityByteV3(c0[o4 + 3])
+                                 : (float)c0[o4 + 3] / 255.0f;
+        cloud.alphas[g] = SogSigmoidInv(opacity);
 
         cloud.colors[(size_t)g * 3 + 0] = sh0Codebook[c0[o4 + 0]];
         cloud.colors[(size_t)g * 3 + 1] = sh0Codebook[c0[o4 + 1]];
@@ -910,7 +987,9 @@ bool ParseSogFile(const std::string& path,
 
         if (shBands > 0) {
             const size_t shBase = (size_t)g * (size_t)shCoeffs * 3;
-            const int label = (int)lab[o4 + 0] | ((int)lab[o4 + 1] << 8);
+            // Palette index: 16-bit in v2, 24-bit in v3.
+            const int label = (int)lab[o4 + 0] | ((int)lab[o4 + 1] << 8) |
+                              (v3 ? ((int)lab[o4 + 2] << 16) : 0);
             if (label >= 0 && label < paletteCount) {
                 const int cy = label / 64;
                 const int cxBase = (label % 64) * shCoeffs;
