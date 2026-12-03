@@ -1446,7 +1446,7 @@ static void StartUrlFetch(const std::string& url, uint64_t maxBytes, bool noCach
     std::thread([url, maxBytes, noCache]() {
         dxr::UrlFetchOptions opts;
         opts.cacheDir = dxr::DefaultCacheDir("gaussiansplat");
-        opts.allowedExtensions = {".ply", ".spz"};  // .sog is not a loadable format here
+        opts.allowedExtensions = {".ply", ".spz", ".sog"};
         opts.maxBytes = maxBytes;
         opts.noCache = noCache;
         opts.urlAllowed = [](const std::string& finalUrl) {

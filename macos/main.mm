@@ -14,7 +14,7 @@
  * - XR_DXR_display_info: Kooima projection, display metrics
  * - V key cycles rendering modes via xrRequestDisplayRenderingModeDXR
  * - 0-3 keys select rendering mode directly
- * - Ctrl+O or button click: NSOpenPanel to load .ply/.spz scenes
+ * - Ctrl+O or button click: NSOpenPanel to load .ply/.spz/.sog scenes
  * - Tab: toggle HUD overlay, Space: reset camera, ESC: quit
  */
 
@@ -693,14 +693,16 @@ static void OpenLoadDialog() {
         [panel setCanChooseDirectories:NO];
         [panel setAllowsMultipleSelection:NO];
         [panel setTitle:@"Load Gaussian Splatting Scene"];
-        [panel setMessage:@"Select a .ply or .spz file containing 3D Gaussian splats"];
+        [panel setMessage:@"Select a .ply, .spz or .sog file containing 3D Gaussian splats"];
 
         if (@available(macOS 11.0, *)) {
             UTType *plyType = [UTType typeWithFilenameExtension:@"ply"];
             UTType *spzType = [UTType typeWithFilenameExtension:@"spz"];
+            UTType *sogType = [UTType typeWithFilenameExtension:@"sog"];
             NSMutableArray<UTType *> *types = [NSMutableArray array];
             if (plyType) [types addObject:plyType];
             if (spzType) [types addObject:spzType];
+            if (sogType) [types addObject:sogType];
             if (types.count > 0) {
                 [panel setAllowedContentTypes:types];
             }
@@ -925,7 +927,7 @@ static void OpenLoadDialog() {
     }
 }
 
-// Drag-and-drop: accept .ply and .spz files
+// Drag-and-drop: accept .ply, .spz and .sog files
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
     NSPasteboard *pb = [sender draggingPasteboard];
     if ([[pb types] containsObject:NSPasteboardTypeFileURL]) {
@@ -941,7 +943,8 @@ static void OpenLoadDialog() {
         if (![url isFileURL]) continue;
         NSString *path = [url path];
         NSString *ext = [[path pathExtension] lowercaseString];
-        if ([ext isEqualToString:@"ply"] || [ext isEqualToString:@"spz"]) {
+        if ([ext isEqualToString:@"ply"] || [ext isEqualToString:@"spz"] ||
+            [ext isEqualToString:@"sog"]) {
             g_input.pendingLoadPath = std::string([path UTF8String]);
             return YES;
         }
@@ -1010,7 +1013,7 @@ static bool CreateMacOSWindow(uint32_t width, uint32_t height, int32_t screenLef
         ((CAMetalLayer *)g_metalView.layer).opaque = g_forceOpaque ? YES : NO;
     }
 
-    // Accept drag-and-drop of .ply / .spz files
+    // Accept drag-and-drop of .ply / .spz / .sog files
     [g_metalView registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
 
     // Add HUD overlay — frosted backdrop + text view inside
@@ -1416,12 +1419,12 @@ static void RegisterAgentTools(AppXrSession& xr) {
     };
 
     reg("load_splat",
-        "Load a Gaussian-splat scene from a file path (.ply or .spz), replacing the "
+        "Load a Gaussian-splat scene from a file path (.ply, .spz or .sog), replacing the "
         "currently loaded scene and auto-framing the camera on the main object. "
         "Returns the loaded file and its splat count; an error result if the file "
         "cannot be read or parsed.",
         "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\","
-        "\"description\":\"Path to the .ply or .spz scene file (absolute recommended).\"}},"
+        "\"description\":\"Path to the .ply, .spz or .sog scene file (absolute recommended).\"}},"
         "\"required\":[\"path\"]}");
 
     reg("get_status",
@@ -1500,7 +1503,7 @@ static void HandleMcpToolCall(AppXrSession& xr, const XrEventDataMCPToolCallDXR*
             result = "{\"error\":\"missing required string arg 'path'\"}";
         } else if (!ValidateSceneFile(path)) {
             ok = XR_FALSE;
-            result = "{\"error\":\"not a readable .ply/.spz scene: '" + JsonEscape(path) + "'\"}";
+            result = "{\"error\":\"not a readable .ply/.spz/.sog scene: '" + JsonEscape(path) + "'\"}";
         } else if (!g_gsRenderer.loadScene(path.c_str())) {
             ok = XR_FALSE;
             result = "{\"error\":\"failed to load '" + JsonEscape(path) + "' (corrupt or unsupported)\"}";
@@ -2860,7 +2863,7 @@ int main(int argc, char** argv) {
     LOG_INFO("=== Entering main loop ===");
     LOG_INFO("Controls: WASDEQ=Move  LMB-drag=Rotate  Scroll=Zoom  DblClick=Focus");
     LOG_INFO("          -/= Depth  Space=Reset  M=Auto-Orbit  V=Mode");
-    LOG_INFO("          L/Open=Load  Tab=HUD  ESC=Quit  (.ply/.spz also accept drag-and-drop)");
+    LOG_INFO("          L/Open=Load  Tab=HUD  ESC=Quit  (.ply/.spz/.sog also accept drag-and-drop)");
 
     // Depth-aware cursor: the runtime draws it (default look) in front of the
     // splats where they pop out of the glass; the app supplies the depth (the

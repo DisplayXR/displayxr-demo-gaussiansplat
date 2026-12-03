@@ -1054,7 +1054,7 @@ std::string HandleAgentToolCall(XrSessionManager& xr, const std::string& toolNam
             result = "{\"error\":\"missing required string arg 'path'\"}";
         } else if (!ValidateSceneFile(path)) {
             ok = false;
-            result = "{\"error\":\"not a readable .ply/.spz scene: '" + JsonEscape(path) + "'\"}";
+            result = "{\"error\":\"not a readable .ply/.spz/.sog scene: '" + JsonEscape(path) + "'\"}";
         } else {
             // On the render thread (same thread that drives per-frame Vulkan
             // submits), so loadScene() is safe here — mirror the render loop's
@@ -1344,7 +1344,7 @@ static void TryAutoLoadBundledScene() {
 // drained in the main loop.
 static bool QueueSceneLoad(HWND hwnd, const std::string& path) {
     if (!ValidateSceneFile(path)) {
-        MessageBoxA(hwnd, "Invalid scene file. Supported formats: .ply, .spz", "Load Error", MB_OK | MB_ICONERROR);
+        MessageBoxA(hwnd, "Invalid scene file. Supported formats: .ply, .spz, .sog", "Load Error", MB_OK | MB_ICONERROR);
         return false;
     }
     {
@@ -1412,7 +1412,7 @@ static void StartUrlFetch(HWND hwnd, const std::string& url, uint64_t maxBytes, 
     std::thread([hwnd, url, maxBytes, noCache]() {
         dxr::UrlFetchOptions opts;
         opts.cacheDir = dxr::DefaultCacheDir(L"GaussianSplat");
-        opts.allowedExtensions = {".ply", ".spz"};  // .sog is not a loadable format here
+        opts.allowedExtensions = {".ply", ".spz", ".sog"};
         opts.maxBytes = maxBytes;
         opts.noCache = noCache;
         opts.urlAllowed = &LaunchPolicyAllowsFinalUrl;
@@ -1443,7 +1443,7 @@ static void StartUrlFetch(HWND hwnd, const std::string& url, uint64_t maxBytes, 
         LOG_INFO("Downloaded %llu bytes%s -> %s",
                  (unsigned long long)r.bytes, r.fromCache ? " (cache hit)" : "", path.c_str());
         if (!ValidateSceneFile(path)) {
-            // Unreachable while allowedExtensions is {.ply,.spz}; toast rather
+            // Unreachable while allowedExtensions matches ValidateSceneFile; toast rather
             // than MessageBox because this is not the UI thread.
             ToastF("Unsupported scene file");
             LOG_ERROR("Fetched file rejected by ValidateSceneFile: %s", path.c_str());
@@ -1556,10 +1556,10 @@ static void OpenLoadDialog(HWND hwnd) {
         info.mode = XR_FILE_PICKER_MODE_OPEN_DXR;
         strncpy(info.title, "Load Gaussian Splatting Scene",
                 sizeof(info.title) - 1);
-        info.filterCount = 3;
+        info.filterCount = 4;
         strncpy(info.filters[0].description, "3DGS Files",
                 sizeof(info.filters[0].description) - 1);
-        strncpy(info.filters[0].extensions, "*.ply;*.spz",
+        strncpy(info.filters[0].extensions, "*.ply;*.spz;*.sog",
                 sizeof(info.filters[0].extensions) - 1);
         strncpy(info.filters[1].description, "PLY Files",
                 sizeof(info.filters[1].description) - 1);
@@ -1569,6 +1569,10 @@ static void OpenLoadDialog(HWND hwnd) {
                 sizeof(info.filters[2].description) - 1);
         strncpy(info.filters[2].extensions, "*.spz",
                 sizeof(info.filters[2].extensions) - 1);
+        strncpy(info.filters[3].description, "SOG Files",
+                sizeof(info.filters[3].description) - 1);
+        strncpy(info.filters[3].extensions, "*.sog",
+                sizeof(info.filters[3].extensions) - 1);
 
         XrAsyncRequestIdDXR rid = 0;
         XrResult r = g_xr->pfnRequestFilePickerEXT(g_xr->session, &info, &rid);
@@ -1588,7 +1592,7 @@ static void OpenLoadDialog(HWND hwnd) {
     char filePath[MAX_PATH] = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = hwnd;
-    ofn.lpstrFilter = "3DGS Files (*.ply;*.spz)\0*.ply;*.spz\0PLY Files (*.ply)\0*.ply\0SPZ Files (*.spz)\0*.spz\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFilter = "3DGS Files (*.ply;*.spz;*.sog)\0*.ply;*.spz;*.sog\0PLY Files (*.ply)\0*.ply\0SPZ Files (*.spz)\0*.spz\0SOG Files (*.sog)\0*.sog\0All Files (*.*)\0*.*\0";
     ofn.lpstrFile = filePath;
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrTitle = "Load Gaussian Splatting Scene";
@@ -1817,7 +1821,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_DROPFILES: {
-        // Drop a .ply / .spz scene onto the window. macOS has had this since the
+        // Drop a .ply / .spz / .sog scene onto the window. macOS has had this since the
         // Cocoa entry point was written; Windows never wired it. The path goes
         // through the existing QueueSceneLoad — the same entry Ctrl+O and the
         // #228 spatial picker use, with its ValidateSceneFile check and the
@@ -1960,7 +1964,7 @@ static HWND CreateAppWindow(HINSTANCE hInstance, int width, int height, int32_t 
         return nullptr;
     }
 
-    // Accept dropped .ply / .spz scenes (WM_DROPFILES). This sets the
+    // Accept dropped .ply / .spz / .sog scenes (WM_DROPFILES). This sets the
     // WS_EX_ACCEPTFILES *extended* style, so it survives any later GWL_STYLE
     // rewrite (borderless/fullscreen swaps touch the plain style only).
     DragAcceptFiles(hwnd, TRUE);
