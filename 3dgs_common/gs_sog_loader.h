@@ -40,9 +40,12 @@
  *
  * ── The `camera` block ──────────────────────────────────────────────────────
  *
- * A photo-lifted scene may carry an OPTIONAL top-level `camera` object — a
- * sibling of `count`, with `version` still 2 — naming the camera the gaussians
- * were predicted through:
+ * A photo-lifted scene may carry an OPTIONAL camera block naming the camera
+ * the gaussians were predicted through. A version 3 bundle from the DisplayXR
+ * gallery carries it at `extras.displayxr.camera` (`extras.displayxr =
+ * {version: 1, camera, collision}`); a version 2 bundle carries it as a
+ * top-level `camera`, a sibling of `count`. The extras location wins when it
+ * holds an object. The block itself:
  *
  *   "camera": {
  *     "convention": "opencv",
@@ -73,8 +76,8 @@
 //! What the loader learned about the file, whether or not it loaded.
 //!
 //! Mirrors SpzFileInfo's contract: a rejected file can still be NAMED in the
-//! log. `version` is meta.json's own `version` field (2 for every SOG in the
-//! wild); 0 means the bundle was not readable as a SOG at all.
+//! log. `version` is meta.json's own `version` field (2 or 3 — both are read);
+//! 0 means the bundle was not readable as a SOG at all.
 struct SogFileInfo {
     int         version   = 0;  //!< meta.json "version", 0 = not a readable SOG
     int         numPoints = 0;  //!< meta.json "count" (0 when unknown)

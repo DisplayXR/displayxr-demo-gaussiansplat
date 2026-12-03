@@ -314,6 +314,21 @@ if(NOT ANDROID)
         )
     endif()
 
+    # gs_sog_loader_test: unit test for ParseSogFile (gs_sog_loader.cpp). SOG
+    # version 3 decodes to the same cloud as version 2 (two encodings of one
+    # synthetic scene in testdata/sog/), the version gate, and where the camera
+    # block is read from (extras.displayxr.camera before the top level). Links
+    # gs_renderer for the loader; calls no Vulkan entry point. CI runs it on
+    # Linux with the testdata dir as its argument; exit 0 = pass.
+    add_executable(gs_sog_loader_test gs_sog_loader_test.cpp)
+    target_link_libraries(gs_sog_loader_test PRIVATE gs_renderer ${SPZ_ZLIB_TARGET})
+    set_target_properties(gs_sog_loader_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    if(MSVC)
+        set_target_properties(gs_sog_loader_test PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        )
+    endif()
+
     # gs_rest_anchor_test: unit test for the camera-rig rest anchor math
     # (gs_rest_anchor.h, #162): offset of the rest eye from the CURRENT canvas
     # centre, rig gains from an untracked locate, the cancellation. Header-only

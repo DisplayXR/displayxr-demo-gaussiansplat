@@ -175,6 +175,12 @@ jobs:
         if: needs.DetectChanges.outputs.docs_only != 'true'
         run: ./build/3dgs_common/gs_ply_loader_test
 
+      # SOG loader unit test (3dgs_common/gs_sog_loader_test.cpp): v3 decodes to
+      # the v2 cloud, the version gate, the camera block's location. CPU-only.
+      - name: SOG loader unit test
+        if: needs.DetectChanges.outputs.docs_only != 'true'
+        run: ./build/3dgs_common/gs_sog_loader_test 3dgs_common/testdata/sog
+
       # Camera-rig rest anchor math (3dgs_common/gs_rest_anchor_test.cpp, #162):
       # the rest eye's offset from the CURRENT canvas centre. CPU-only.
       - name: Rest anchor unit test
