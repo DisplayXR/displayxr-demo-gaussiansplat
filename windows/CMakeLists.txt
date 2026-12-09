@@ -84,11 +84,15 @@ add_executable(gaussian_splatting_handle_vk_win WIN32
     main.cpp
     xr_session.cpp
     xr_session.h
+    gs_hand_tracking.cpp
+    gs_hand_tracking.h
+    ${CMAKE_SOURCE_DIR}/3dgs_common/gs_hand_gestures.cpp
     resource.rc
 )
 
 target_include_directories(gaussian_splatting_handle_vk_win PRIVATE
     ${CMAKE_SOURCE_DIR}/openxr_includes
+    ${CMAKE_SOURCE_DIR}/3dgs_common
 )
 
 target_link_libraries(gaussian_splatting_handle_vk_win PRIVATE

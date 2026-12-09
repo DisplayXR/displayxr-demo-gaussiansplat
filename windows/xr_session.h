@@ -19,6 +19,9 @@ bool InitializeOpenXR(XrSessionManager& xr);
 // because displayxr::common's XrSessionManager doesn't carry view-rig state yet.
 bool XrViewRigExtAvailable();
 
+//! XR_EXT_hand_tracking was advertised and listed at xrCreateInstance.
+bool XrHandTrackingExtEnabled();
+
 // XR_DXR_depth_budget (#100) detected + enabled by InitializeOpenXR, same
 // demo-side-static pattern as XrViewRigExtAvailable (the extension predates
 // displayxr::common's XrSessionManager carrying its own state for it). Older

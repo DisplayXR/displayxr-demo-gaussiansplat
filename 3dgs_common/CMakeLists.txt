@@ -342,6 +342,18 @@ if(NOT ANDROID)
         )
     endif()
 
+    # gs_hand_gestures_test: the pinch-gesture math (gs_hand_gestures.h, ported
+    # from displayxr-demo-modelviewer): hysteresis, one-hand orbit, two-hand
+    # zoom/roll, double pinch, tracking loss. Pure C++; exit 0 = pass.
+    add_executable(gs_hand_gestures_test gs_hand_gestures_test.cpp gs_hand_gestures.cpp)
+    target_include_directories(gs_hand_gestures_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    set_target_properties(gs_hand_gestures_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    if(MSVC)
+        set_target_properties(gs_hand_gestures_test PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        )
+    endif()
+
     # gs_raycast_probe: build + per-frame cost of the cursor ray cast
     # (gs_raycast.h) on real assets, checked against a brute-force composite.
     add_executable(gs_raycast_probe gs_raycast_probe.cpp)

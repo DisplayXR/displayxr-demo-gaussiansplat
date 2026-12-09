@@ -35,6 +35,9 @@ A test scene, `butterfly.spz`, is bundled and auto-loads at startup.
 | Two-finger pinch (Android) | Zoom |
 | Double-tap (Android) | Focus: recenter the orbit on the tapped point |
 | Long-press (Android) | Reset orbit / zoom / focus |
+| One-hand pinch + drag (Ultraleap, Windows) | Rotate, like a left-click drag |
+| Two-hand pinch, hands apart / together (Ultraleap, Windows) | Zoom |
+| Double pinch (Ultraleap, Windows) | Reset, like Space |
 | Ctrl+T | Toggle transparent background (desktop see-through; Windows only, requires runtime ≥ v1.3.0) |
 | Esc | Quit |
 
@@ -43,6 +46,17 @@ viewpoint is the photograph's and is not the user's to move: a left-click drag
 turns the *scene* about the pivot instead of rotating the display, capped at a
 15° comfort cone; the idle turntable is off; and Space returns to the capture
 camera.
+
+**Hand gestures** need a hand-tracking input provider in the runtime: on Windows,
+install the DisplayXR Ultraleap provider (`DisplayXR/displayxr-ultraleap`; pick
+the release whose `ultraleap-hands.catalog.json` runtime range covers your
+runtime) plus Ultraleap's tracking software. Without one the viewer logs
+`Hands: system reports supportsHandTracking = false` and runs as before. Hands
+drive the same orbit and zoom as the mouse, on both rigs; nothing is drawn for
+them. Tuning: `DXR_GS_HANDS_PINCH_M` (pinch-enter distance, m),
+`DXR_GS_HANDS_ORBIT_RAD_PER_M`, `DXR_GS_HANDS_OFFSET_M=x,y,z`. The gesture math
+is the model viewer's (`3dgs_common/gs_hand_gestures.*`, unit test
+`gs_hand_gestures_test`).
 
 **Double-click focuses on both rigs**, and it is the same gesture meaning the
 same thing — *look at that* — with a different consequence. The display rig
