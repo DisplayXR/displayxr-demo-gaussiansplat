@@ -187,6 +187,12 @@ jobs:
         if: needs.DetectChanges.outputs.docs_only != 'true'
         run: ./build/3dgs_common/gs_rest_anchor_test
 
+      # Pinch-gesture math for Ultraleap / XR_EXT_hand_tracking hands
+      # (3dgs_common/gs_hand_gestures_test.cpp, #179). CPU-only.
+      - name: Hand gestures unit test
+        if: needs.DetectChanges.outputs.docs_only != 'true'
+        run: ./build/3dgs_common/gs_hand_gestures_test
+
   # Aggregate context. The main-protection ruleset requires the check "Build
   # Linux"; the matrix legs report as "Build (Ubuntu <lts>)", so this job keeps
   # the required context reporting and green only when EVERY leg passed. (The
