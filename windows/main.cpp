@@ -2157,8 +2157,10 @@ static void ApplyHandGestures(XrSessionManager& xr, XrTime displayTime) {
                 // The mouse turns the scene by GsOrbitFromDrag's gain per canvas
                 // fraction; the hand's drag in display heights gets the same.
                 const float k = g_handGestures.config().orbitRadPerM;
+                // Per axis, like the mouse: dx over the width, dy over the height.
+                const float wM = xr.displayWidthM > 0.f ? xr.displayWidthM : 0.53f;
                 const float hM = xr.displayHeightM > 0.f ? xr.displayHeightM : 0.3f;
-                const GsOrbit d = GsOrbitFromDrag(-hg.yaw / k / hM, -hg.pitch / k / hM);
+                const GsOrbit d = GsOrbitFromDrag(-hg.yaw / k / wM, -hg.pitch / k / hM);
                 g_inputState.yaw += d.yaw;
                 g_inputState.pitch += d.pitch;
                 g_camRig.ClampOrbit(g_inputState.yaw, g_inputState.pitch);
