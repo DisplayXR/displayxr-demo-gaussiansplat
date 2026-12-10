@@ -24,6 +24,12 @@ static bool s_hasViewRigExt = false;
 
 bool XrViewRigExtAvailable() { return s_hasViewRigExt; }
 
+// XR_EXT_hand_tracking: enabled when advertised; gs_hand_tracking decides
+// from the system property whether any provider (Ultraleap, sim_input)
+// actually supplies hands.
+static bool s_hasHandTrackingExt = false;
+bool XrHandTrackingExtEnabled() { return s_hasHandTrackingExt; }
+
 // XR_DXR_depth_budget (#100): same demo-side-static reasoning as above.
 static bool s_hasDepthBudgetExt = false;
 
@@ -118,6 +124,9 @@ bool InitializeOpenXR(XrSessionManager& xr) {
         if (strcmp(ext.extensionName, XR_DXR_VIEW_RIG_EXTENSION_NAME) == 0) {
             s_hasViewRigExt = true;
         }
+        if (strcmp(ext.extensionName, XR_EXT_HAND_TRACKING_EXTENSION_NAME) == 0) {
+            s_hasHandTrackingExt = true;
+        }
         if (strcmp(ext.extensionName, XR_DXR_MCP_TOOLS_EXTENSION_NAME) == 0) {
             xr.hasMcpToolsExt = true;
         }
@@ -138,6 +147,7 @@ bool InitializeOpenXR(XrSessionManager& xr) {
     LOG_INFO("XR_DXR_atlas_capture: %s", xr.hasAtlasCaptureExt ? "AVAILABLE" : "NOT FOUND");
     LOG_INFO("XR_DXR_view_rig: %s", s_hasViewRigExt ? "AVAILABLE" : "NOT FOUND");
     LOG_INFO("XR_DXR_mcp_tools: %s", xr.hasMcpToolsExt ? "AVAILABLE" : "NOT FOUND");
+    LOG_INFO("XR_EXT_hand_tracking: %s", s_hasHandTrackingExt ? "AVAILABLE" : "NOT FOUND");
     LOG_INFO("XR_DXR_depth_budget: %s (v%u)", s_hasDepthBudgetExt ? "AVAILABLE" : "NOT FOUND",
         s_depthBudgetExtVersion);
     LOG_INFO("XR_DXR_cursor_depth: %s (spec v%u)", s_cursorDepthSpecVersion ? "ENABLED" : "off",
@@ -169,6 +179,9 @@ bool InitializeOpenXR(XrSessionManager& xr) {
     }
     if (s_hasViewRigExt) {
         enabledExtensions.push_back(XR_DXR_VIEW_RIG_EXTENSION_NAME);
+    }
+    if (s_hasHandTrackingExt) {
+        enabledExtensions.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
     }
     if (xr.hasMcpToolsExt) {
         enabledExtensions.push_back(XR_DXR_MCP_TOOLS_EXTENSION_NAME);

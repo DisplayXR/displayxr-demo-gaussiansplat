@@ -54,6 +54,8 @@
 #include "launch_args.h"    // dxr::ParseLaunchArgsFromCommandLine -> dxr::LaunchArgs
 #include "url_fetch.h"      // dxr::FetchUrlToCache — --src=<url> into the per-user cache
 #include "view_protocol.h"  // displayxr-view: registration, sibling forward, single instance
+#include "gs_hand_tracking.h"  // XR_EXT_hand_tracking (Ultraleap) -> pinch samples
+#include "gs_hand_gestures.h"  // pinch gestures -> orbit / zoom deltas (pure math, unit-tested)
 #include "toast.h"          // dxr::ToastState — the only UI a shaped, chrome-free window has
 
 #include <atomic>
@@ -1013,6 +1015,17 @@ static double McpNowSec() {
     return (double)duration_cast<microseconds>(
         high_resolution_clock::now().time_since_epoch()).count() * 1e-6;
 }
+
+// Hand gestures (XR_EXT_hand_tracking; the Ultraleap provider on Windows):
+// joints -> pinch gestures -> the SAME orbit / zoom state the mouse drives.
+// One-hand pinch + drag orbits, two-hand pinch zooms, a double pinch is Space
+// (reset view). Inert when the runtime has no hand-tracking provider. Render
+// thread only; g_inputState is written under g_inputMutex like the mouse.
+static gshands::HandTracking          g_handTracking;
+static gshands::HandGestureController g_handGestures;
+static std::atomic<bool> g_handDragging{false};  // a pinch holds the camera-rig relax
+static float g_handCanvasHeightM = 0.f;  // last canvas height (m) from the rig's raw channel
+static bool  g_handsEverSeen = false;    // first detection -> toast
 
 // Camera sub-object shared by get_status and set_camera responses. Locks
 // g_inputMutex (the render loop / message pump both touch g_inputState); do NOT
@@ -2111,6 +2124,91 @@ static bool AutoOrbitSuppressed(const XrSessionManager* xr) {
     return g_transparentBg.load() && IsStandaloneSession(xr);
 }
 
+// Locate both hands at display time, run the pinch gestures and fold the
+// result into the shared input state exactly where the mouse would put it:
+//   display rig: yaw/pitch += (shared handler sign, pitch clamp 1.4 rad),
+//                zoom multiplies scaleFactor (zoomFactor in camera mode);
+//   camera rig:  the scene turns (mouse turntable sign) inside the comfort
+//                cone, zoom drives the camera-rig zoom target like the wheel.
+static void ApplyHandGestures(XrSessionManager& xr, XrTime displayTime) {
+    g_handTracking.locate(xr.localSpace, displayTime);
+    gshands::HandGestureFrame hf;
+    hf.timeSec = McpNowSec();
+    // LOCAL joints are canvas-scaled when the window is smaller than the panel
+    // (runtime ADR-034 Amendment 7): measure drags in full-display metres.
+    hf.lengthScale = (g_handCanvasHeightM > 0.f && xr.displayHeightM > 0.f)
+                         ? xr.displayHeightM / g_handCanvasHeightM
+                         : 1.f;
+    for (int h = 0; h < 2; ++h)
+        gshands::HandTracking::toGestureSample(g_handTracking.hand(h), hf.hand[h]);
+    const gshands::HandGestureDelta hg = g_handGestures.update(hf);
+    g_handDragging.store(hg.any(), std::memory_order_relaxed);
+
+    if (hg.doublePinch || hg.any()) {
+        const double now = McpNowSec();
+        const bool camRig = g_cameraRigActive.load(std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(g_inputMutex);
+        if (hg.doublePinch) {
+            g_inputState.resetViewRequested = true;   // what Space does
+            LOG_INFO("Hands: double pinch -> reset view");
+        }
+        if (hg.any()) {
+            if (camRig) {
+                // The mouse turns the scene by GsOrbitFromDrag's gain per canvas
+                // fraction; the hand's drag in display heights gets the same.
+                const float k = g_handGestures.config().orbitRadPerM;
+                // Per axis, like the mouse: dx over the width, dy over the height.
+                const float wM = xr.displayWidthM > 0.f ? xr.displayWidthM : 0.53f;
+                const float hM = xr.displayHeightM > 0.f ? xr.displayHeightM : 0.3f;
+                const GsOrbit d = GsOrbitFromDrag(-hg.yaw / k / wM, -hg.pitch / k / hM);
+                g_inputState.yaw += d.yaw;
+                g_inputState.pitch += d.pitch;
+                g_camRig.ClampOrbit(g_inputState.yaw, g_inputState.pitch);
+                if (hg.zoom != 1.f) {
+                    const float from = g_camRigZoomRelaxing.load() ? g_camRigZoomCur.load()
+                                                                   : g_camRigZoomTarget.load();
+                    g_camRigZoomTarget.store(GsClampCameraRigZoom(from * hg.zoom));
+                    g_camRigZoomRelaxing.store(false);
+                    g_camRigZoomLastWheelSec.store(now);
+                }
+            } else {
+                // Glitch guard: a tracking jump (or a hand that reappears
+                // mid-pinch) must not spin the scene round in one frame.
+                const float kMaxStep = 0.35f;   // rad per frame, ~20 deg
+                g_inputState.yaw += std::clamp(hg.yaw, -kMaxStep, kMaxStep);
+                g_inputState.pitch += std::clamp(hg.pitch, -kMaxStep, kMaxStep);
+                if (g_inputState.pitch > 1.4f) g_inputState.pitch = 1.4f;
+                if (g_inputState.pitch < -1.4f) g_inputState.pitch = -1.4f;
+                float& z = g_inputState.cameraMode ? g_inputState.viewParams.zoomFactor
+                                                   : g_inputState.viewParams.scaleFactor;
+                z *= hg.zoom;
+                if (z < 0.1f) z = 0.1f;
+                if (z > 10.0f) z = 10.0f;
+            }
+        }
+        static bool s_firstGestureLogged = false;
+        if (hg.any() && !s_firstGestureLogged &&
+            (hg.yaw != 0.f || hg.pitch != 0.f || hg.zoom != 1.f)) {
+            s_firstGestureLogged = true;
+            LOG_INFO("Hands: first %s gesture moved the view (%s rig): d_yaw %.4f d_pitch %.4f zoom x%.4f "
+                     "(lengthScale %.3f = display %.3f m / canvas %.3f m)",
+                     hg.twoHand ? "two-hand" : "one-hand", camRig ? "camera" : "display",
+                     hg.yaw, hg.pitch, hg.zoom, hf.lengthScale, xr.displayHeightM, g_handCanvasHeightM);
+        }
+        // A pinch is user input: parks the idle turntable and lifts a
+        // launch --pose hold, as the mouse does.
+        g_inputState.lastInputTimeSec = now;
+        g_inputState.animationActive = false;
+        g_openingPoseHeld.store(false, std::memory_order_relaxed);
+    }
+
+    if (g_handTracking.anyActive() && !g_handsEverSeen) {
+        g_handsEverSeen = true;
+        ToastF("Hands detected - pinch+drag rotates, two-hand pinch zooms");
+        LOG_INFO("Hands detected: pinch+drag rotates, two-hand pinch zooms, double pinch resets");
+    }
+}
+
 static void RenderThreadFunc(
     HWND hwnd,
     XrSessionManager* xr,
@@ -2331,6 +2429,7 @@ static void RenderThreadFunc(
 
         // Camera rig: with the button up, the orbit eases back to neutral.
         if (camRigActive && !resetRequested && !inputSnapshot.dragging &&
+            !g_handDragging.load(std::memory_order_relaxed) &&
             (inputSnapshot.yaw != 0.0f || inputSnapshot.pitch != 0.0f)) {
             float dtRelax = perfStats.deltaTime;
             if (dtRelax < 0.0f) dtRelax = 0.0f;
@@ -2400,6 +2499,9 @@ static void RenderThreadFunc(
         if (xr->sessionRunning) {
             XrFrameState frameState;
             if (BeginFrame(*xr, frameState)) {
+                if (frameState.shouldRender && g_handTracking.enabled()) {
+                    ApplyHandGestures(*xr, frameState.predictedDisplayTime);
+                }
                 // Sized to runtime's max possible view count (sim_display Quad mode = 4).
                 // Active mode's view count drives how many slots are actually filled and submitted.
                 XrCompositionLayerProjectionView projectionViews[8] = {};
@@ -2689,6 +2791,8 @@ static void RenderThreadFunc(
                         // window, is the viewport the auto-fit must frame
                         // against; RefitForViewport picks it up next tick.
                         if (useRig) {
+                            if (viewRigRaw.canvasSizeMeters.height > 0.0f)
+                                g_handCanvasHeightM = viewRigRaw.canvasSizeMeters.height;
                             g_autoFitCanvas.PublishFromRaw(
                                 viewRigRaw.canvasSizeMeters.width,
                                 viewRigRaw.canvasSizeMeters.height,
@@ -4311,6 +4415,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         return 1;
     }
 
+    // Hands: inert unless the runtime has a hand-tracking provider (the
+    // DisplayXR Ultraleap provider on Windows, or sim_input).
+    {
+        gshands::HandGestureConfig hcfg;
+        hcfg.applyEnvironment();
+        g_handGestures.setConfig(hcfg);
+        g_handTracking.init(xr.instance, xr.systemId, xr.session, XrHandTrackingExtEnabled());
+    }
+
     if (!CreateSwapchain(xr)) {
         LOG_ERROR("Swapchain creation failed");
         CleanupOpenXR(xr);
@@ -4602,6 +4715,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         g_hasToastSwapchain = false;
     }
 
+    g_handTracking.destroy();       // trackers before the session
     g_xr = nullptr;
     CleanupOpenXR(xr);
     vkDestroyDevice(vkDevice, nullptr);
