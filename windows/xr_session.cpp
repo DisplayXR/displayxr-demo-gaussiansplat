@@ -21,8 +21,10 @@
 // displayxr::common, which doesn't carry view-rig state yet — upstream it there
 // and re-pin when the package adopts the extension.
 static bool s_hasViewRigExt = false;
+static uint32_t s_viewRigSpecVersion = 0;
 
 bool XrViewRigExtAvailable() { return s_hasViewRigExt; }
+uint32_t XrViewRigSpecVersion() { return s_hasViewRigExt ? s_viewRigSpecVersion : 0; }
 
 // XR_EXT_hand_tracking: enabled when advertised; gs_hand_tracking decides
 // from the system property whether any provider (Ultraleap, sim_input)
@@ -123,6 +125,7 @@ bool InitializeOpenXR(XrSessionManager& xr) {
         }
         if (strcmp(ext.extensionName, XR_DXR_VIEW_RIG_EXTENSION_NAME) == 0) {
             s_hasViewRigExt = true;
+            s_viewRigSpecVersion = ext.extensionVersion;
         }
         if (strcmp(ext.extensionName, XR_EXT_HAND_TRACKING_EXTENSION_NAME) == 0) {
             s_hasHandTrackingExt = true;

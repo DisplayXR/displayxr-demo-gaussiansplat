@@ -19,6 +19,11 @@ bool InitializeOpenXR(XrSessionManager& xr);
 // because displayxr::common's XrSessionManager doesn't carry view-rig state yet.
 bool XrViewRigExtAvailable();
 
+// The runtime-reported XR_DXR_view_rig extensionVersion, 0 when absent. Spec 4+
+// (runtime #2189) returns hand joints in the rig frame when the rig is chained
+// on xrLocateHandJointsEXT — what the ghost hands are drawn from.
+uint32_t XrViewRigSpecVersion();
+
 //! XR_EXT_hand_tracking was advertised and listed at xrCreateInstance.
 bool XrHandTrackingExtEnabled();
 

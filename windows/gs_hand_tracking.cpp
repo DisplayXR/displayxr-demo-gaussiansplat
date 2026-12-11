@@ -78,6 +78,7 @@ void HandTracking::destroy() {
         if (tracker_[h] != XR_NULL_HANDLE && pfnDestroy_ != nullptr) pfnDestroy_(tracker_[h]);
         tracker_[h] = XR_NULL_HANDLE;
         hands_[h].active = false;
+        rigHands_[h].active = false;
     }
 }
 
@@ -105,6 +106,64 @@ void HandTracking::locate(XrSpace base, XrTime time) {
             }
         }
     }
+}
+
+bool HandTracking::locateRig(XrSpace base, XrTime time, const void* rig, uint32_t viewRigSpec) {
+    const bool offsetSet = offset_.x != 0.f || offset_.y != 0.f || offset_.z != 0.f;
+    const bool want = enabled() && base != XR_NULL_HANDLE && rig != nullptr &&
+                      viewRigSpec >= kRigScopedSpecVersion && !offsetSet;
+    if (!rigLogged_ && enabled()) {
+        rigLogged_ = true;
+        if (want) {
+            LOG_INFO("Hands: rig-scoped joints (XR_DXR_view_rig spec %u >= %u) - ghost hands drawn in the "
+                     "views' world", viewRigSpec, kRigScopedSpecVersion);
+        } else if (offsetSet) {
+            LOG_WARN("Hands: DXR_GS_HANDS_OFFSET_M is set - ghost hands not drawn (the offset is in "
+                     "LOCAL metres, the rig-frame joints cannot take it)");
+        } else {
+            LOG_WARN("Hands: XR_DXR_view_rig spec %u < %u (or no rig this frame) - the runtime cannot "
+                     "return rig-frame joints; ghost hands not drawn", viewRigSpec, kRigScopedSpecVersion);
+        }
+    }
+    if (!want) {
+        rigHands_[0].active = rigHands_[1].active = false;
+        return false;
+    }
+    const XrStructureType type = static_cast<const XrBaseInStructure*>(rig)->type;
+    XrDisplayRigDXR drig = {XR_TYPE_DISPLAY_RIG_DXR};
+    XrCameraRigDXR crig = {XR_TYPE_CAMERA_RIG_DXR};
+    const void* chain = nullptr;
+    if (type == XR_TYPE_DISPLAY_RIG_DXR) {
+        drig = *static_cast<const XrDisplayRigDXR*>(rig);
+        drig.next = nullptr;   // the views' descriptor, alone on this chain
+        chain = &drig;
+    } else if (type == XR_TYPE_CAMERA_RIG_DXR) {
+        crig = *static_cast<const XrCameraRigDXR*>(rig);
+        crig.next = nullptr;
+        chain = &crig;
+    } else {
+        rigHands_[0].active = rigHands_[1].active = false;
+        return false;
+    }
+    bool ok = true;
+    for (int h = 0; h < 2; ++h) {
+        XrHandJointsLocateInfoEXT li = {XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT};
+        li.next = chain;
+        li.baseSpace = base;
+        li.time = time;
+        XrHandJointLocationsEXT loc = {XR_TYPE_HAND_JOINT_LOCATIONS_EXT};
+        loc.jointCount = XR_HAND_JOINT_COUNT_EXT;
+        loc.jointLocations = rigHands_[h].joints;
+        const XrResult r = pfnLocate_(tracker_[h], &li, &loc);
+        if (XR_FAILED(r)) {
+            rigHands_[h].active = false;
+            if (failLogged_++ < 3) LOG_ERROR("Hands: rig-scoped xrLocateHandJointsEXT(%d) failed: %d", h, (int)r);
+            ok = false;
+            continue;
+        }
+        rigHands_[h].active = loc.isActive == XR_TRUE;
+    }
+    return ok;
 }
 
 void HandTracking::toGestureSample(const HandJointSet& h, HandGestureSample& out) {
