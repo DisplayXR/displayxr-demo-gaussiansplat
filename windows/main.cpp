@@ -56,6 +56,7 @@
 #include "view_protocol.h"  // displayxr-view: registration, sibling forward, single instance
 #include "gs_hand_tracking.h"  // XR_EXT_hand_tracking (Ultraleap) -> pinch samples
 #include "gs_hand_gestures.h"  // pinch gestures -> orbit / zoom deltas (pure math, unit-tested)
+#include "gs_hand_overlay.h"   // translucent ghost hands drawn over the splats (hands/)
 #include "toast.h"          // dxr::ToastState — the only UI a shaped, chrome-free window has
 
 #include <atomic>
@@ -316,6 +317,28 @@ static std::atomic<float> g_fitExtentH{0.0f};
 static std::atomic<float> g_fitAspect{0.0f};   //!< viewport the current base was derived for
 static dxr::AutoFitCanvas g_autoFitCanvas;     //!< runtime-resolved canvas, published post-locate
 static dxr::FitTransition g_fitTransition;     //!< render-thread only
+
+// Eased user reset (Space, double pinch): instead of snapping, the view glides
+// from wherever it is to the reset pose on a critically damped spring — the
+// model viewer's reset (its docs/orbit-motion.md), without the velocity it
+// inherits there (this viewer has no fling). A new drag, pinch, wheel, move
+// key or double-click teleport takes over mid-glide from where it is. Only the
+// USER reset glides: a scene load's framing and the MCP reset_camera /
+// set_camera tools stay instant (and an instant reset ends a glide).
+//   DXR_GS_RESET_OMEGA=<rad/s>  spring rate (default 8: ~0.5 s to 90 %); 0 = snap.
+static std::atomic<bool> g_resetEaseRequested{false};  // set with resetViewRequested by Space / double pinch
+static std::atomic<bool> g_resetGlideCancel{false};    // MCP set_camera: a programmatic pose wins
+static float g_resetOmega = 8.0f;
+struct GsResetGlide {
+    enum { kYaw, kPitch, kPosX, kPosY, kPosZ, kVH, kLogScale, kLogCamZoom, kN };
+    bool active = false;
+    bool camRig = false;
+    float x[kN] = {}, v[kN] = {}, target[kN] = {};
+    float elapsed = 0.0f;
+    float lastScale = 1.0f;     // what the glide wrote last frame: a wheel changes it
+    double startWheelSec = 0.0; // camera rig: g_camRigZoomLastWheelSec at the start
+};
+static GsResetGlide g_resetGlide;   //!< render-thread only
 
 // ── The two rigs (see 3dgs_common/gs_camera_rig.h) ───────────────────────────
 // Display rig (everything above): auto-fit the AABB to the virtual display and
@@ -1026,6 +1049,13 @@ static gshands::HandGestureController g_handGestures;
 static std::atomic<bool> g_handDragging{false};  // a pinch holds the camera-rig relax
 static float g_handCanvasHeightM = 0.f;  // last canvas height (m) from the rig's raw channel
 static bool  g_handsEverSeen = false;    // first detection -> toast
+// Ghost hands (the model viewer's translucent hands, hands/): drawn over the
+// splats from the rig-scoped joints. H toggles; DXR_GS_HANDS_DRAW=0 starts
+// hidden; DXR_GS_HANDS_LOOK=mesh|capsules picks the look.
+static gshands::HandOverlay g_handOverlay;
+static std::atomic<bool> g_handsDraw{true};
+static const float kHandColorLeft[3]  = {0.30f, 0.75f, 1.00f};   // cyan (the model viewer's)
+static const float kHandColorRight[3] = {1.00f, 0.62f, 0.28f};   // amber
 
 // Camera sub-object shared by get_status and set_camera responses. Locks
 // g_inputMutex (the render loop / message pump both touch g_inputState); do NOT
@@ -1139,6 +1169,7 @@ std::string HandleAgentToolCall(XrSessionManager& xr, const std::string& toolNam
             }
             if (any) {
                 g_inputState.transitioning = false;  // agent pose wins over a running focus transition
+                g_resetGlideCancel.store(true);      // ... and over a running reset glide (stays instant)
                 g_inputState.lastInputTimeSec = McpNowSec();  // restart auto-orbit idle countdown
                 g_inputState.animationActive = false;
             }
@@ -1166,6 +1197,7 @@ std::string HandleAgentToolCall(XrSessionManager& xr, const std::string& toolNam
                 if (p < -kMcpMaxPitchRad) p = -kMcpMaxPitchRad;
                 g_inputState.pitch = p;
                 g_inputState.transitioning = false;
+                g_resetGlideCancel.store(true);   // instant: a running reset glide must not undo it
                 g_inputState.lastInputTimeSec = McpNowSec();
                 g_inputState.animationActive = false;
                 yawDeg = g_inputState.yaw * kMcpRad2Deg;
@@ -1868,6 +1900,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         break;
 
     case WM_KEYDOWN:
+        // Space is the user reset: the shared handler raises resetViewRequested
+        // for it; this marks that reset as the eased one.
+        if (wParam == VK_SPACE) g_resetEaseRequested.store(true);
         if (wParam == VK_ESCAPE) {
             PostMessage(hwnd, WM_CLOSE, 0, 0);
             return 0;
@@ -1886,6 +1921,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         // I key = capture multi-view atlas
         if (wParam == 'I' || wParam == 'i') {
             g_captureAtlasRequested.store(true);
+        }
+        // H = show / hide the ghost hands (gestures keep working either way).
+        if (wParam == 'H' && g_handOverlay.ready()) {
+            const bool on = !g_handsDraw.load();
+            g_handsDraw.store(on);
+            ToastF("Hands %s", on ? "shown" : "hidden");
+            LOG_INFO("Hands: ghost hands %s (H)", on ? "shown" : "hidden");
         }
         break;
 
@@ -2150,6 +2192,7 @@ static void ApplyHandGestures(XrSessionManager& xr, XrTime displayTime) {
         std::lock_guard<std::mutex> lock(g_inputMutex);
         if (hg.doublePinch) {
             g_inputState.resetViewRequested = true;   // what Space does
+            g_resetEaseRequested.store(true);         // ... and glides like Space
             LOG_INFO("Hands: double pinch -> reset view");
         }
         if (hg.any()) {
@@ -2263,6 +2306,9 @@ static void RenderThreadFunc(
             std::lock_guard<std::mutex> lock(g_inputMutex);
             inputSnapshot = g_inputState;
         }
+        // The pose as the user left it last frame: where an eased reset starts
+        // (the shared UpdateCameraMovement below applies its own reset first).
+        const InputState preMove = inputSnapshot;
         // No pitch sign flip: since W7 (#396) gs_renderer flips Vulkan-Y at
         // the RASTER stage (preprocess.comp), not by reflecting the view
         // matrix, so the shared input_handler's `-= dy` cube_handle
@@ -2398,6 +2444,16 @@ static void RenderThreadFunc(
         // display rig's reset, so repeated presses cannot drift.
         const bool camRigActive =
             g_cameraRigActive.load(std::memory_order_relaxed) && g_camRig.valid;
+        // The user reset (Space / double pinch) glides; every other reset (a
+        // scene load's framing, MCP reset_camera) stays instant and ends a glide.
+        const bool easeReset = resetRequested && g_resetEaseRequested.exchange(false) &&
+                               g_resetOmega > 0.0f && (camRigActive || g_fitValid.load());
+        if (resetRequested && !easeReset) g_resetGlide.active = false;
+        if (g_resetGlideCancel.exchange(false) && g_resetGlide.active) {
+            g_resetGlide.active = false;
+            LOG_INFO("Reset glide: ended by an MCP camera tool (instant pose)");
+        }
+        const float camZoomBeforeReset = g_camRigZoomCur.load();
         if (resetRequested && camRigActive) {
             inputSnapshot.cameraPosX = g_camRig.restPosition[0];
             inputSnapshot.cameraPosY = g_camRig.restPosition[1];
@@ -2427,8 +2483,109 @@ static void RenderThreadFunc(
             g_fitTransition.start(g_fitVHeight, g_fitVHeight, 0.0f);
         }
 
+        // Eased reset: the block above wrote the TARGET pose; start the glide from
+        // where the user was, then step it (this frame included).
+        if (easeReset) {
+            GsResetGlide& g = g_resetGlide;
+            g.active = true;
+            g.camRig = camRigActive;
+            g.elapsed = 0.0f;
+            g.target[GsResetGlide::kYaw] = inputSnapshot.yaw;
+            g.target[GsResetGlide::kPitch] = inputSnapshot.pitch;
+            g.target[GsResetGlide::kPosX] = inputSnapshot.cameraPosX;
+            g.target[GsResetGlide::kPosY] = inputSnapshot.cameraPosY;
+            g.target[GsResetGlide::kPosZ] = inputSnapshot.cameraPosZ;
+            g.target[GsResetGlide::kVH] = inputSnapshot.viewParams.virtualDisplayHeight;
+            g.target[GsResetGlide::kLogScale] = logf((std::max)(inputSnapshot.viewParams.scaleFactor, 1.0e-3f));
+            g.target[GsResetGlide::kLogCamZoom] = 0.0f;   // camera-rig zoom rests at 1
+            g.x[GsResetGlide::kYaw] = preMove.yaw;
+            g.x[GsResetGlide::kPitch] = preMove.pitch;
+            g.x[GsResetGlide::kPosX] = preMove.cameraPosX;
+            g.x[GsResetGlide::kPosY] = preMove.cameraPosY;
+            g.x[GsResetGlide::kPosZ] = preMove.cameraPosZ;
+            g.x[GsResetGlide::kVH] = preMove.viewParams.virtualDisplayHeight > 0.0f
+                                         ? preMove.viewParams.virtualDisplayHeight
+                                         : g.target[GsResetGlide::kVH];
+            g.x[GsResetGlide::kLogScale] = logf((std::max)(preMove.viewParams.scaleFactor, 1.0e-3f));
+            g.x[GsResetGlide::kLogCamZoom] = logf((std::max)(camZoomBeforeReset, 1.0e-3f));
+            // Shortest way round: the turntable winds yaw up over many turns.
+            const float twoPi = 6.28318530718f;
+            float dy = fmodf(g.x[GsResetGlide::kYaw] - g.target[GsResetGlide::kYaw], twoPi);
+            if (dy > 3.14159265f) dy -= twoPi;
+            if (dy < -3.14159265f) dy += twoPi;
+            g.x[GsResetGlide::kYaw] = g.target[GsResetGlide::kYaw] + dy;
+            for (float& vel : g.v) vel = 0.0f;
+            g.lastScale = inputSnapshot.viewParams.scaleFactor;
+            g.startWheelSec = g_camRigZoomLastWheelSec.load();
+            LOG_INFO("Reset glide: start (%s rig) - d_yaw %.3f d_pitch %.3f rad, omega %.1f rad/s",
+                     g.camRig ? "camera" : "display", dy,
+                     g.x[GsResetGlide::kPitch] - g.target[GsResetGlide::kPitch], g_resetOmega);
+        }
+        bool glideWroteView = false;
+        if (g_resetGlide.active) {
+            GsResetGlide& g = g_resetGlide;
+            // Any new input takes over from where the glide is.
+            const bool wheel = g.camRig
+                ? (g_camRigZoomLastWheelSec.load() > g.startWheelSec)
+                : (fabsf(inputSnapshot.viewParams.scaleFactor - g.lastScale) > 1.0e-5f);
+            const char* why = nullptr;
+            if (inputSnapshot.dragging) why = "mouse drag";
+            else if (g_handDragging.load(std::memory_order_relaxed)) why = "pinch";
+            else if (wheel) why = "wheel";
+            else if (inputSnapshot.keyW || inputSnapshot.keyA || inputSnapshot.keyS ||
+                     inputSnapshot.keyD || inputSnapshot.keyE || inputSnapshot.keyQ) why = "move key";
+            else if (inputSnapshot.transitioning) why = "focus transition";
+            else if (camRigActive != g.camRig) why = "rig change";
+            if (why != nullptr) {
+                g.active = false;
+                LOG_INFO("Reset glide: taken over by %s after %.2f s", why, g.elapsed);
+            } else {
+                float dt = perfStats.deltaTime;
+                if (dt < 0.0f) dt = 0.0f;
+                if (dt > 0.1f) dt = 0.1f;
+                g.elapsed += dt;
+                const float w = g_resetOmega;
+                const float ex = expf(-w * dt);
+                bool settled = true;
+                const float posEps = 1.0e-4f * (std::max)(1.0e-2f, g.target[GsResetGlide::kVH]);
+                for (int i = 0; i < GsResetGlide::kN; i++) {
+                    // Critically damped spring, exact step: e(t) = (e0 + (v0 + w e0) t) e^-wt.
+                    const float e = g.x[i] - g.target[i];
+                    const float k = g.v[i] + w * e;
+                    g.x[i] = g.target[i] + (e + k * dt) * ex;
+                    g.v[i] = (g.v[i] - w * k * dt) * ex;
+                    const bool isPos = i == GsResetGlide::kPosX || i == GsResetGlide::kPosY ||
+                                       i == GsResetGlide::kPosZ || i == GsResetGlide::kVH;
+                    if (fabsf(g.x[i] - g.target[i]) > (isPos ? posEps : 2.0e-4f)) settled = false;
+                }
+                if (settled || g.elapsed > 3.0f) {
+                    for (int i = 0; i < GsResetGlide::kN; i++) g.x[i] = g.target[i];
+                    g.active = false;
+                    LOG_INFO("Reset glide: landed after %.2f s", g.elapsed);
+                }
+                inputSnapshot.yaw = g.x[GsResetGlide::kYaw];
+                inputSnapshot.pitch = g.x[GsResetGlide::kPitch];
+                inputSnapshot.cameraPosX = g.x[GsResetGlide::kPosX];
+                inputSnapshot.cameraPosY = g.x[GsResetGlide::kPosY];
+                inputSnapshot.cameraPosZ = g.x[GsResetGlide::kPosZ];
+                inputSnapshot.viewParams.scaleFactor = expf(g.x[GsResetGlide::kLogScale]);
+                if (!g.camRig) {
+                    inputSnapshot.viewParams.virtualDisplayHeight = g.x[GsResetGlide::kVH];
+                } else {
+                    const float z = expf(g.x[GsResetGlide::kLogCamZoom]);
+                    g_camRigZoomTarget.store(z);
+                    g_camRigZoomCur.store(z);
+                    g_camRigZoomRelaxing.store(false);
+                }
+                g.lastScale = inputSnapshot.viewParams.scaleFactor;
+                renderPitch = inputSnapshot.pitch;
+                glideWroteView = true;
+            }
+        }
+
         // Camera rig: with the button up, the orbit eases back to neutral.
-        if (camRigActive && !resetRequested && !inputSnapshot.dragging &&
+        // Not while a reset glide runs: it is already taking yaw/pitch to 0.
+        if (camRigActive && !resetRequested && !g_resetGlide.active && !inputSnapshot.dragging &&
             !g_handDragging.load(std::memory_order_relaxed) &&
             (inputSnapshot.yaw != 0.0f || inputSnapshot.pitch != 0.0f)) {
             float dtRelax = perfStats.deltaTime;
@@ -2459,6 +2616,12 @@ static void RenderThreadFunc(
             // Held idle clock (gate above) — persist it, otherwise the shared
             // state keeps the stale timestamp and the countdown never restarts.
             if (orbitSuppressed) g_inputState.lastInputTimeSec = inputSnapshot.lastInputTimeSec;
+            if (glideWroteView && !resetRequested) {
+                // A glide frame: only the two view fields it drives, so a
+                // concurrent UI change to anything else in viewParams survives.
+                g_inputState.viewParams.virtualDisplayHeight = inputSnapshot.viewParams.virtualDisplayHeight;
+                g_inputState.viewParams.scaleFactor = inputSnapshot.viewParams.scaleFactor;
+            }
             if (resetRequested) {
                 g_inputState.viewParams = inputSnapshot.viewParams;
                 // Auto-orbit always on; reset only clears the in-flight
@@ -2749,6 +2912,48 @@ static void RenderThreadFunc(
                         xrLocateViews(xr->session, &locateInfo, &viewState, 8, &viewCount, rawViews);
                         locatedViewCount = viewCount;  // runtime#1486 clamp input
                         for (uint32_t i = 0; i < viewCount && i < 8; i++) locatedViews[i] = rawViews[i];
+
+                        // Ghost hands for this frame: the joints a second time, in the
+                        // RIG frame (the same descriptor these views used, located after
+                        // them so the runtime maps through this locate's canvas). That is
+                        // the world viewMat/projMat render, on the display AND the camera
+                        // rig, so the hands sit where the real hands are. Never through
+                        // the scene's yaw/pitch: the hands live in the rig, the splats
+                        // turn under them.
+                        if (g_handOverlay.ready()) {
+                            const void* rigDesc = !useRig ? nullptr
+                                : camRig ? static_cast<const void*>(&camRigDesc)
+                                         : static_cast<const void*>(&displayRig);
+                            const bool rigScoped = g_handTracking.locateRig(
+                                xr->localSpace, frameState.predictedDisplayTime, rigDesc,
+                                XrViewRigSpecVersion());
+                            gshands::HandRenderHand hands[2];
+                            for (int h = 0; h < 2; h++) {
+                                const gshands::HandJointSet& js = g_handTracking.rigHand(h);
+                                hands[h].active = rigScoped && js.active;
+                                memcpy(hands[h].color, h == 0 ? kHandColorLeft : kHandColorRight,
+                                       sizeof(hands[h].color));
+                                for (int j = 0; j < XR_HAND_JOINT_COUNT_EXT; j++) {
+                                    const XrHandJointLocationEXT& jl = js.joints[j];
+                                    gshands::HandRenderJoint& rj = hands[h].joints[j];
+                                    rj.valid = hands[h].active &&
+                                               (jl.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
+                                    if (!rj.valid) continue;
+                                    rj.pos[0] = jl.pose.position.x;
+                                    rj.pos[1] = jl.pose.position.y;
+                                    rj.pos[2] = jl.pose.position.z;
+                                    rj.radius = jl.radius > 0.002f ? jl.radius : 0.008f;
+                                    rj.orientValid = (jl.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0;
+                                    if (rj.orientValid) {
+                                        rj.orient[0] = jl.pose.orientation.x;
+                                        rj.orient[1] = jl.pose.orientation.y;
+                                        rj.orient[2] = jl.pose.orientation.z;
+                                        rj.orient[3] = jl.pose.orientation.w;
+                                    }
+                                }
+                            }
+                            g_handOverlay.update(hands, perfStats.deltaTime);
+                        }
 
                         const XrRearDepthBudgetDXR* depthBudgetPtr =
                             (hasDepthBudgetExt && depthBudget.type == XR_TYPE_REAR_DEPTH_BUDGET_DXR)
@@ -3433,6 +3638,24 @@ static void RenderThreadFunc(
                                         g_transparentBg.load(), clipNear[eye], clipFar[eye], clipFadeFrac);
                                 }
                                 g_gsRenderer.endFrame();
+
+                                // Ghost hands over every view's tile: one graphics pass
+                                // on the same queue, after the splats (both renderers
+                                // leave the image in COLOR_ATTACHMENT_OPTIMAL).
+                                if (g_handsDraw.load(std::memory_order_relaxed) && g_handOverlay.visible()) {
+                                    gshands::HandOverlayView hv[8];
+                                    int hvCount = 0;
+                                    for (int eye = 0; eye < eyeCount && eye < 8; eye++) {
+                                        gshands::HandOverlayView& v = hv[hvCount++];
+                                        v.x = ((uint32_t)eye % cols) * renderW;
+                                        v.y = ((uint32_t)eye / cols) * renderH;
+                                        v.w = renderW;
+                                        v.h = renderH;
+                                        memcpy(v.view, viewMat[eye], sizeof(v.view));
+                                        memcpy(v.proj, projMat[eye], sizeof(v.proj));
+                                    }
+                                    g_handOverlay.draw(imageIndex, hv, hvCount);
+                                }
                             } else {
                                 RenderPlaceholder(vkDevice, graphicsQueue, renderCmdPool,
                                     (*swapchainVkImages)[imageIndex], colorFormat,
@@ -4423,6 +4646,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         g_handGestures.setConfig(hcfg);
         g_handTracking.init(xr.instance, xr.systemId, xr.session, XrHandTrackingExtEnabled());
     }
+    // Eased user reset (Space / double pinch): spring rate, 0 = the old snap.
+    if (const char* e = std::getenv("DXR_GS_RESET_OMEGA")) {
+        const float w = (float)std::atof(e);
+        g_resetOmega = (w > 0.0f) ? (std::min)(w, 100.0f) : 0.0f;
+        LOG_INFO("Reset: DXR_GS_RESET_OMEGA -> %.1f rad/s%s", g_resetOmega,
+                 g_resetOmega > 0.0f ? "" : " (snap, no glide)");
+    }
 
     if (!CreateSwapchain(xr)) {
         LOG_ERROR("Swapchain creation failed");
@@ -4447,6 +4677,22 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     std::vector<VkImage> swapchainVkImages(swapchainImages.size());
     for (uint32_t i = 0; i < (uint32_t)swapchainImages.size(); i++) {
         swapchainVkImages[i] = swapchainImages[i].image;
+    }
+
+    // Ghost hands: only with live hand tracking. A render-thread object,
+    // created before the thread starts (same as the splat renderer).
+    if (g_handTracking.enabled()) {
+        if (const char* e = std::getenv("DXR_GS_HANDS_DRAW")) {
+            if (std::strcmp(e, "0") == 0) {
+                g_handsDraw.store(false);
+                LOG_INFO("Hands: DXR_GS_HANDS_DRAW=0 - ghost hands start hidden (H shows them)");
+            }
+        }
+        if (!g_handOverlay.init(vkDevice, physDevice, graphicsQueue, queueFamilyIndex,
+                                (VkFormat)xr.swapchain.format, xr.swapchain.width, xr.swapchain.height,
+                                swapchainVkImages)) {
+            LOG_WARN("Hands: ghost-hand overlay unavailable - gestures only");
+        }
     }
 
     // Initialize 3DGS renderer with the OpenXR Vulkan device
@@ -4715,6 +4961,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         g_hasToastSwapchain = false;
     }
 
+    g_handOverlay.destroy();        // GPU objects before the device
     g_handTracking.destroy();       // trackers before the session
     g_xr = nullptr;
     CleanupOpenXR(xr);

@@ -80,6 +80,56 @@ if(NOT OPENXR_FOUND)
     message(FATAL_ERROR "OpenXR not found. Provide -DOpenXR_ROOT=<path> or install via vcpkg.")
 endif()
 
+# ── Ghost hands (hands/) ──────────────────────────────────────────────────
+# The model viewer's translucent hands (displayxr-demo-modelviewer
+# model_common/hand_renderer + hand_skin), drawn over the splats by
+# hands/gs_hand_overlay. Windows leg only, like the hand gestures.
+#
+# tinygltf (header-only, MIT; bundles nlohmann/json) reads the embedded rigged
+# hand .glb — the same pin as the model viewer.
+include(FetchContent)
+FetchContent_Declare(tinygltf
+    GIT_REPOSITORY https://github.com/syoyo/tinygltf.git
+    GIT_TAG        v2.9.3
+)
+set(TINYGLTF_HEADER_ONLY  ON  CACHE INTERNAL "" FORCE)
+set(TINYGLTF_INSTALL      OFF CACHE INTERNAL "" FORCE)
+set(TINYGLTF_BUILD_LOADER_EXAMPLE OFF CACHE INTERNAL "" FORCE)
+FetchContent_MakeAvailable(tinygltf)
+
+find_program(GLSLANGVALIDATOR_COMMAND glslangValidator)
+if(NOT GLSLANGVALIDATOR_COMMAND)
+    message(FATAL_ERROR "glslangValidator required — install the Vulkan SDK")
+endif()
+set(HAND_DIR "${CMAKE_CURRENT_SOURCE_DIR}/hands")
+set(HAND_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/hands_gen")
+file(MAKE_DIRECTORY "${HAND_GEN_DIR}")
+set(HAND_GENERATED "")
+foreach(_stage vert frag)
+    set(_src "${HAND_DIR}/shaders/hand.${_stage}")
+    set(_hdr "${HAND_GEN_DIR}/hand.${_stage}.h")
+    add_custom_command(
+        OUTPUT "${_hdr}"
+        COMMAND ${GLSLANGVALIDATOR_COMMAND} -V --target-env vulkan1.2 "${_src}"
+                --vn hand_${_stage}_data -o "${_hdr}"
+        DEPENDS "${_src}"
+        COMMENT "Compiling SPIR-V: hand.${_stage}"
+    )
+    list(APPEND HAND_GENERATED "${_hdr}")
+endforeach()
+# The Ultraleap GenericHand (Apache-2.0, hands/assets/THIRD_PARTY.md) is
+# compiled in as a byte array: the installer does not have to ship it.
+set(HAND_MESH_GLB "${HAND_DIR}/assets/ultraleap_generic_hand_left.glb")
+set(HAND_MESH_HEADER "${HAND_GEN_DIR}/hand_mesh_glb.h")
+add_custom_command(
+    OUTPUT "${HAND_MESH_HEADER}"
+    COMMAND ${CMAKE_COMMAND} "-DIN=${HAND_MESH_GLB}" "-DOUT=${HAND_MESH_HEADER}" -DVAR=kHandMeshGlb
+            -P "${HAND_DIR}/cmake/embed_binary.cmake"
+    DEPENDS "${HAND_MESH_GLB}" "${HAND_DIR}/cmake/embed_binary.cmake"
+    COMMENT "Embedding the rigged hand mesh"
+)
+list(APPEND HAND_GENERATED "${HAND_MESH_HEADER}")
+
 add_executable(gaussian_splatting_handle_vk_win WIN32
     main.cpp
     xr_session.cpp
@@ -87,12 +137,26 @@ add_executable(gaussian_splatting_handle_vk_win WIN32
     gs_hand_tracking.cpp
     gs_hand_tracking.h
     ${CMAKE_SOURCE_DIR}/3dgs_common/gs_hand_gestures.cpp
+    hands/gs_hand_overlay.cpp
+    hands/gs_hand_overlay.h
+    hands/hand_renderer.cpp
+    hands/hand_renderer.h
+    hands/hand_skin.cpp
+    hands/hand_skin.h
+    hands/hand_skin_gltf.cpp
+    hands/hand_vk_buffer.cpp
+    hands/hand_vk_buffer.h
+    hands/hand_log.h
+    ${HAND_GENERATED}
     resource.rc
 )
 
 target_include_directories(gaussian_splatting_handle_vk_win PRIVATE
     ${CMAKE_SOURCE_DIR}/openxr_includes
     ${CMAKE_SOURCE_DIR}/3dgs_common
+    ${HAND_DIR}
+    ${HAND_GEN_DIR}
+    ${tinygltf_SOURCE_DIR}
 )
 
 target_link_libraries(gaussian_splatting_handle_vk_win PRIVATE
