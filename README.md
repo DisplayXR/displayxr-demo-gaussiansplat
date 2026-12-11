@@ -29,7 +29,7 @@ A test scene, `butterfly.spz`, is bundled and auto-loads at startup.
 | `V` | Cycle rendering modes advertised by the display runtime |
 | `Ctrl+O` or top-bar **Open…** | Load a different `.ply` / `.spz` / `.sog` file |
 | Drag-and-drop (Windows, macOS) | Load a `.ply` / `.spz` / `.sog` dropped onto the window |
-| Space | Reset pose, zoom, depth, auto-orbit, flip |
+| Space | Reset pose, zoom, depth, auto-orbit, flip (glides back; any drag, pinch or wheel takes over) |
 | Tab | Toggle HUD |
 | One-finger drag (Android) | Orbit the splat |
 | Two-finger pinch (Android) | Zoom |
@@ -38,6 +38,7 @@ A test scene, `butterfly.spz`, is bundled and auto-loads at startup.
 | One-hand pinch + drag (Ultraleap, Windows) | Rotate, like a left-click drag |
 | Two-hand pinch, hands apart / together (Ultraleap, Windows) | Zoom |
 | Double pinch (Ultraleap, Windows) | Reset, like Space |
+| `H` (Ultraleap, Windows) | Show / hide the ghost hands |
 | Ctrl+T | Toggle transparent background (desktop see-through; Windows only, requires runtime ≥ v1.3.0) |
 | Esc | Quit |
 
@@ -52,11 +53,29 @@ install the DisplayXR Ultraleap provider (`DisplayXR/displayxr-ultraleap`; pick
 the release whose `ultraleap-hands.catalog.json` runtime range covers your
 runtime) plus Ultraleap's tracking software. Without one the viewer logs
 `Hands: system reports supportsHandTracking = false` and runs as before. Hands
-drive the same orbit and zoom as the mouse, on both rigs; nothing is drawn for
-them. Tuning: `DXR_GS_HANDS_PINCH_M` (pinch-enter distance, m),
+drive the same orbit and zoom as the mouse, on both rigs, and are drawn as the
+model viewer's translucent ghost hands (the Ultraleap GenericHand mesh,
+`windows/hands/`) over the splats, where the real hands are: the joints are
+located in the rig frame the views render (`XR_DXR_view_rig` spec >= 4), so the
+same code places them on the display and the camera rig. `H` shows / hides them,
+`DXR_GS_HANDS_DRAW=0` starts hidden, `DXR_GS_HANDS_LOOK=capsules` swaps the mesh
+for joint capsules. Tuning: `DXR_GS_HANDS_PINCH_M` (pinch-enter distance, m),
 `DXR_GS_HANDS_ORBIT_RAD_PER_M`, `DXR_GS_HANDS_OFFSET_M=x,y,z`. The gesture math
 is the model viewer's (`3dgs_common/gs_hand_gestures.*`, unit test
 `gs_hand_gestures_test`).
+
+**Orbit motion (Windows, display rig).** A deliberate throw of the orbit, by
+mouse or one-hand pinch, keeps spinning and slows to a stop; a drag that is
+placed stops where it was put, and a hand that loses tracking never flings. A
+press or a two-hand pinch catches the spin. The camera rig never flings: its
+orbit eases back to neutral on release. The reset (Space, double pinch) glides
+home on a critically damped spring instead of snapping, and a new drag, pinch,
+wheel or move key takes over mid-glide; scene loads and the MCP camera tools stay
+instant. Both are the model viewer's (`3dgs_common/gs_orbit_motion.*`, unit test
+`gs_orbit_motion_test`; design in that repo's `docs/orbit-motion.md`). Knobs:
+`DXR_GS_FLING=0` (off), `DXR_GS_FLING_MOUSE=0` (pinch only), `DXR_GS_FLING_TAU`,
+`DXR_GS_FLING_FRICTION`, `DXR_GS_FLING_MAX`, `DXR_GS_FLING_MIN_SCALE`,
+`DXR_GS_RESET_OMEGA` (reset spring rate, default 8; 0 = snap).
 
 **Double-click focuses on both rigs**, and it is the same gesture meaning the
 same thing — *look at that* — with a different consequence. The display rig
