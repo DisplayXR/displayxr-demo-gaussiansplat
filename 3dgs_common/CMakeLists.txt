@@ -354,6 +354,18 @@ if(NOT ANDROID)
         )
     endif()
 
+    # gs_orbit_motion_test: fling inertia (throw vs place, coast, axis lock,
+    # pitch brake) and the reset glide, ported with gs_orbit_motion.h from
+    # displayxr-demo-modelviewer. Pure C++; exit 0 = pass.
+    add_executable(gs_orbit_motion_test gs_orbit_motion_test.cpp gs_orbit_motion.cpp)
+    target_include_directories(gs_orbit_motion_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    set_target_properties(gs_orbit_motion_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    if(MSVC)
+        set_target_properties(gs_orbit_motion_test PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        )
+    endif()
+
     # gs_raycast_probe: build + per-frame cost of the cursor ray cast
     # (gs_raycast.h) on real assets, checked against a brute-force composite.
     add_executable(gs_raycast_probe gs_raycast_probe.cpp)

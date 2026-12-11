@@ -137,6 +137,7 @@ add_executable(gaussian_splatting_handle_vk_win WIN32
     gs_hand_tracking.cpp
     gs_hand_tracking.h
     ${CMAKE_SOURCE_DIR}/3dgs_common/gs_hand_gestures.cpp
+    ${CMAKE_SOURCE_DIR}/3dgs_common/gs_orbit_motion.cpp
     hands/gs_hand_overlay.cpp
     hands/gs_hand_overlay.h
     hands/hand_renderer.cpp
