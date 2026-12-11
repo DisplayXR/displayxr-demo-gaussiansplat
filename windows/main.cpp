@@ -56,7 +56,8 @@
 #include "view_protocol.h"  // displayxr-view: registration, sibling forward, single instance
 #include "gs_hand_tracking.h"  // XR_EXT_hand_tracking (Ultraleap) -> pinch samples
 #include "gs_hand_gestures.h"  // pinch gestures -> orbit / zoom deltas (pure math, unit-tested)
-#include "gs_hand_overlay.h"   // translucent ghost hands drawn over the splats (hands/)
+#include "gs_hand_overlay.h"
+#include "gs_orbit_motion.h"   // translucent ghost hands drawn over the splats (hands/)
 #include "toast.h"          // dxr::ToastState — the only UI a shaped, chrome-free window has
 
 #include <atomic>
@@ -339,6 +340,23 @@ struct GsResetGlide {
     double startWheelSec = 0.0; // camera rig: g_camRigZoomLastWheelSec at the start
 };
 static GsResetGlide g_resetGlide;   //!< render-thread only
+
+// Fling inertia (the model viewer's, gs_orbit_motion.h): a deliberate throw of
+// the orbit, by mouse or one-hand pinch, keeps spinning and slows to a stop; a
+// placed drag stops where it was put. Display rig only: on the camera rig the
+// orbit eases back to neutral on release, so a throw has nowhere to coast.
+// Grabbing again catches the spin; a reset, a scene load or an MCP camera tool
+// ends it. Guarded by g_inputMutex. Knobs: DXR_GS_FLING=0 (off),
+// DXR_GS_FLING_MOUSE=0 (pinch only), DXR_GS_FLING_TAU, DXR_GS_FLING_FRICTION,
+// DXR_GS_FLING_MAX, DXR_GS_FLING_MIN_SCALE.
+static gsorbit::OrbitMotion g_orbitMotion;
+static constexpr float kGsOrbitPitchLimit = 1.4f;   // the shared handler's and the pinch's clamp
+
+static void LogFlingVerdict(const char* who) {
+    const gsorbit::FlingVerdict& v = g_orbitMotion.lastVerdict();
+    LOG_INFO("orbit: %s release -> %s: %s (%.2f rad/s, peak %.2f, travel %.2f rad)", who,
+             v.fling ? "FLING" : "stop", v.reason, v.speed, v.peak, v.travel);
+}
 
 // ── The two rigs (see 3dgs_common/gs_camera_rig.h) ───────────────────────────
 // Display rig (everything above): auto-fit the AABB to the virtual display and
@@ -1170,6 +1188,7 @@ std::string HandleAgentToolCall(XrSessionManager& xr, const std::string& toolNam
             if (any) {
                 g_inputState.transitioning = false;  // agent pose wins over a running focus transition
                 g_resetGlideCancel.store(true);      // ... and over a running reset glide (stays instant)
+                g_orbitMotion.stop();                // ... and over a fling coast
                 g_inputState.lastInputTimeSec = McpNowSec();  // restart auto-orbit idle countdown
                 g_inputState.animationActive = false;
             }
@@ -1198,6 +1217,7 @@ std::string HandleAgentToolCall(XrSessionManager& xr, const std::string& toolNam
                 g_inputState.pitch = p;
                 g_inputState.transitioning = false;
                 g_resetGlideCancel.store(true);   // instant: a running reset glide must not undo it
+                g_orbitMotion.stop();             // ... nor a fling coast
                 g_inputState.lastInputTimeSec = McpNowSec();
                 g_inputState.animationActive = false;
                 yawDeg = g_inputState.yaw * kMcpRad2Deg;
@@ -1210,6 +1230,7 @@ std::string HandleAgentToolCall(XrSessionManager& xr, const std::string& toolNam
         {
             std::lock_guard<std::mutex> lock(g_inputMutex);
             g_inputState.resetViewRequested = true;  // applied by the render loop next frame
+            g_orbitMotion.stop();
         }
         bool fitValid = g_fitValid.load();
         snprintf(buf, sizeof(buf),
@@ -1713,6 +1734,30 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (g_inputState.lastInputTimeSec != inputStampBefore) {
             g_openingPoseHeld.store(false, std::memory_order_relaxed);
         }
+        // Fling, mouse side: sample the absolute yaw/pitch the drag drove, with
+        // the message time, so the release speed comes from the events.
+        {
+            const bool mouseDrag = g_orbitMotion.dragging() &&
+                                   g_orbitMotion.dragSource() == gsorbit::OrbitSource::Mouse;
+            const bool camRig = g_cameraRigActive.load(std::memory_order_relaxed);
+            if (msg == WM_LBUTTONDOWN) {
+                // A press catches a coasting spin, like a hand on a spinning globe.
+                if (!g_orbitMotion.inputSuppressed()) g_orbitMotion.stop();
+            } else if (msg == WM_MOUSEMOVE && g_inputState.dragging && !camRig) {
+                const double t = GsSteadyNowSec();
+                if (!mouseDrag)
+                    g_orbitMotion.beginDrag(gsorbit::OrbitSource::Mouse, t, g_inputState.yaw, g_inputState.pitch);
+                if (g_orbitMotion.dragging() && g_orbitMotion.dragSource() == gsorbit::OrbitSource::Mouse)
+                    g_orbitMotion.dragSample(t, g_inputState.yaw, g_inputState.pitch);
+            } else if (msg == WM_LBUTTONUP) {
+                if (mouseDrag && !camRig) {
+                    g_orbitMotion.endDrag(GsSteadyNowSec(), g_inputState.yaw, g_inputState.pitch);
+                    LogFlingVerdict("mouse");
+                } else {
+                    g_orbitMotion.cancelDrag();
+                }
+            }
+        }
     }
 
     switch (msg) {
@@ -2186,6 +2231,29 @@ static void ApplyHandGestures(XrSessionManager& xr, XrTime displayTime) {
     const gshands::HandGestureDelta hg = g_handGestures.update(hf);
     g_handDragging.store(hg.any(), std::memory_order_relaxed);
 
+    // Fling, hand side: a clean one-hand release may fling, a lost hand never
+    // does, a two-hand gesture catches any coast.
+    if (hg.any() || hg.orbitEnd != gshands::OrbitEnd::Ongoing) {
+        const bool camRig = g_cameraRigActive.load(std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(g_inputMutex);
+        const double ht = McpNowSec();
+        const bool handDrag = g_orbitMotion.dragging() &&
+                              g_orbitMotion.dragSource() == gsorbit::OrbitSource::Hand;
+        if (hg.orbitEnd == gshands::OrbitEnd::Released && handDrag && !camRig) {
+            g_orbitMotion.endDrag(ht, g_inputState.yaw, g_inputState.pitch);
+            LogFlingVerdict("pinch");
+        } else if (hg.orbitEnd != gshands::OrbitEnd::Ongoing) {
+            g_orbitMotion.cancelDrag();
+        }
+        if (hg.oneHandOrbit && !camRig) {
+            if (!(g_orbitMotion.dragging() && g_orbitMotion.dragSource() == gsorbit::OrbitSource::Hand))
+                g_orbitMotion.beginDrag(gsorbit::OrbitSource::Hand, ht, g_inputState.yaw, g_inputState.pitch);
+        } else if (hg.twoHand && !g_orbitMotion.inputSuppressed()) {
+            if (g_orbitMotion.dragging()) g_orbitMotion.cancelDrag();
+            g_orbitMotion.stop();
+        }
+    }
+
     if (hg.doublePinch || hg.any()) {
         const double now = McpNowSec();
         const bool camRig = g_cameraRigActive.load(std::memory_order_relaxed);
@@ -2238,6 +2306,9 @@ static void ApplyHandGestures(XrSessionManager& xr, XrTime displayTime) {
                      hg.twoHand ? "two-hand" : "one-hand", camRig ? "camera" : "display",
                      hg.yaw, hg.pitch, hg.zoom, hf.lengthScale, xr.displayHeightM, g_handCanvasHeightM);
         }
+        if (hg.oneHandOrbit && g_orbitMotion.dragging() &&
+            g_orbitMotion.dragSource() == gsorbit::OrbitSource::Hand)
+            g_orbitMotion.dragSample(McpNowSec(), g_inputState.yaw, g_inputState.pitch);
         // A pinch is user input: parks the idle turntable and lifts a
         // launch --pose hold, as the mouse does.
         g_inputState.lastInputTimeSec = now;
@@ -2304,6 +2375,33 @@ static void RenderThreadFunc(
         uint32_t windowW, windowH;
         {
             std::lock_guard<std::mutex> lock(g_inputMutex);
+            // Fling coast: advance it on the shared pose, so the input handlers
+            // and the copy-back below see the same yaw/pitch.
+            if (g_orbitMotion.coasting()) {
+                static double s_coastLast = 0.0;
+                const double now = GsSteadyNowSec();
+                float dt = (s_coastLast > 0.0) ? (float)(now - s_coastLast) : 0.0f;
+                if (dt > 0.1f) dt = 0.1f;
+                s_coastLast = now;
+                if (g_cameraRigActive.load(std::memory_order_relaxed) || g_inputState.resetViewRequested) {
+                    g_orbitMotion.stop();
+                    s_coastLast = 0.0;
+                } else {
+                    gsorbit::OrbitPose pose;
+                    pose.yaw = g_inputState.yaw;
+                    pose.pitch = g_inputState.pitch;
+                    g_orbitMotion.step(dt, pose);
+                    g_inputState.yaw = pose.yaw;
+                    g_inputState.pitch = pose.pitch;
+                    // Coasting is still the user's motion: hold the idle turntable off.
+                    g_inputState.lastInputTimeSec = McpNowSec();   // the clock the handlers stamp with
+                    g_inputState.animationActive = false;
+                    if (!g_orbitMotion.coasting()) {
+                        s_coastLast = 0.0;
+                        LOG_INFO("orbit: coast ended");
+                    }
+                }
+            }
             inputSnapshot = g_inputState;
         }
         // The pose as the user left it last frame: where an eased reset starts
@@ -4645,6 +4743,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         hcfg.applyEnvironment();
         g_handGestures.setConfig(hcfg);
         g_handTracking.init(xr.instance, xr.systemId, xr.session, XrHandTrackingExtEnabled());
+    }
+    // Fling inertia: the model viewer's defaults, DXR_GS_FLING* overrides.
+    {
+        gsorbit::OrbitMotionConfig ocfg;
+        ocfg.applyEnvironment();
+        g_orbitMotion.setConfig(ocfg);
+        g_orbitMotion.setPitchLimit(kGsOrbitPitchLimit);
+        LOG_INFO("orbit: fling %s (mouse %s, tau %.2f s, friction %.2f rad/s^2, display rig only)",
+                 ocfg.flingEnabled ? "on" : "off", ocfg.flingMouse ? "on" : "off", ocfg.tauS,
+                 ocfg.frictionRadS2);
     }
     // Eased user reset (Space / double pinch): spring rate, 0 = the old snap.
     if (const char* e = std::getenv("DXR_GS_RESET_OMEGA")) {
