@@ -192,10 +192,11 @@ struct GsAdrenoRenderer {
     //! Make renderEye's `transparentBg` flag decide the output alpha, as it
     //! does in GsRenderer: false -> alpha 1 everywhere (the clear starts at
     //! alpha 1 and the premultiplied blend keeps it there), true -> coverage
-    //! alpha 1 - T. Off by default, which keeps the historical behaviour
-    //! (coverage alpha whatever the flag) for the legs that rely on it; the
-    //! Linux leg turns it on because its session is transparent-capable and
-    //! a PRE_MULTIPLIED surface shows alpha < 1 even in opaque mode.
+    //! alpha 1 - T. ON by default. Off emits coverage alpha whatever the
+    //! flag, and every desktop leg's session is transparent-capable with a
+    //! source-alpha projection layer, so an opaque-mode frame then showed the
+    //! desktop wherever the splats were sparse (the macOS leg never turned it
+    //! on). Turn it off only for a target whose alpha is never composited.
     void setHonorTransparentBg(bool on) { honorTransparentBg_ = on; }
 
     //! The caller created its swapchain with XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT,
@@ -379,7 +380,7 @@ private:
     uint32_t coverageW_ = 0;
     uint32_t coverageH_ = 0;
     bool silhouetteOn_ = false;
-    bool honorTransparentBg_ = false; //!< see setHonorTransparentBg
+    bool honorTransparentBg_ = true;  //!< see setHonorTransparentBg
 
     // ── Compute pipelines (5) ──
     VkPipeline pipeCov3d_ = VK_NULL_HANDLE;
