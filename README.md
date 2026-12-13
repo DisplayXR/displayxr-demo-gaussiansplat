@@ -26,11 +26,14 @@ A test scene, `butterfly.spz`, is bundled and auto-loads at startup.
 | `-` / `=` | Decrease / increase depth + IPD together (10 %–100 %) |
 | `M` | Auto-orbit: slow turntable rotation when idle for > 10 s |
 | `F` | Flip scene Y-axis (fix for splats trained in the opposite Y convention) |
-| `V` | Cycle rendering modes advertised by the display runtime |
-| `Ctrl+O` or top-bar **Open…** | Load a different `.ply` / `.spz` / `.sog` file |
+| Ctrl+Shift+3 / +2 / +1 (Control on macOS) | 2D/3D toggle / 2D / 3D (the DisplayXR mode keys), or the 2D \| 3D switch in the dock |
+| `V`, `0`-`4` (macOS, Linux) | Cycle / pick the rendering modes advertised by the display runtime |
+| `Ctrl+O`, or **Library** in the top bar | The Library: samples, recent files, your folders, "Other files…" (Ctrl+O again closes it) |
+| **Open** in the top bar | The system file dialog for a `.ply` / `.spz` / `.sog` file |
 | Drag-and-drop (Windows, macOS) | Load a `.ply` / `.spz` / `.sog` dropped onto the window |
 | Space | Reset pose, zoom, depth, auto-orbit, flip (glides back; any drag, pinch or wheel takes over) |
-| Tab | Toggle HUD |
+| Tab | Info panel (also in **More**) |
+| F1 or `?` | Keyboard shortcuts sheet |
 | One-finger drag (Android) | Orbit the splat |
 | Two-finger pinch (Android) | Zoom |
 | Double-tap (Android) | Focus: recenter the orbit on the tapped point |
@@ -40,7 +43,27 @@ A test scene, `butterfly.spz`, is bundled and auto-loads at startup.
 | Double pinch (Ultraleap, Windows) | Reset, like Space |
 | `H` (Ultraleap, Windows) | Show / hide the ghost hands |
 | Ctrl+T | Toggle transparent background (desktop see-through; Windows only, requires runtime ≥ v1.3.0) |
-| Esc | Quit |
+| Esc | Close an open sheet; with none open, quit |
+
+**Viewer chrome.** The controls are the shared DisplayXR UI kit (`displayxr::ui`,
+drawn by `3dgs_common/browser/browser_hud.cpp`) on one HUD layer at the screen
+plane: a top bar (Library, the file name, Open, More), a dock (the 2D | 3D switch,
+auto-rotate, reset, and **View: Object / Scene** when a photo-lifted scene can take
+either rig) that is a right-edge rail in a landscape window and a bottom bar in a
+portrait one, and **More** for the rest (see-through, 3D depth, info, shortcuts).
+A setting change shows a short chip; in 3D the chrome fades after 4 s idle and the
+pointer brings it back; in see-through mode there is no UI at all. The display rig
+frames the scene in the part of the window the chrome leaves free (moved and scaled
+on the display plane only; depth is unchanged). The camera rig keeps the whole
+window: its rest view is the photograph. Capture aids: `DXR_GS_CHROME=pin|hide|help|more`,
+`DXR_GS_BROWSER=0|open|scene` (the Library off / at start / never at start).
+
+**Library.** A standalone launch with no scene named opens on the Library (the
+bundled sample still loads behind it). The sample list is data
+(`3dgs_common/browser/sample_splats.h`); each sample's thumbnail is
+`thumbs/<stem>_2x1.png`, a 1024 x 512 pair of views (the left one is the 2D
+thumbnail; the Library's 3D grid shows both), kept in `android/src/main/assets/thumbs/`
+and installed beside the binary on every platform.
 
 On the **camera rig** (below) some of these mean something else, because the
 viewpoint is the photograph's and is not the user's to move: a left-click drag

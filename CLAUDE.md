@@ -123,7 +123,21 @@ renderer takes the blit + scratch + copy transfer there, not the present pass.
 
 ## Input handling
 
-Existing keyboard shortcuts are dispatched in `windows/main.cpp::WindowProc` under `WM_KEYDOWN` (around line 355). New shortcuts go there. The README documents the full list (WASD, M, F, V, L, Space, Tab, Esc, etc.).
+Keyboard shortcuts are dispatched per leg: `windows/main.cpp::WindowProc` (`WM_KEYDOWN`), `macos/main.mm` (`MetalView keyDown:`), `linux/main.cpp::HandleWindowEvent`. The Library and the viewer chrome take input first (see below). A new shortcut also gets a row in the chrome's shortcuts sheet (`HelpRows` in `3dgs_common/browser/browser_hud.cpp`). The README documents the full list (WASD, M, F, V, L, Space, Tab, Esc, etc.).
+
+## Library and viewer chrome (`3dgs_common/browser/`)
+
+Every leg draws its controls with the shared UI kit (`displayxr::ui`) and opens scenes
+from the in-app Library (`displayxr::browser`), both on ONE window-space HUD layer at
+the screen plane, submitted last. Ported from the Model Viewer's `model_common/browser/`;
+`3dgs_common/browser/README.md` is the map. Rules: no AppKit / D2D / SDL overlay views
+for controls (a leg fills `gsbrowser::ViewerState` and handles `ViewerPress`); a new
+setting gets a ViewerState field + a chip in `UpdateChip`, never a hand-made toast; see-
+through draws nothing; the display-rig fit frames the safe rect (`common/splat_safe_area.h`),
+the camera rig never does. Samples: `sample_splats.h` + `thumbs/<stem>_2x1.png` (1024x512
+view pair) under `android/src/main/assets/thumbs/`, installed beside the binary on every
+platform. displayxr-common is pinned to a COMMIT while its UI kit PR (#106) is open; move
+the pin to the tag it ships in.
 
 ## OpenXR + Vulkan integration notes
 
