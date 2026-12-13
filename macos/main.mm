@@ -2601,12 +2601,17 @@ static void ApplyRigForLoadedSceneImpl() {
     if (cam.present && cam.hasFocus) {
         // OpenCV -> app: the same half-turn about x the cloud took.
         const float fx = cam.focusPoint[0], fy = -cam.focusPoint[1], fz = -cam.focusPoint[2];
-        float wx = fx, wy = fy, wz = fz;
-        if (cam.restPosition[0] || cam.restPosition[1] || cam.restPosition[2]) {
-            float rp[3], rq[4];
-            GsCameraRestPoseRub(cam, rp, rq);
-            wx += rp[0]; wy += rp[1]; wz += rp[2];
-        }
+        // The point is in rest-CAMERA space: turn it with the rest camera, then
+        // place it. (An authored viewpoint looks down at its subject, so
+        // skipping the rotation put the orbit centre tens of metres off it.)
+        float rp[3], q[4];
+        GsCameraRestPoseRub(cam, rp, q);
+        const float tx = 2.0f * (q[1] * fz - q[2] * fy);
+        const float ty = 2.0f * (q[2] * fx - q[0] * fz);
+        const float tz = 2.0f * (q[0] * fy - q[1] * fx);
+        const float wx = rp[0] + fx + q[3] * tx + (q[1] * tz - q[2] * ty);
+        const float wy = rp[1] + fy + q[3] * ty + (q[2] * tx - q[0] * tz);
+        const float wz = rp[2] + fz + q[3] * tz + (q[0] * ty - q[1] * tx);
         g_fitCenter[0] = wx; g_fitCenter[1] = wy; g_fitCenter[2] = wz;
         g_fitValid = true;
         g_input.cameraPosX = wx; g_input.cameraPosY = wy; g_input.cameraPosZ = wz;
