@@ -164,6 +164,8 @@ target_link_libraries(gaussian_splatting_handle_vk_win PRIVATE
     sr_common_base
     sr_common
     gs_renderer
+    gs_browser              # the Library + the viewer chrome (3dgs_common/browser/)
+    ole32                   # IFileOpenDialog, the Library's "Add folder..."
     OpenXR::openxr_loader
     Vulkan::Vulkan
     d3d11
@@ -245,6 +247,10 @@ if(EXISTS "${BUNDLED_SCENE}")
         COMMENT "Copying bundled butterfly.spz next to exe"
     )
 endif()
+
+# The Library's sample thumbnails (thumbs/<stem>_2x1.png) next to the exe, beside
+# butterfly.spz (3dgs_common/browser/browser.cmake). The installer ships the folder.
+gs_copy_browser_samples(gaussian_splatting_handle_vk_win)
 
 # Copy the DisplayXR shell sidecar (.displayxr.json + icons) next to the exe
 # so the installer / shell scanner picks it up.

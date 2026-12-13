@@ -206,6 +206,11 @@ Section "DXR Splat Viewer" SecDemo
     SetOutPath "$INSTDIR"
     File "${BIN_DIR}\gaussian_splatting_handle_vk_win.exe"
     File "${BIN_DIR}\butterfly.spz"
+    ; The in-app Library's sample thumbnails (thumbs/<stem>_2x1.png), staged next
+    ; to the exe by gs_copy_browser_samples (3dgs_common/browser/browser.cmake).
+    SetOutPath "$INSTDIR\thumbs"
+    File "${BIN_DIR}\thumbs\*.png"
+    SetOutPath "$INSTDIR"
 
     ; OpenXR loader — an OpenXR app must carry its own openxr_loader.dll next
     ; to the exe. The runtime ships a copy in its install dir, but that dir is
@@ -242,7 +247,7 @@ Section "DXR Splat Viewer" SecDemo
     FileWrite $0 '  "type": "3d",$\r$\n'
     FileWrite $0 '  "category": "demo",$\r$\n'
     FileWrite $0 '  "display_mode": "auto",$\r$\n'
-    FileWrite $0 '  "description": "Interactive viewer for 3D Gaussian Splatting scenes (.spz / .ply). Drag-and-drop a scene or press L to load. Bundled with a butterfly demo scene.",$\r$\n'
+    FileWrite $0 '  "description": "Interactive viewer for 3D Gaussian Splatting scenes (.spz / .ply). Drag-and-drop a scene, or press Ctrl+O for the Library. Bundled with a butterfly demo scene.",$\r$\n'
     FileWrite $0 '  "icon": "gaussian_splatting_icon.png",$\r$\n'
     FileWrite $0 '  "icon_3d": "gaussian_splatting_icon_sbs.png",$\r$\n'
     FileWrite $0 '  "icon_3d_layout": "sbs-lr",$\r$\n'
@@ -357,6 +362,8 @@ Section "Uninstall"
     ; Remove install dir contents.
     Delete "$INSTDIR\gaussian_splatting_handle_vk_win.exe"
     Delete "$INSTDIR\butterfly.spz"
+    Delete "$INSTDIR\thumbs\*.png"
+    RMDir "$INSTDIR\thumbs"
     Delete "$INSTDIR\openxr_loader.dll"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"
