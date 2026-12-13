@@ -67,8 +67,15 @@ FetchContent_Declare(
     # gtk_shell1 says mutter) + the buffer_device helper in u_wayland_geom.h (#81).
     # v2.36.0: DxrLinuxWindow drains XR_DXR_workspace_client_input, so the app gets
     #   mouse + keyboard under the Linux workspace (displayxr-common#93).
-    GIT_TAG v2.36.1
-    GIT_SHALLOW TRUE
+    # feat/ui-kit (displayxr-common#106, based on v2.42.0): displayxr::ui, the viewers'
+    #   responsive control kit (top bar, dock / landscape rail, More, sheets, help, the
+    #   2D|3D switch, the setting chip, auto-hide, ContentArea()). The splat viewer's
+    #   chrome and Library draw with it. Pinned by sha until #106 is merged and tagged;
+    #   then this moves to that tag. v2.37..v2.42 also bring dxr::ModeTable's live
+    #   mode-table follow (v2.37.0) and the Ctrl+Shift+3 2D/3D chord (v2.39.0), which
+    #   retires the bare V key in the Windows input handler.
+    GIT_TAG f661585042f280d2e3691ec80b33b65790eedae2
+    GIT_SHALLOW FALSE
 )
 FetchContent_MakeAvailable(displayxr_common)
 
