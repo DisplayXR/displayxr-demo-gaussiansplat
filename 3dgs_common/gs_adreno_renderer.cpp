@@ -20,6 +20,7 @@
 #include "gs_sog_loader.h"
 #include "gs_camera_rig.h"
 #include "gs_scene_fit.h"
+#include "gs_backdrop.h"
 
 #include <cstdio>
 #include <cstring>
@@ -48,6 +49,7 @@
 #include "splat.frag.h"
 #include "present.vert.h"
 #include "present.frag.h"
+#include "backdrop.frag.h"
 
 // ── Uniform layout (std140, matches adreno_preprocess.comp Params) ──
 struct alignas(16) GsUniformBuffer {
@@ -444,6 +446,7 @@ bool GsAdrenoRenderer::loadScene(const char* scenePath) {
     // rig's pivot does NOT move with a perf knob. Two measurements, two
     // reasons, both load-bearing.)
     fitBounds_ = GsResolveFitBounds(verts.data(), verts.size(), 64u);
+    GsBackdropTint(verts.data(), verts.size(), backdropTint_);
     // This leg shipped the [5%, 95%] percentile box — no flood-fill, no
     // floater trim — which is why the two legs framed butterfly.spz 47%
     // apart. Cached separately so `--fit=legacy` can reproduce the framing
@@ -750,6 +753,23 @@ bool GsAdrenoRenderer::createSceneResources() {
         VkResult pr = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gci, nullptr, &pipeSplat_);
         vkDestroyShaderModule(device_, vs, nullptr);
         vkDestroyShaderModule(device_, fs, nullptr);
+        if (pr != VK_SUCCESS) return false;
+
+        // The backdrop wall (gs_backdrop.h): present.vert's fullscreen triangle,
+        // backdrop.frag, written opaque (no blend) before the splats. Same render
+        // pass, viewport and scissor as the splats; push = size + GsBackdropPush.
+        layoutBackdrop_ = makePipeLayout(device_, {}, 4 * sizeof(float) + sizeof(GsBackdropPush),
+                                         VK_SHADER_STAGE_FRAGMENT_BIT);
+        VkShaderModule bvs = makeModule(device_, present_vert_data, sizeof(present_vert_data));
+        VkShaderModule bfs = makeModule(device_, backdrop_frag_data, sizeof(backdrop_frag_data));
+        st[0].module = bvs;
+        st[1].module = bfs;
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        cba.blendEnable = VK_FALSE;
+        gci.layout = layoutBackdrop_;
+        pr = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gci, nullptr, &pipeBackdrop_);
+        vkDestroyShaderModule(device_, bvs, nullptr);
+        vkDestroyShaderModule(device_, bfs, nullptr);
         if (pr != VK_SUCCESS) return false;
     }
 
@@ -1447,6 +1467,18 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
     VkRect2D sc = {{0, 0}, {rw, rh}};
     vkCmdSetViewport(cmd, 0, 1, &vpt);
     vkCmdSetScissor(cmd, 0, 1, &sc);
+    // The backdrop wall under the splats (opaque mode, object scenes: setBackdrop).
+    if (backdropOn_ && !transparentBg && pipeBackdrop_ != VK_NULL_HANDLE) {
+        struct {
+            float size[4];
+            GsBackdropPush backdrop;
+        } bpc = {{(float)rw, (float)rh, 0.0f, 0.0f}, GsBackdropPushFor(true, backdropTint_, projMatrix)};
+        if (bpc.backdrop.tint[3] > 0.5f) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeBackdrop_);
+            vkCmdPushConstants(cmd, layoutBackdrop_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(bpc), &bpc);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+        }
+    }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeSplat_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layoutSplat_, 0, 1, &dsSplat_[set], 0, nullptr);
     uint32_t splatPC[2] = {rw, rh};
@@ -1698,12 +1730,12 @@ void GsAdrenoRenderer::cleanupScene() {
     auto dl = [&](VkPipelineLayout& l){ if (l) { vkDestroyPipelineLayout(device_, l, nullptr); l = VK_NULL_HANDLE; } };
     auto ds = [&](VkDescriptorSetLayout& l){ if (l) { vkDestroyDescriptorSetLayout(device_, l, nullptr); l = VK_NULL_HANDLE; } };
 
-    dp(pipeCov3d_); dp(pipePreprocess_); dp(pipeKeys_); dp(pipeHist_); dp(pipeSort_); dp(pipeSplat_);
+    dp(pipeCov3d_); dp(pipePreprocess_); dp(pipeKeys_); dp(pipeHist_); dp(pipeSort_); dp(pipeSplat_); dp(pipeBackdrop_);
     for (uint32_t s = 0; s < kMaxSets; s++) {
         if (framebuffer_[s]) { vkDestroyFramebuffer(device_, framebuffer_[s], nullptr); framebuffer_[s] = VK_NULL_HANDLE; }
     }
     if (renderPass_) { vkDestroyRenderPass(device_, renderPass_, nullptr); renderPass_ = VK_NULL_HANDLE; }
-    dl(layoutCov3d_); dl(layoutPreprocess_); dl(layoutKeys_); dl(layoutHist_); dl(layoutSort_); dl(layoutSplat_);
+    dl(layoutCov3d_); dl(layoutPreprocess_); dl(layoutKeys_); dl(layoutHist_); dl(layoutSort_); dl(layoutSplat_); dl(layoutBackdrop_);
     ds(dslCov3d_); ds(dslPreprocessSet0_); ds(dslPreprocessSet1_); ds(dslKeys_); ds(dslHist_); ds(dslSort_); ds(dslSplat_);
     // Destroying the pool frees all sets it owns; just clear the handles.
     if (descriptorPool_) { vkDestroyDescriptorPool(device_, descriptorPool_, nullptr); descriptorPool_ = VK_NULL_HANDLE; }

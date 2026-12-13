@@ -75,6 +75,7 @@
 #include "browser_hud.h"
 #include "asset_splat_io.h"
 #include "sample_splats.h"
+#include "gs_capture_info.h"  // a photo-lifted scene's capture camera, for the Info panel
 #include "splat_safe_area.h"
 
 #define LOG_TAG "gausssplat_vk_android"
@@ -211,6 +212,14 @@ static int64_t now_ms() {
 // Any touch resets the auto-spin idle timer.
 static void mark_user_input() { g_last_input_ms.store(now_ms(), std::memory_order_relaxed); }
 
+// The chip a photo-lifted scene opens with, naming its capture camera
+// (gs_capture_info.h), and that scene's Info panel lines. Set at load, read by the
+// chrome on the render thread.
+static std::mutex g_capture_mutex;
+static std::string g_capture_chip;
+static int64_t g_capture_chip_until_ms = 0;
+static std::vector<std::string> g_capture_lines;
+
 // XR_DXR_view_rig state (#396 W7). g_has_view_rig latches at instance create
 // when the runtime advertises the extension. The rig is a DISPLAY rig with
 // an identity pose: the virtual display plane sits at the world origin, the
@@ -321,6 +330,7 @@ std::atomic<bool> g_picked_pending{false};
 //                    rotate about the tapped feature, at its true depth.
 //   long-press     → reset (orbit/zoom + pivot back to the framed centroid)
 std::atomic<float> g_orbit_yaw{0.0f};   // 1-finger drag, 0.005 rad/px, -= convention
+std::atomic<float> g_open_yaw{0.0f};    // the loaded scene's opening yaw (sample_splats.h); reset returns here
 std::atomic<float> g_orbit_pitch{0.0f}; // clamped ±1.5 rad
 std::atomic<float> g_zoom{1.0f};        // pinch: >1 zooms in (rig_vh = base/g_zoom)
 
@@ -1481,7 +1491,9 @@ load_scene_path(const std::string &path, const std::string &title)
 	LOGI("Loaded %s: %u gaussians", title.c_str(), g_gs.gaussianCount());
 	g_scene_title = title;
 
-	g_orbit_yaw.store(0.0f, std::memory_order_relaxed);
+	// A bundled sample authored side-on opens on its three-quarter view (sample_splats.h).
+	g_open_yaw.store(gsbrowser::SampleOpenYawRad(path.c_str()), std::memory_order_relaxed);
+	g_orbit_yaw.store(g_open_yaw.load(std::memory_order_relaxed), std::memory_order_relaxed);
 	g_orbit_pitch.store(0.0f, std::memory_order_relaxed);
 	g_zoom.store(1.0f, std::memory_order_relaxed);
 	g_spin_angle = 0.0f;
@@ -1492,6 +1504,12 @@ load_scene_path(const std::string &path, const std::string &title)
 	g_rig_flags = GsRigFlags();  // the file decides the first framing
 	apply_rig_for_loaded_scene();
 	g_scene_rig_available = g_camera_rig_active;
+	{
+		std::lock_guard<std::mutex> lk(g_capture_mutex);
+		g_capture_lines = GsCaptureInfoLines(g_gs.sceneCamera());
+		g_capture_chip = GsCaptureChip(g_gs.sceneCamera());
+		g_capture_chip_until_ms = g_capture_chip.empty() ? 0 : now_ms() + 4000;
+	}
 	fit_loaded_scene();
 	g_scene_loaded.store(true, std::memory_order_relaxed);
 	return true;
@@ -1667,6 +1685,19 @@ build_viewer_state(float hud_w, float hud_h)
 		v.info_lines.push_back(line);
 		std::snprintf(line, sizeof(line), "Window: %.0fx%.0f px  %.1f ms/frame", hud_w, hud_h, g_avg_frame_ms);
 		v.info_lines.push_back(line);
+		// A photo-lifted scene: what its file says about the camera.
+		std::lock_guard<std::mutex> lk(g_capture_mutex);
+		if (scene)
+			for (const std::string &l : g_capture_lines) v.info_lines.push_back(l);
+	}
+	{
+		// The capture camera's chip, fading out over its last 0.25 s.
+		std::lock_guard<std::mutex> lk(g_capture_mutex);
+		const int64_t left = g_capture_chip_until_ms - now_ms();
+		if (!g_capture_chip.empty() && left > 0) {
+			v.toast = g_capture_chip;
+			v.toast_alpha = left < 250 ? (float)left / 250.0f : 1.0f;
+		}
 	}
 	// Insets: the system bars and the cutout (fractions from MainActivity) in HUD px.
 	v.insets[0] = g_inset_frac[0].load(std::memory_order_relaxed) * hud_w;
@@ -2174,6 +2205,10 @@ render_frame()
 					                                               g_views[0].width, g_views[0].height, kViewCount,
 					                                               kViewCount);
 					const bool splats = !grid_3d && scene_loaded;
+					// The backdrop wall behind an object scene (gs_backdrop.h): the display rig only; a
+					// photo-lifted scene the camera rig frames fills the frame itself. Off in see-through
+					// mode (renderEye's transparentBg).
+					g_gs.setBackdrop(!g_camera_rig_active);
 					if (splats) g_gs.beginFrame();
 					for (uint32_t i = 0; i < kViewCount; ++i) {
 						const uint32_t tile_x = i * g_views[0].width;
@@ -2554,7 +2589,7 @@ void
 reset_view(void)
 {
 	mark_user_input();
-	g_orbit_yaw.store(0.0f, std::memory_order_relaxed);
+	g_orbit_yaw.store(g_open_yaw.load(std::memory_order_relaxed), std::memory_order_relaxed);
 	g_orbit_pitch.store(0.0f, std::memory_order_relaxed);
 	g_zoom.store(1.0f, std::memory_order_relaxed);
 	g_reset_pending.store(true, std::memory_order_release);

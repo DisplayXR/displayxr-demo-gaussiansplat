@@ -124,6 +124,9 @@ struct GsAutoRenderer {
                    float clipFadeFrac = 0.0f);
 
     void setSilhouetteCoverage(bool on);
+    //! The backdrop wall behind an object scene (gs_backdrop.h); kept across init.
+    void setBackdrop(bool on);
+    const float* backdropTint() const;
     bool silhouetteCoverage() const { return silhouetteOn_; }
     //! On by default here (see the file comment); a no-op on compute, which
     //! always honours the flag.
@@ -145,6 +148,7 @@ private:
     // Setters called before init() are replayed onto the chosen renderer.
     bool cursorRayCast_ = false;
     bool silhouetteOn_ = false;
+    bool backdropOn_ = false;
     bool honorTransparentBg_ = true;
     bool swapchainMutable_ = false;
 };

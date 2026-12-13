@@ -19,3 +19,7 @@ local.properties
 # A binary that is already published elsewhere must not be vendored here: it would
 # drift from dxrClientRuntimeTag silently, which is the whole failure this replaces.
 android/libs/
+
+# The Library sample scenes fetched at build time (assets/remote_samples.json,
+# scripts/fetch_samples.cmake). DXR_GS_SAMPLE_CACHE may point elsewhere.
+.sample-cache/

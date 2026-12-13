@@ -239,6 +239,15 @@ android {
         jvmTarget = JavaVersion.VERSION_17
     }
 
+    // The Library's sample scenes not in git (assets/remote_samples.json) ride in the APK
+    // from the sample cache, an extra assets folder beside src/main/assets/. The cache
+    // holds exactly the manifest's files (scripts/fetch_samples.cmake prunes the rest).
+    sourceSets {
+        main {
+            assets.srcDirs += [sampleCacheDir()]
+        }
+    }
+
     packagingOptions {
         jniLibs {
             // libopenxr_loader.so ships in the loader AAR; keep it as-is.
@@ -246,6 +255,46 @@ android {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Sample scenes fetched at build time.
+//
+// The Library's samples other than butterfly.spz are not in git (binaries bloat every
+// clone; Git LFS bandwidth is a metered org budget): assets/remote_samples.json lists them
+// with their sha256, and scripts/fetch_samples.cmake -- the ONE fetcher, shared with the
+// desktop CMake configure and CI -- downloads them into the gitignored sample cache. Gradle
+// runs it before every build (execution phase, never configuration), so a fresh clone
+// needs nothing extra and a warm cache builds offline. No network and a cold cache, or a
+// sha256 mismatch, fails the build: an APK whose Library misses files is never produced.
+// ---------------------------------------------------------------------------
+def sampleCacheDir() {
+    // A relative override is relative to the repository root, as in scripts/fetch_samples.cmake.
+    def env = System.getenv('DXR_GS_SAMPLE_CACHE')
+    if (env == null || env.isEmpty()) return new File(rootDir, '.sample-cache')
+    def f = new File(env)
+    return f.isAbsolute() ? f : new File(rootDir, env)
+}
+
+// CMake runs the fetcher: the SDK's CMake (the one the native build uses) when it is
+// installed, else whatever `cmake` is on PATH.
+def cmakeForSampleFetch = { ->
+    def sdkDir = android.sdkDirectory
+    def exe = System.getProperty('os.name').toLowerCase().contains('windows') ? 'cmake.exe' : 'cmake'
+    def sdkCmake = new File(sdkDir, "cmake/${cmake_version}/bin/${exe}")
+    return sdkCmake.exists() ? sdkCmake.absolutePath : 'cmake'
+}
+
+tasks.register('fetchSampleSplats', Exec) {
+    description = 'Fetch + sha256-verify the sample scenes in assets/remote_samples.json'
+    inputs.file(new File(rootDir, 'assets/remote_samples.json'))
+    inputs.file(new File(rootDir, 'scripts/fetch_samples.cmake'))
+    workingDir rootDir
+    doFirst {
+        commandLine cmakeForSampleFetch(), "-DCACHE_DIR=${sampleCacheDir().absolutePath}",
+                    '-P', new File(rootDir, 'scripts/fetch_samples.cmake').absolutePath
+    }
+}
+preBuild.dependsOn fetchSampleSplats
 
 // ---------------------------------------------------------------------------
 // DisplayXR client wake library.

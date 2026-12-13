@@ -123,7 +123,7 @@ renderer takes the blit + scratch + copy transfer there, not the present pass.
 
 ## Input handling
 
-Keyboard shortcuts are dispatched per leg: `windows/main.cpp::WindowProc` (`WM_KEYDOWN`), `macos/main.mm` (`MetalView keyDown:`), `linux/main.cpp::HandleWindowEvent`. The Library and the viewer chrome take input first (see below). A new shortcut also gets a row in the chrome's shortcuts sheet (`HelpRows` in `3dgs_common/browser/browser_hud.cpp`). The README documents the full list (WASD, M, F, V, L, Space, Tab, Esc, etc.).
+Keyboard shortcuts are dispatched per leg: `windows/main.cpp::WindowProc` (`WM_KEYDOWN`), `macos/main.mm` (`MetalView keyDown:`), `linux/main.cpp::HandleWindowEvent`. The Library and the viewer chrome take input first (see below). A new shortcut also gets a row in the chrome's shortcuts sheet (`HelpRows` in `3dgs_common/browser/browser_hud.cpp`). The README documents the full list (WASD, M, F, Ctrl+Shift+3, Space, Tab, Esc, etc.).
 
 ## Library and viewer chrome (`3dgs_common/browser/`)
 
@@ -171,7 +171,8 @@ and adoption is how it reaches the app.
 for BOTH the runtime and the app's pre-session fallback hint, and the indices must
 match `sim_display_device.c`: `2d`/`passthrough`=0, `anaglyph`=1, `sbs`=2,
 `squeezed`=3, `quad`=4 (`blend` stays at the historical 3). Keys `0`–`4` select a
-mode directly on macOS, `V` cycles. Confirm what actually reached the compositor
+mode directly on macOS and Linux (bare `V` no longer cycles: 2D/3D is the
+Ctrl+Shift+3 chord on every leg, and a bare `V` only shows a hint). Confirm what actually reached the compositor
 with the runtime's `Atlas blit: view_count=…, eff_tiles=…, layer_view_count=…`
 WARN, not with the app's own log.
 

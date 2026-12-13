@@ -206,6 +206,13 @@ Section "DXR Splat Viewer" SecDemo
     SetOutPath "$INSTDIR"
     File "${BIN_DIR}\gaussian_splatting_handle_vk_win.exe"
     File "${BIN_DIR}\butterfly.spz"
+    ; The Library's other samples: fetched at build time (assets/remote_samples.json) and
+    ; copied next to the exe by gs_copy_browser_samples. Named one by one, so a build that
+    ; lacks one fails here instead of installing a Library with a missing file.
+    File "${BIN_DIR}\handbag.spz"
+    File "${BIN_DIR}\boot.spz"
+    File "${BIN_DIR}\kaws_family.spz"
+    File "${BIN_DIR}\venus_de_milo.sog"
     ; The in-app Library's sample thumbnails (thumbs/<stem>_2x1.png), staged next
     ; to the exe by gs_copy_browser_samples (3dgs_common/browser/browser.cmake).
     SetOutPath "$INSTDIR\thumbs"
@@ -247,7 +254,7 @@ Section "DXR Splat Viewer" SecDemo
     FileWrite $0 '  "type": "3d",$\r$\n'
     FileWrite $0 '  "category": "demo",$\r$\n'
     FileWrite $0 '  "display_mode": "auto",$\r$\n'
-    FileWrite $0 '  "description": "Interactive viewer for 3D Gaussian Splatting scenes (.spz / .ply). Drag-and-drop a scene, or press Ctrl+O for the Library. Bundled with a butterfly demo scene.",$\r$\n'
+    FileWrite $0 '  "description": "Interactive viewer for 3D Gaussian Splatting scenes (.spz / .ply). Drag-and-drop a scene, or press Ctrl+O for the Library. Bundled with five sample scenes.",$\r$\n'
     FileWrite $0 '  "icon": "gaussian_splatting_icon.png",$\r$\n'
     FileWrite $0 '  "icon_3d": "gaussian_splatting_icon_sbs.png",$\r$\n'
     FileWrite $0 '  "icon_3d_layout": "sbs-lr",$\r$\n'
@@ -362,6 +369,10 @@ Section "Uninstall"
     ; Remove install dir contents.
     Delete "$INSTDIR\gaussian_splatting_handle_vk_win.exe"
     Delete "$INSTDIR\butterfly.spz"
+    Delete "$INSTDIR\handbag.spz"
+    Delete "$INSTDIR\boot.spz"
+    Delete "$INSTDIR\kaws_family.spz"
+    Delete "$INSTDIR\venus_de_milo.sog"
     Delete "$INSTDIR\thumbs\*.png"
     RMDir "$INSTDIR\thumbs"
     Delete "$INSTDIR\openxr_loader.dll"

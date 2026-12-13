@@ -110,6 +110,7 @@ bool GsAutoRenderer::init(VkInstance instance,
         graphics_ = std::make_unique<GsAdrenoRenderer>();
         graphics_->setCursorRayCast(cursorRayCast_);
         graphics_->setSilhouetteCoverage(silhouetteOn_);
+        graphics_->setBackdrop(backdropOn_);
         graphics_->setHonorTransparentBg(honorTransparentBg_);
         graphics_->setSwapchainMutableFormat(swapchainMutable_);
         return graphics_->init(instance, physicalDevice, device, queue, queueFamilyIndex,
@@ -118,6 +119,7 @@ bool GsAutoRenderer::init(VkInstance instance,
     compute_ = std::make_unique<GsRenderer>();
     compute_->setCursorRayCast(cursorRayCast_);
     compute_->setSilhouetteCoverage(silhouetteOn_);
+    compute_->setBackdrop(backdropOn_);
     return compute_->init(instance, physicalDevice, device, queue, queueFamilyIndex,
                           renderWidth, renderHeight);
 }
@@ -216,6 +218,18 @@ void GsAutoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainFormat,
                                viewportX, viewportY, viewportWidth, viewportHeight,
                                viewMatrix, projMatrix, transparentBg,
                                clipNearViewSpace, clipFarViewSpace, clipFadeFrac));
+}
+
+void GsAutoRenderer::setBackdrop(bool on)
+{
+    backdropOn_ = on;
+    GS_AUTO_FWD_VOID(setBackdrop(on));
+}
+
+const float* GsAutoRenderer::backdropTint() const
+{
+    static const float kGrey[3] = {0.5f, 0.5f, 0.5f};
+    GS_AUTO_FWD(backdropTint(), kGrey);
 }
 
 void GsAutoRenderer::setSilhouetteCoverage(bool on)

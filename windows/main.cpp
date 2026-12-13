@@ -62,6 +62,8 @@
 #include "mode_keys.h"      // dxr::ApplyModeKey / kModeChordHint (input_handler.cpp resolves Ctrl+Shift+3/2/1)
 #include "browser_hud.h"    // gsbrowser:: — the Library + the viewer chrome (displayxr::ui), one HUD layer
 #include "desktop_places.h" // gsbrowser::DesktopPlaces / FileSplatIo — samples, recents, folders
+#include "sample_splats.h"  // gsbrowser::SampleOpenYawRad — a sample's opening turn
+#include "gs_capture_info.h" // a photo-lifted scene's capture camera, for the Info panel
 #include "splat_safe_area.h" // gsdemo::SafeArea — the display-rig fit runs clear of the chrome
 #include <shobjidl.h>       // IFileOpenDialog (the Library's "Add folder...")
 
@@ -687,10 +689,10 @@ static void ApplyAutoFitForLoadedScene_locked() {
         float viewportW = 0.0f, viewportH = 0.0f;
         const bool fromCanvas = GetSafeFitViewport(viewportW, viewportH);
         const float fill = AutoFitFill();
-        // Fit at the pose the viewer will be at. At load that is yaw = 0 and
-        // the depth term reduces to the world axes; passing the pose rather
-        // than assuming it is what makes a refit-on-orbit possible later.
-        fr = RunFit(bounds, viewportW, viewportH, 0.0f, 0.0f);
+        // Fit at the pose the viewer will be at: yaw 0, or a bundled sample's
+        // opening turn (sample_splats.h), pitch 0.
+        const float openYaw = gsbrowser::SampleOpenYawRad(g_loadedFileName.c_str());
+        fr = RunFit(bounds, viewportW, viewportH, openYaw, 0.0f);
         // The fit ran on the safe rect: its vH spans the safe height, the rig's the window's.
         const gsdemo::SafeArea fitSafe = ViewSafeArea();
         float vh = fr.valid ? fr.vHeight * gsdemo::SafeVHeightScale(fitSafe) : 0.0f;
@@ -732,7 +734,9 @@ static void ApplyAutoFitForLoadedScene_locked() {
         // CAMERA rig about the subject. Turning the object +yaw and turning
         // the camera +yaw show opposite sides, so the sign flips on both axes
         // — see ApplyLaunchPoseToFit.
-        g_fitYaw = 0.0f;
+        // A bundled sample authored side-on opens on its three-quarter view
+        // (sample_splats.h); a launch --pose still wins.
+        g_fitYaw = openYaw;
         g_fitPitch = 0.0f;
         g_fitZoom = 1.0f;
         ApplyLaunchPoseToFit();
@@ -902,10 +906,24 @@ static std::atomic<bool> g_sceneRigAvailable{false}; //!< the loaded scene can t
 
 // Every load path (startup, the dialogs, the Library, drag-and-drop, the URL fetch,
 // the MCP tool, a re-frame) frames through here. Caller must hold g_sceneMutex.
+// What the loaded scene's file says about its capture camera (gs_capture_info.h),
+// for the Info panel: set at load (any thread, under g_sceneMutex), read by the
+// panel's twice-a-second rebuild, hence its own lock.
+static std::mutex g_captureInfoMutex;
+static std::vector<std::string> g_captureInfoLines;
+
 static void ApplyRigForLoadedScene_locked() {
     g_rigFlags = g_cliRigFlags;
     ApplyRigForLoadedSceneImpl_locked();
     g_sceneRigAvailable.store(g_cameraRigActive.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    const GsSceneCamera& cam = g_gsRenderer.sceneCamera();
+    {
+        std::lock_guard<std::mutex> lk(g_captureInfoMutex);
+        g_captureInfoLines = GsCaptureInfoLines(cam);
+    }
+    // A photo-lifted scene opens with a chip naming its capture camera.
+    const std::string chip = GsCaptureChip(cam);
+    if (!chip.empty()) g_toast.Show(dxr::WideFromUtf8(chip), 4.0f);
 }
 
 // Caller must hold g_sceneMutex and NOT g_inputMutex (the framing takes it).
@@ -4204,6 +4222,10 @@ static void RenderThreadFunc(
                                 // chosen (tile-based GPU, e.g. Windows-on-ARM); a
                                 // no-op bracket on the compute renderer.
                                 // endFrame() precedes the swapchain release.
+                                // The backdrop wall behind an object scene (gs_backdrop.h): the display rig only; a
+                                // photo-lifted scene the camera rig frames fills the frame itself. Off in see-through
+                                // mode (renderEye's transparentBg).
+                                g_gsRenderer.setBackdrop(!g_cameraRigActive.load(std::memory_order_relaxed));
                                 g_gsRenderer.beginFrame();
                                 for (int eye = 0; eye < eyeCount; eye++) {
                                     // Row-major eye placement in the atlas; for 2×1 SBS
@@ -4595,6 +4617,11 @@ static void RenderThreadFunc(
                                         if (nl > start) g_infoLines.push_back(ChromeUtf8(t->substr(start, nl - start)));
                                         start = nl + 1;
                                     }
+                                }
+                                {
+                                    // A photo-lifted scene: what its file says about the camera.
+                                    std::lock_guard<std::mutex> lk(g_captureInfoMutex);
+                                    for (const std::string& l : g_captureInfoLines) g_infoLines.push_back(l);
                                 }
                             }
                         }

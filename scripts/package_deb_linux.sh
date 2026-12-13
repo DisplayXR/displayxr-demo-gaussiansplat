@@ -12,6 +12,8 @@
 #   /usr/lib/displayxr-demos/<app>/<binary>          the demo executable
 #   /usr/lib/displayxr-demos/<app>/libopenxr_loader.so*  bundled OpenXR loader
 #   /usr/lib/displayxr-demos/<app>/butterfly.spz     bundled sample scene
+#   /usr/lib/displayxr-demos/<app>/*.spz, *.sog      the Library's other samples (fetched
+#                                                     at build time, assets/remote_samples.json)
 #   /usr/lib/displayxr-demos/<app>/thumbs/*.png      the in-app Library's sample thumbnails
 #   /usr/bin/<pkg>                                    launcher wrapper (on PATH)
 #   /usr/share/applications/<pkg>.desktop            menu entry
@@ -94,6 +96,18 @@ if [ -n "$SCENE_FILE" ] && [ -f "$ROOT/$SCENE_FILE" ]; then
 else
   [ -z "$SCENE_FILE" ] || echo "warn: sample scene $SCENE_FILE not found — the demo will fall back to a debug splat." >&2
 fi
+
+# The Library's other samples, fetched at build time (assets/remote_samples.json) beside
+# the binary. Re-run the fetcher so the package never takes a stale cache; offline with a
+# cold cache it FAILS (set -e) rather than ship a Library with missing files. The cache
+# holds exactly the manifest's files.
+cmake -P "$ROOT/scripts/fetch_samples.cmake"
+SAMPLE_CACHE="${DXR_GS_SAMPLE_CACHE:-$ROOT/.sample-cache}"
+case "$SAMPLE_CACHE" in /*) ;; *) SAMPLE_CACHE="$ROOT/$SAMPLE_CACHE" ;; esac  # relative = to the repo root
+for f in "$SAMPLE_CACHE"/*; do
+  [ -f "$f" ] && install -m 0644 "$f" "$APPDIR/$(basename "$f")"
+done
+echo "==> Library samples staged: $(cd "$SAMPLE_CACHE" && ls | tr '\n' ' ')"
 
 # The Library's sample thumbnails, in thumbs/ beside the binary (a sample with no
 # thumbnail still lists, with the plain glyph).

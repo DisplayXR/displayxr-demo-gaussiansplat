@@ -1,0 +1,29 @@
+{
+  "comment": "The Library's sample scenes that are not in git, published as assets of the sample-splats-v1 GitHub release (a pre-release, never Latest). Fetched + sha256-verified by scripts/fetch_samples.cmake into the gitignored .sample-cache/ (or $DXR_GS_SAMPLE_CACHE). To change a scene: upload it under a NEW asset name (e.g. <stem>_v2.spz; never replace an asset in place: older builds pin its sha256), then update url, sha256 and size here; file, the name in the app, may stay. The Library's order and captions are 3dgs_common/browser/sample_splats.h.",
+  "files": [
+    {
+      "file": "handbag.spz",
+      "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/handbag.spz",
+      "sha256": "d13a7d44ad1e98b9d592bcfe08e170f1332cd218fe26f7af18ea2139e67d43ce",
+      "size": 1763233
+    },
+    {
+      "file": "boot.spz",
+      "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/boot.spz",
+      "sha256": "27e2ca2c9343c5172b4f89d74ef5495e0279da92de292cc0dd4f2af821cb7977",
+      "size": 1736866
+    },
+    {
+      "file": "kaws_family.spz",
+      "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/kaws_family.spz",
+      "sha256": "883152087d96f567ecc43c51a5613710b96066b5f175909add124c1aeb1d7598",
+      "size": 8321714
+    },
+    {
+      "file": "venus_de_milo.sog",
+      "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/venus_de_milo.sog",
+      "sha256": "88802f11270bd5288c1a7538d4d7a2260204c308bd973ce205121e30951dcb34",
+      "size": 4102775
+    }
+  ]
+}

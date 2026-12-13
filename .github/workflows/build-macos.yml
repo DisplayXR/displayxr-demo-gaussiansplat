@@ -180,6 +180,20 @@ jobs:
       # Mach-O its Developer ID + hardened-runtime signature as its last step.
       # DXR_MACOS_INSTALLER_IDENTITY is withheld so the product archive comes out
       # unsigned; it is signed + notarized below, with the unsigned .pkg as the fallback.
+      # The Library's sample scenes not in git (assets/remote_samples.json): restored from the
+      # Actions cache while the manifest is unchanged, else downloaded from the
+      # sample-splats-v1 release; scripts/fetch_samples.cmake verifies every sha256 either way.
+      - name: Cache the sample scenes
+        if: needs.DetectChanges.outputs.docs_only != 'true'
+        uses: actions/cache@v4
+        with:
+          path: .sample-cache
+          key: sample-splats-${{ hashFiles('assets/remote_samples.json') }}
+
+      - name: Fetch the sample scenes (sha256-verified)
+        if: needs.DetectChanges.outputs.docs_only != 'true'
+        run: cmake -P scripts/fetch_samples.cmake
+
       - name: Build demo + installer
         if: needs.DetectChanges.outputs.docs_only != 'true'
         env:
@@ -226,6 +240,14 @@ jobs:
           assert_present 'Applications/DXR Splat Viewer\.app/Contents/MacOS/DXR Splat Viewer' "launcher"
           assert_present 'Applications/DXR Splat Viewer\.app/Contents/Resources/gaussian_splatting_handle_vk_macos' "demo binary"
           assert_present 'Applications/DXR Splat Viewer\.app/Contents/Resources/butterfly\.spz' "bundled scene"
+          # The Library's other samples (fetched at build time, assets/remote_samples.json)
+          # and every sample's thumbnail.
+          for s in handbag.spz boot.spz kaws_family.spz venus_de_milo.sog; do
+            assert_present "Applications/DXR Splat Viewer\.app/Contents/Resources/${s//./\\.}" "sample $s"
+          done
+          for t in butterfly handbag boot kaws_family venus_de_milo; do
+            assert_present "Applications/DXR Splat Viewer\.app/Contents/Resources/thumbs/${t}_2x1\.png" "thumbnail $t"
+          done
           assert_present 'Applications/DXR Splat Viewer\.app/Contents/Resources/lib/libMoltenVK' "MoltenVK"
           assert_present 'Applications/DXR Splat Viewer\.app/Contents/Resources/lib/libvulkan' "Vulkan loader"
           assert_present 'Applications/DXR Splat Viewer\.app/Contents/Resources/lib/libopenxr_loader' "OpenXR loader"

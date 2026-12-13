@@ -92,6 +92,12 @@ cp "$ARTIFACT_DIR/bin/$BINARY_NAME" "$APP_BUNDLE/Contents/Resources/"
 if [ -f "$ARTIFACT_DIR/assets/butterfly.spz" ]; then
     cp "$ARTIFACT_DIR/assets/butterfly.spz" "$APP_BUNDLE/Contents/Resources/"
 fi
+# The Library's other samples, fetched at build time (assets/remote_samples.json) and
+# staged by build_macos.sh, beside the binary.
+for f in "$ARTIFACT_DIR/assets/"*.spz "$ARTIFACT_DIR/assets/"*.sog "$ARTIFACT_DIR/assets/"*.ply; do
+    [ -f "$f" ] || continue
+    [ -f "$APP_BUNDLE/Contents/Resources/$(basename "$f")" ] || cp "$f" "$APP_BUNDLE/Contents/Resources/"
+done
 # The Library's sample thumbnails, beside the binary (Resources/thumbs/).
 if [ -d "$ARTIFACT_DIR/assets/thumbs" ]; then
     mkdir -p "$APP_BUNDLE/Contents/Resources/thumbs"

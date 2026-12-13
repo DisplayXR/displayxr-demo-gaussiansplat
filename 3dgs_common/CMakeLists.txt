@@ -184,6 +184,8 @@ set(SHADER_SOURCES
     # (replaces blit + scratch + vkCmdCopyImage, gauss #143).
     shaders/present.vert
     shaders/present.frag
+    # The backdrop wall behind an object scene (gs_backdrop.h): drawn before the splats.
+    shaders/backdrop.frag
     # The Library's 3D grid (browser/grid_3d_renderer.cpp): each tile's view pair drawn
     # into the projection views while the Library shows with its 3D switch on.
     shaders/grid_3d.vert
@@ -232,7 +234,7 @@ foreach(GLSL_REL ${SHADER_SOURCES})
             ${GLSL_SRC}
             --vn ${VARNAME}
             -o ${HEADER}
-        DEPENDS ${GLSL_SRC} ${SHADER_INCLUDE_DIR}/common.glsl
+        DEPENDS ${GLSL_SRC} ${SHADER_INCLUDE_DIR}/common.glsl ${SHADER_INCLUDE_DIR}/backdrop.glsl
         COMMENT "Compiling SPIR-V: ${GLSL_NAME}"
     )
     list(APPEND SHADER_HEADERS ${HEADER})
