@@ -57,6 +57,7 @@ endif()
 add_executable(gaussian_splatting_handle_vk_linux
     main.cpp
     clickthrough.cpp # input-region punch-through (Ctrl+T transparent mode)
+    stb_impl.cpp     # stb_image for the Library thumbnails (common defines it on Windows/macOS only)
 )
 
 target_include_directories(gaussian_splatting_handle_vk_linux PRIVATE
