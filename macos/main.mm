@@ -36,6 +36,9 @@
 #include "dxr_view_config.h"   // DxrSelectViewConfigType + DxrAliasInactiveViews (displayxr::rules; runtime#1486, ADR-041)
 
 #include <cctype>
+#include <cstdarg>
+#include <memory>
+#include <sstream>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
@@ -70,6 +73,10 @@
 #include "auto_fit.h"             // dxr::AutoFitVHeight / FitTransition (shared width-aware framing)
 #include "auto_fit_canvas.h"      // dxr::AutoFitCanvas — the runtime-resolved viewport
 #include "gs_cursor_depth.h"      // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, splat ray cast
+#include "desktop_places.h"       // gsbrowser::DesktopPlaces / FileSplatIo — samples, recents, folders
+#include "browser_hud.h"          // gsbrowser:: — the Library + the viewer chrome (displayxr::ui), one HUD layer
+#include "splat_safe_area.h"      // gsdemo::SafeArea — the display-rig fit runs clear of the chrome
+#include "mode_keys.h"            // dxr::ResolveModeKey — Control+Shift+3 / +2 / +1
 
 // ============================================================================
 // Logging
@@ -101,7 +108,7 @@
 // Input state
 // ============================================================================
 
-struct InputState {
+struct AppInputState {
     float yaw = 0.0f;
     float pitch = 0.0f;
     bool keyW = false, keyA = false, keyS = false, keyD = false;
@@ -181,7 +188,7 @@ static dxr::FitTransition g_fitTransition;
 static volatile bool g_running = true;
 static NSWindow *g_window = nil;
 static NSView *g_metalView = nil;
-static InputState g_input;
+static AppInputState g_input;
 // Smooth 2D<->3D disparity ramp, driven inline (macOS app-owned mode model).
 // g_msLastMode tracks the runtime-confirmed mode (synced on fire + event) so the
 // sequencer knows the ramp direction.
@@ -445,7 +452,6 @@ static float RigLocalEyeZ(const XrPosef& rig, const XrVector3f& eyeWorld) {
 // ============================================================================
 
 struct AppXrSession;
-static void UpdateTopBarButtonTitles(AppXrSession& xr);
 static void ApplyAutoFitForLoadedScene();
 static void ApplyRigForLoadedScene();
 // Defined with the fit, below; RefitForViewport runs the same three modes and
@@ -465,7 +471,7 @@ static double NowSec(void) {
         std::chrono::high_resolution_clock::now().time_since_epoch()).count() * 1e-6;
 }
 
-static void MarkUserInput(InputState& input) {
+static void MarkUserInput(AppInputState& input) {
     input.lastInputTimeSec = NowSec();
     input.animationActive = false;
 }
@@ -498,7 +504,7 @@ static void yaw_pitch_from_quat(XrQuaternionf q, float* yaw, float* pitch) {
 // Camera movement (ported from common/input_handler)
 // ============================================================================
 
-static void UpdateCameraMovement(InputState& input, float dt, float displayHeightM) {
+static void UpdateCameraMovement(AppInputState& input, float dt, float displayHeightM) {
     if (input.resetViewRequested && g_cameraRigActive && g_camRig.valid) {
         // The camera rig's rest pose is the capture camera, and there is
         // nothing else to return to: no fit, no zoom, no turntable. Absolute,
@@ -613,78 +619,57 @@ static void UpdateCameraMovement(InputState& input, float dt, float displayHeigh
 }
 
 // ============================================================================
-// HUD overlay (simple NSView with CoreText)
+// Viewer chrome (displayxr::ui, drawn by 3dgs_common/browser/browser_hud.cpp)
 // ============================================================================
+// The top bar, the dock, More, the shortcuts sheet, the info panel (Tab) and the
+// toast are one ImGui HUD layer submitted with the frame, at the screen plane -- no
+// AppKit views over the CAMetalLayer (they made WindowServer composite the Metal
+// layer, which can resample the weave). The old centre reticle went with them.
+static std::vector<std::string> g_infoLines;  // the info panel (Tab), rebuilt twice a second
+static bool g_chromeCapture = false;          // a left press started on the chrome: it owns the drag
+static void ShowToast(const char *fmt, ...);   // below: the chrome draws it
 
-@interface HudOverlayView : NSView
-@property (nonatomic, strong) NSString *hudText;
-@end
+// ── The Library (3dgs_common/browser/) ─────────────────────────────────────
+// Standalone (no workspace controller), Ctrl+O and the Library button show it:
+// Samples, Recent and the user's folders, with "Other files..." for the
+// NSOpenPanel below. It is a full-window XR_DXR window-space layer over the scene
+// (submitted last in EndFrame); while it shows, the panel is asked for its 2D mode
+// and handed back its previous one on close, and the view's mouse and keys go to
+// it instead of the orbit.
+static gsbrowser::DesktopPlaces g_places;
 
-@implementation HudOverlayView
-
-- (BOOL)isFlipped { return YES; }
-
-- (void)drawRect:(NSRect)dirtyRect {
-    if (!_hudText) return;
-    // No backdrop fill — the enclosing NSVisualEffectView provides frosted
-    // vibrancy that auto-adapts to whatever is behind the window.
-    NSDictionary *attrs = @{
-        NSFontAttributeName: [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular],
-        NSForegroundColorAttributeName: [NSColor labelColor]
-    };
-    NSRect textRect = NSInsetRect(self.bounds, 10, 8);
-    [_hudText drawInRect:textRect withAttributes:attrs];
+// Window point (bottom-up, the view's) -> HUD pixels (top-down).
+static bool BrowserPointFromView(NSView *view, NSPoint inWindow, float &x, float &y) {
+    if (view == nil || view.window == nil) return false;
+    const NSPoint p = [view convertPoint:inWindow fromView:nil];
+    const NSSize sz = view.bounds.size;
+    const CGFloat bs = view.window.backingScaleFactor > 0 ? view.window.backingScaleFactor : 1.0;
+    x = (float)(p.x * bs);
+    y = (float)((view.isFlipped ? p.y : sz.height - p.y) * bs);
+    return p.x >= 0 && p.y >= 0 && p.x < sz.width && p.y < sz.height;
 }
 
-@end
-
-static HudOverlayView   *g_hudView = nil;      // text view
-static NSVisualEffectView *g_hudBackdrop = nil;  // frosted wrapper sized to hudView
-
-// ============================================================================
-// Top-bar overlay (Open / Auto-Orbit / Mode buttons) + reticle
-// ============================================================================
-
-static NSView   *g_topBar = nil;
-static NSButton *g_openButton = nil;
-static NSButton *g_modeButton = nil;
-static NSView   *g_reticleView = nil;
-
-// Translucent dark background view used behind the top bar.
-@interface TopBarBackdropView : NSView
-@end
-@implementation TopBarBackdropView
-- (BOOL)isFlipped { return NO; }
-- (void)drawRect:(NSRect)r {
-    [[NSColor colorWithCalibratedWhite:0.0 alpha:0.55] set];
-    NSRectFill(self.bounds);
-    [[NSColor colorWithCalibratedWhite:1.0 alpha:0.08] set];
-    NSRect hr = NSMakeRect(0, 0, self.bounds.size.width, 1);
-    NSRectFill(hr);
+static void BrowserPointerFromEvent(NSView *view, NSEvent *event) {
+    float x = 0, y = 0;
+    BrowserPointFromView(view, [event locationInWindow], x, y);
+    gsbrowser::pointer_move(x, y);
 }
-@end
 
-// Non-interactive crosshair at the center of the window (aim reference for double-click).
-// Drawn as a dark outline + bright core so it reads against any background.
-@interface ReticleView : NSView
-@end
-@implementation ReticleView
-- (BOOL)isFlipped { return NO; }
-- (NSView*)hitTest:(NSPoint)p { (void)p; return nil; } // never steal clicks
-- (void)drawRect:(NSRect)r {
-    (void)r;
-    NSRect b = self.bounds;
-    CGFloat cx = b.size.width * 0.5f, cy = b.size.height * 0.5f;
-    // Dark outline for contrast on light backgrounds
-    [[NSColor colorWithCalibratedWhite:0.0 alpha:0.75] set];
-    NSRectFill(NSMakeRect(cx - 5.5, cy - 0.75, 11, 1.5));
-    NSRectFill(NSMakeRect(cx - 0.75, cy - 5.5, 1.5, 11));
-    // Bright core for contrast on dark backgrounds
-    [[NSColor colorWithCalibratedWhite:1.0 alpha:0.95] set];
-    NSRectFill(NSMakeRect(cx - 4.5, cy, 9, 1));
-    NSRectFill(NSMakeRect(cx, cy - 4.5, 1, 9));
+// "Add folder..." in the Library: an NSOpenPanel for a directory.
+static void ChooseBrowserFolder() {
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        [panel setCanChooseFiles:NO];
+        [panel setCanChooseDirectories:YES];
+        [panel setAllowsMultipleSelection:NO];
+        [panel setTitle:@"Add a Folder of Scenes"];
+        [panel setPrompt:@"Add Folder"];
+        if ([panel runModal] == NSModalResponseOK) {
+            NSURL *url = [[panel URLs] firstObject];
+            if (url) gsbrowser::add_folder(std::string([[url path] UTF8String]));
+        }
+    }
 }
-@end
 
 static void OpenLoadDialog() {
     @autoreleasepool {
@@ -720,6 +705,7 @@ static void OpenLoadDialog() {
                         LOG_INFO("Scene loaded: %s (%s)", g_loadedFileName.c_str(),
                             GetPlyFileSize(pathStr).c_str());
                         ApplyRigForLoadedScene();
+                        gsbrowser::note_opened(pathStr);  // the Library's Recent
                     } else {
                         LOG_ERROR("Failed to load scene: %s", path);
                         NSAlert *alert = [[NSAlert alloc] init];
@@ -746,6 +732,25 @@ static void OpenLoadDialog() {
 - (void)windowWillClose:(NSNotification *)n { (void)n; g_running = false; }
 @end
 
+// The settings both a key and the chrome change, in one place each.
+static void ToggleTransparentBg() {
+    g_transparentBg = !g_transparentBg;
+    LOG_INFO("Transparent background: %s (Ctrl+T)", g_transparentBg ? "ON" : "OFF");
+    // No toast: see-through shows no UI; the chrome's chip says "Transparent off"
+    // once back on the opaque side.
+}
+
+// 3D depth (- / =): edits steadyIpdFactor (the ModeSwitch ramp target) and seeds
+// ipdFactor in lockstep for the idle/non-ramp render path. 10 % .. 100 %.
+static void AdjustDepth(float delta) {
+    float v = g_input.viewParams.steadyIpdFactor + delta;
+    if (v < 0.1f) v = 0.1f;
+    if (v > 1.0f) v = 1.0f;
+    g_input.viewParams.steadyIpdFactor = v;
+    g_input.viewParams.ipdFactor = v;
+    g_input.viewParams.parallaxFactor = v;
+}
+
 @interface MetalView : NSView
 @end
 
@@ -763,8 +768,34 @@ static void OpenLoadDialog() {
 - (BOOL)wantsLayer { return YES; }
 - (BOOL)wantsUpdateLayer { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
+// The Library's tiles and the chrome's buttons answer the click that also brings the
+// window forward; the scene keeps AppKit's default (that click only activates).
+- (BOOL)acceptsFirstMouse:(NSEvent *)event {
+    if (gsbrowser::showing()) return YES;
+    float x = 0, y = 0;
+    BrowserPointFromView(self, [event locationInWindow], x, y);
+    return gsbrowser::chrome_hit(x, y) ? YES : NO;
+}
 
 - (void)mouseDown:(NSEvent *)event {
+    gsbrowser::chrome_poke();
+    if (gsbrowser::showing()) {
+        BrowserPointerFromEvent(self, event);
+        gsbrowser::pointer_button(0, true);
+        return;
+    }
+    {
+        // The viewer chrome: a press on it (or anywhere while a sheet is open) is the
+        // chrome's, with its drag and release; never an orbit or a focus pick.
+        float x = 0, y = 0;
+        BrowserPointFromView(self, [event locationInWindow], x, y);
+        if (gsbrowser::chrome_hit(x, y)) {
+            g_chromeCapture = true;
+            gsbrowser::pointer_move(x, y);
+            gsbrowser::pointer_button(0, true);
+            return;
+        }
+    }
     MarkUserInput(g_input);
     if ([event clickCount] >= 2) {
         NSPoint loc = [event locationInWindow];
@@ -775,7 +806,22 @@ static void OpenLoadDialog() {
     [super mouseDown:event];
 }
 
+- (void)mouseUp:(NSEvent *)event {
+    if (gsbrowser::showing() || g_chromeCapture) {
+        g_chromeCapture = false;
+        BrowserPointerFromEvent(self, event);
+        gsbrowser::pointer_button(0, false);
+        return;
+    }
+    [super mouseUp:event];
+}
+
 - (void)mouseDragged:(NSEvent *)event {
+    gsbrowser::chrome_poke();
+    if (gsbrowser::showing() || g_chromeCapture) {
+        BrowserPointerFromEvent(self, event);
+        return;
+    }
     MarkUserInput(g_input);
     if (g_cameraRigActive && g_camRig.valid) {
         // Camera rig: a drag turns the SCENE about the pivot, not the camera.
@@ -808,17 +854,110 @@ static void OpenLoadDialog() {
 }
 
 - (void)scrollWheel:(NSEvent *)event {
+    gsbrowser::chrome_poke();
+    float sx = 0, sy = 0;
+    BrowserPointFromView(self, [event locationInWindow], sx, sy);
+    if (gsbrowser::showing() || gsbrowser::chrome_hit(sx, sy)) {
+        // Wheel notches; a trackpad's precise deltas are points (about 90 a notch).
+        const CGFloat dy = [event scrollingDeltaY];
+        gsbrowser::pointer_wheel((float)([event hasPreciseScrollingDeltas] ? dy / 90.0 : dy));
+        return;
+    }
     MarkUserInput(g_input);
     float delta = (float)[event scrollingDeltaY] * 0.02f;
     g_input.viewParams.scaleFactor += delta * 0.5f;
     if (g_input.viewParams.scaleFactor < 0.1f) g_input.viewParams.scaleFactor = 0.1f;
 }
 
+// The DisplayXR 2D/3D keys (displayxr-common mode_keys.h): Control+Shift+3 toggles,
+// Control+Shift+2 = 2D, Control+Shift+1 = 3D. Matched on the PHYSICAL key ([event
+// keyCode] is a kVK_* code: kVK_ANSI_1 is the top-row 1 on every layout). Control,
+// never Command (Cmd+Shift+3 is the screenshot). Bare V is NOT routed here: on this
+// leg it keeps cycling every mode (the dev key that, with 0-4, reaches each
+// sim_display mode), so only the chord is added. Returns true for a chord.
+static bool HandleModeKey(NSEvent *event) {
+    const NSEventModifierFlags f = [event modifierFlags];
+    dxr::ModeKeyEvent mk;
+    mk.ctrl = (f & NSEventModifierFlagControl) != 0;
+    mk.shift = (f & NSEventModifierFlagShift) != 0;
+    mk.alt = (f & NSEventModifierFlagOption) != 0;
+    mk.meta = (f & NSEventModifierFlagCommand) != 0;
+    switch ([event keyCode]) {   // kVK_ANSI_1..3 (top row only)
+        case 0x12: mk.digit = 1; break;
+        case 0x13: mk.digit = 2; break;
+        case 0x14: mk.digit = 3; break;
+        default: return false;
+    }
+    if ([event isARepeat]) return mk.ctrl && mk.shift;  // a held chord does nothing, nor falls through
+    switch (dxr::ResolveModeKey(mk, /*bareV=*/false)) {
+    case dxr::ModeKeyAction::Toggle:
+        // 2D <-> 3D (V cycles every mode; the chord flips between the first 2D and 3D).
+        g_input.currentRenderingMode = (g_input.currentRenderingMode == 0 && g_input.renderingModeCount > 1) ? 1 : 0;
+        g_input.renderingModeChangeRequested = true;
+        return true;
+    case dxr::ModeKeyAction::To2D:
+        g_input.currentRenderingMode = 0;
+        g_input.renderingModeChangeRequested = true;
+        return true;
+    case dxr::ModeKeyAction::To3D:
+        if (g_input.renderingModeCount > 1) g_input.currentRenderingMode = 1;
+        g_input.renderingModeChangeRequested = true;
+        return true;
+    default:
+        return false;
+    }
+}
+
+// The Library's keys, by virtual key code (kVK_*): Esc, paging, arrows, Return.
+static bool BrowserKeyFromCode(unsigned short code, gsbrowser::Key &k) {
+    switch (code) {
+        case 53: k = gsbrowser::Key::Escape; return true;
+        case 116: k = gsbrowser::Key::PageUp; return true;
+        case 121: k = gsbrowser::Key::PageDown; return true;
+        case 115: k = gsbrowser::Key::Home; return true;
+        case 119: k = gsbrowser::Key::End; return true;
+        case 126: k = gsbrowser::Key::Up; return true;
+        case 125: k = gsbrowser::Key::Down; return true;
+        case 123: k = gsbrowser::Key::Left; return true;
+        case 124: k = gsbrowser::Key::Right; return true;
+        case 36: k = gsbrowser::Key::Enter; return true;
+        default: return false;
+    }
+}
+
 - (void)keyDown:(NSEvent *)event {
+    if (gsbrowser::showing()) {
+        // The Library has the keyboard: Esc (or Ctrl+O again) goes back, paging keys
+        // scroll; everything else (the mode keys, WASD) waits until it closes.
+        NSString *bc = [event charactersIgnoringModifiers];
+        if ([bc length] > 0 && ([bc characterAtIndex:0] == 'o' || [bc characterAtIndex:0] == 'O') &&
+            ([event modifierFlags] & NSEventModifierFlagControl)) {
+            gsbrowser::request_back();
+            return;
+        }
+        gsbrowser::Key k;
+        if (BrowserKeyFromCode([event keyCode], k)) gsbrowser::key(k, true);
+        return;
+    }
     MarkUserInput(g_input);
+    // No chrome_poke(): a shortcut changes a setting and the kit's setting chip names it;
+    // it must not bring the auto-hidden chrome back in 3D (the pointer still does).
+    // The 2D/3D chord first, before every bare key (mode_keys.h).
+    if (HandleModeKey(event)) return;
+    // F1 (kVK_F1) or ? : the shortcuts sheet.
+    if ([event keyCode] == 0x7A) {
+        gsbrowser::chrome_toggle_help();
+        return;
+    }
     NSString *chars = [event charactersIgnoringModifiers];
     if ([chars length] == 0) return;
     unichar ch = [chars characterAtIndex:0];
+    if (ch == '?' || (ch == '/' && ([event modifierFlags] & NSEventModifierFlagShift))) {
+        gsbrowser::chrome_toggle_help();
+        return;
+    }
+    // Esc closes an open sheet first; with none open it quits, as before.
+    if (ch == 27 && gsbrowser::chrome_escape()) return;
     // Ctrl+O = open a scene. Literal Ctrl (NOT Cmd) on every platform — uniform
     // with the Win/Linux demos AND the mediaplayer (SDL SDL_KMOD_CTRL). Strict:
     // Ctrl must be held. (Was bare L — retired for the uniform chord.)
@@ -853,30 +992,11 @@ static void OpenLoadDialog() {
             // Ctrl+T: transparent-background toggle (mirrors the Windows
             // demo). Plain T is unbound: eye-tracking MANAGED/MANUAL switching
             // is a cube-test-app key; this demo stays on MANAGED.
-            if ([event modifierFlags] & NSEventModifierFlagControl) {
-                g_transparentBg = !g_transparentBg;
-                LOG_INFO("Transparent background: %s (Ctrl+T)", g_transparentBg ? "ON" : "OFF");
-            }
+            if ([event modifierFlags] & NSEventModifierFlagControl) ToggleTransparentBg();
             break;
         // (scene open moved to Ctrl+O — see the modifier check above the switch)
-        case '-': case '_': {
-            // Edit steadyIpdFactor (the ModeSwitch ramp target); seed ipdFactor
-            // in lockstep for the idle/non-ramp render path.
-            float v = g_input.viewParams.steadyIpdFactor - 0.1f;
-            if (v < 0.1f) v = 0.1f;
-            g_input.viewParams.steadyIpdFactor = v;
-            g_input.viewParams.ipdFactor = v;
-            g_input.viewParams.parallaxFactor = v;
-            break;
-        }
-        case '=': case '+': {
-            float v = g_input.viewParams.steadyIpdFactor + 0.1f;
-            if (v > 1.0f) v = 1.0f;
-            g_input.viewParams.steadyIpdFactor = v;
-            g_input.viewParams.ipdFactor = v;
-            g_input.viewParams.parallaxFactor = v;
-            break;
-        }
+        case '-': case '_': AdjustDepth(-0.1f); break;
+        case '=': case '+': AdjustDepth(+0.1f); break;
         case ' ':
             g_input.resetViewRequested = true;
             break;
@@ -913,6 +1033,11 @@ static void OpenLoadDialog() {
 }
 
 - (void)keyUp:(NSEvent *)event {
+    if (gsbrowser::showing()) {
+        gsbrowser::Key k;
+        if (BrowserKeyFromCode([event keyCode], k)) gsbrowser::key(k, false);
+        return;
+    }
     MarkUserInput(g_input);
     NSString *chars = [event charactersIgnoringModifiers];
     if ([chars length] == 0) return;
@@ -962,6 +1087,29 @@ static void OpenLoadDialog() {
 static void SignalHandler(int sig) {
     (void)sig;
     g_running = false;
+}
+
+// ---------------------------------------------------------------------------
+// Toast -- a transient confirmation chip above the dock, drawn by the viewer chrome.
+// ---------------------------------------------------------------------------
+static std::string g_toastText;
+static double g_toastUntilSec = 0.0;
+
+static void ShowToast(const char *fmt, ...) {
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    g_toastText = buf;
+    g_toastUntilSec = NowSec() + 1.6;
+}
+
+// The toast's opacity now: 1, fading out over its last 0.25 s.
+static float ToastAlpha() {
+    const double left = g_toastUntilSec - NowSec();
+    if (g_toastText.empty() || left <= 0.0) return 0.0f;
+    return left >= 0.25 ? 1.0f : (float)(left / 0.25);
 }
 
 static bool CreateMacOSWindow(uint32_t width, uint32_t height, int32_t screenLeft, int32_t screenTop) {
@@ -1016,107 +1164,10 @@ static bool CreateMacOSWindow(uint32_t width, uint32_t height, int32_t screenLef
     // Accept drag-and-drop of .ply / .spz / .sog files
     [g_metalView registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
 
-    // Add HUD overlay — frosted backdrop + text view inside
-    NSRect hudFrame = NSMakeRect(8, 8, 320, 520);
-    g_hudBackdrop = [[NSVisualEffectView alloc] initWithFrame:hudFrame];
-    [g_hudBackdrop setMaterial:NSVisualEffectMaterialHUDWindow];
-    [g_hudBackdrop setBlendingMode:NSVisualEffectBlendingModeWithinWindow];
-    [g_hudBackdrop setState:NSVisualEffectStateActive];
-    [g_hudBackdrop setWantsLayer:YES];
-    g_hudBackdrop.layer.cornerRadius = 8.0;
-    g_hudBackdrop.layer.masksToBounds = YES;
-    [g_metalView addSubview:g_hudBackdrop];
-
-    g_hudView = [[HudOverlayView alloc] initWithFrame:g_hudBackdrop.bounds];
-    [g_hudView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-    [g_hudBackdrop addSubview:g_hudView];
-
-    // --- Top bar (Open / Mode) — transparent so the buttons sit directly
-    // over the rendered content (no frosted panel hiding the top of the scene).
-    const CGFloat barH = 48.0;
-    NSRect barFrame = NSMakeRect(0, height - barH, width, barH);
-    NSView *topBar = [[NSView alloc] initWithFrame:barFrame];
-    [topBar setWantsLayer:YES];
-    [[topBar layer] setBackgroundColor:[[NSColor clearColor] CGColor]];
-    [topBar setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
-    g_topBar = topBar;
-    [g_metalView addSubview:g_topBar];
-
-    const CGFloat btnH = 32.0, btnY = (barH - btnH) * 0.5f;
-    const CGFloat gap = 10.0;
-    CGFloat x = 12.0;
-    CGFloat openW = 96.0, modeW = 220.0;
-
-    // Helper: wrap a button in a glassy NSVisualEffectView backdrop matching
-    // the HUD's HUDWindow material so the controls have the same look.
-    NSView * (^makeGlassyButton)(NSRect, NSString*, SEL, NSButton **) =
-        ^NSView *(NSRect frame, NSString *title, SEL act, NSButton **outBtn) {
-        NSVisualEffectView *bd = [[NSVisualEffectView alloc] initWithFrame:frame];
-        [bd setMaterial:NSVisualEffectMaterialHUDWindow];
-        [bd setBlendingMode:NSVisualEffectBlendingModeWithinWindow];
-        [bd setState:NSVisualEffectStateActive];
-        [bd setWantsLayer:YES];
-        bd.layer.cornerRadius = 6.0;
-        bd.layer.masksToBounds = YES;
-        NSButton *b = [[NSButton alloc] initWithFrame:bd.bounds];
-        [b setTitle:title];
-        [b setBezelStyle:NSBezelStyleInline];
-        [b setBordered:NO];
-        [b setTarget:nil];
-        [b setAction:act];
-        [b setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-        [bd addSubview:b];
-        if (outBtn) *outBtn = b;
-        return bd;
-    };
-
-    NSView *openBd = makeGlassyButton(NSMakeRect(x, btnY, openW, btnH),
-                                       @"Open…", @selector(openButtonClicked:),
-                                       &g_openButton);
-    [g_topBar addSubview:openBd];
-    x += openW + gap;
-
-    NSView *modeBd = makeGlassyButton(NSMakeRect(x, btnY, modeW, btnH),
-                                       @"Mode: —", @selector(modeButtonClicked:),
-                                       &g_modeButton);
-    [g_topBar addSubview:modeBd];
-
-    // --- Reticle (non-interactive center crosshair) ---
-    const CGFloat retSize = 20.0;
-    NSRect retFrame = NSMakeRect((width - retSize) * 0.5f, (height - retSize) * 0.5f, retSize, retSize);
-    g_reticleView = [[ReticleView alloc] initWithFrame:retFrame];
-    [g_reticleView setAutoresizingMask:NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin];
-    [g_metalView addSubview:g_reticleView];
-
     [NSApp activateIgnoringOtherApps:YES];
     LOG_INFO("macOS window created (%ux%u)", width, height);
     return true;
 }
-
-// Button action handlers (added as category on NSApplication)
-@interface NSApplication (TopBarActions)
-- (void)openButtonClicked:(id)sender;
-- (void)modeButtonClicked:(id)sender;
-@end
-
-@implementation NSApplication (TopBarActions)
-- (void)openButtonClicked:(id)sender {
-    (void)sender;
-    MarkUserInput(g_input);
-    g_input.loadRequested = true;
-}
-- (void)modeButtonClicked:(id)sender {
-    (void)sender;
-    MarkUserInput(g_input);
-    if (g_input.renderingModeCount > 0) {
-        g_input.currentRenderingMode = (g_input.currentRenderingMode + 1) % g_input.renderingModeCount;
-    }
-    g_input.renderingModeChangeRequested = true;
-}
-@end
-
-// NOTE: UpdateTopBarButtonTitles() body lives after the AppXrSession struct
-// definition further below, since it accesses its members.
 
 static void PumpMacOSEvents() {
     @autoreleasepool {
@@ -1218,6 +1269,7 @@ struct AppXrSession {
     float renderingModeScaleX[8] = {};
     float renderingModeScaleY[8] = {};
     bool renderingModeDisplay3D[8] = {};
+    bool renderingModeIsRequestable[8] = {};    // false = a workspace controller owns the mode
     uint32_t renderingModeTileColumns[8] = {};  // atlas tile layout (v12)
     uint32_t renderingModeTileRows[8] = {};
     // Index of the 3D mode the runtime reports ACTIVE at session create, or -1.
@@ -1236,18 +1288,6 @@ struct AppXrSession {
 
     void* windowHandle = nullptr;  // unused on macOS, kept for compatibility
 };
-
-static void UpdateTopBarButtonTitles(AppXrSession& xr) {
-    if (g_modeButton) {
-        const char *name = "Unknown";
-        if (xr.renderingModeCount > 0 &&
-            g_input.currentRenderingMode < xr.renderingModeCount &&
-            xr.renderingModeNames[g_input.currentRenderingMode][0] != '\0') {
-            name = xr.renderingModeNames[g_input.currentRenderingMode];
-        }
-        [g_modeButton setTitle:[NSString stringWithFormat:@"Mode: %s", name]];
-    }
-}
 
 // ============================================================================
 // Agent tools (XR_DXR_mcp_tools, #32)
@@ -1632,8 +1672,9 @@ static void PollEvents(AppXrSession& xr);
 static bool BeginFrame(AppXrSession& xr, XrFrameState& frameState);
 static bool AcquireSwapchainImage(AppXrSession& xr, uint32_t& imageIndex);
 static void ReleaseSwapchainImage(AppXrSession& xr);
-static void EndFrame(AppXrSession& xr, XrTime displayTime,
-    XrCompositionLayerProjectionView* projViews, uint32_t viewCount);
+static XrResult EndFrame(AppXrSession& xr, XrTime displayTime,
+    XrCompositionLayerProjectionView* projViews, uint32_t viewCount,
+    const XrCompositionLayerBaseHeader* extraLayer = nullptr);
 static void CleanupOpenXR(AppXrSession& xr);
 
 // ============================================================================
@@ -1887,6 +1928,7 @@ static void EnumerateRenderingModes(AppXrSession& xr) {
         xr.renderingModeScaleX[i] = modes[i].viewScaleX;
         xr.renderingModeScaleY[i] = modes[i].viewScaleY;
         xr.renderingModeDisplay3D[i] = (modes[i].hardwareDisplay3D == XR_TRUE);
+        xr.renderingModeIsRequestable[i] = (modes[i].isRequestable == XR_TRUE);
         xr.renderingModeTileColumns[i] = modes[i].tileColumns ? modes[i].tileColumns : 1;
         xr.renderingModeTileRows[i] = modes[i].tileRows ? modes[i].tileRows : 1;
         // Only a 3D mode is a candidate for the app's default —
@@ -2070,7 +2112,6 @@ static void PollEvents(AppXrSession& xr) {
             if (rmc->currentModeIndex < xr.renderingModeCount) {
                 g_input.currentRenderingMode = rmc->currentModeIndex;
                 g_msLastMode = rmc->currentModeIndex; // keep the ramp's from-mode in sync
-                UpdateTopBarButtonTitles(xr);
                 LOG_INFO("Rendering mode changed: %u -> %u (%s)",
                     rmc->previousModeIndex, rmc->currentModeIndex,
                     xr.renderingModeNames[rmc->currentModeIndex]);
@@ -2087,7 +2128,6 @@ static void PollEvents(AppXrSession& xr) {
                 g_input.currentRenderingMode = te->activeModeIndex;
                 g_msLastMode = te->activeModeIndex; // keep the ramp's from-mode in sync
             }
-            UpdateTopBarButtonTitles(xr);
             LOG_INFO("Rendering mode table changed (active %u, flags 0x%llx) — table re-read, retiled into the "
                      "same swapchain", te->activeModeIndex, (unsigned long long)te->flags);
         } else if (event.type == (XrStructureType)XR_TYPE_EVENT_DATA_MCP_TOOL_CALL_DXR) {
@@ -2120,8 +2160,10 @@ static void ReleaseSwapchainImage(AppXrSession& xr) {
     xrReleaseSwapchainImage(xr.swapchain.swapchain, &ri);
 }
 
-static void EndFrame(AppXrSession& xr, XrTime displayTime,
-    XrCompositionLayerProjectionView* projViews, uint32_t viewCount) {
+// `extraLayer` (the Library / viewer chrome HUD) goes last, over the scene.
+static XrResult EndFrame(AppXrSession& xr, XrTime displayTime,
+    XrCompositionLayerProjectionView* projViews, uint32_t viewCount,
+    const XrCompositionLayerBaseHeader* extraLayer) {
     XrCompositionLayerProjection layer = {XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     layer.space = xr.localSpace;
     layer.viewCount = viewCount;
@@ -2131,12 +2173,12 @@ static void EndFrame(AppXrSession& xr, XrTime displayTime,
     // compositor (which keys off the binding flag, not layerFlags) and
     // harmless when opaque (alpha = 1), but correct per the OpenXR contract.
     layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-    const XrCompositionLayerBaseHeader* layers[] = {(const XrCompositionLayerBaseHeader*)&layer};
+    const XrCompositionLayerBaseHeader* layers[] = {(const XrCompositionLayerBaseHeader*)&layer, extraLayer};
     XrFrameEndInfo ei = {XR_TYPE_FRAME_END_INFO};
     ei.displayTime = displayTime;
     ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    ei.layerCount = 1; ei.layers = layers;
-    xrEndFrame(xr.session, &ei);
+    ei.layerCount = extraLayer ? 2 : 1; ei.layers = layers;
+    return xrEndFrame(xr.session, &ei);
 }
 
 static void CleanupOpenXR(AppXrSession& xr) {
@@ -2250,6 +2292,33 @@ static bool GetAutoFitViewport(float& outW, float& outH) {
     return g_autoFitCanvas.Viewport(fallbackW, fallbackH, outW, outH);
 }
 
+// ...minus the chrome (common/splat_safe_area.h). The display-rig fit frames against
+// the rect under the top bar and left of the rail (landscape) / above the dock
+// (portrait), and the scene is centred in it by a display-plane XY offset on the rig
+// pose (render loop); depth is untouched. The rect is the chrome as LAID OUT, so it
+// does not move when the chrome auto-hides in 3D. See-through has no chrome: the whole
+// window. The camera (photo) rig never uses it: see the render loop.
+static gsdemo::SafeArea g_fitSafe;
+static gsdemo::SafeAreaGlide g_safeGlide;
+
+static void UpdateFitSafeArea() {
+    float winW = (float)g_windowW, winH = (float)g_windowH;
+    if (g_window) {
+        NSSize ws = [[g_window contentView] bounds].size;
+        if (ws.width > 0.0 && ws.height > 0.0) { winW = (float)ws.width; winH = (float)ws.height; }
+    }
+    float frac[4];
+    gsbrowser::chrome_content_area(winW, winH, 1.0f, nullptr, false, !g_transparentBg, frac);
+    g_fitSafe = gsdemo::SafeAreaFrom(frac);  // the chrome's dp are this view's points
+}
+
+static bool GetSafeFitViewport(float& outW, float& outH) {
+    const bool fromCanvas = GetAutoFitViewport(outW, outH);
+    UpdateFitSafeArea();
+    gsdemo::SafeViewport(g_fitSafe, outW, outH);
+    return fromCanvas;
+}
+
 // Re-derive the base vHeight when the viewport's ASPECT changes, and animate
 // the move. Only the BASE moves: the render path computes rigVH =
 // virtualDisplayHeight / scaleFactor, so the user's zoom stays relative and
@@ -2260,14 +2329,14 @@ static void RefitForViewport(float dtSeconds) {
         return;
     }
     float vpW = 0.0f, vpH = 0.0f;
-    const bool fromCanvas = GetAutoFitViewport(vpW, vpH);
+    const bool fromCanvas = GetSafeFitViewport(vpW, vpH);
     const float aspect = (vpH > 0.0f) ? (vpW / vpH) : 0.0f;
     if (dxr::AutoFitAspectChanged(g_fitAspect, aspect)) {
         // Re-run the WHOLE fit against the cached bounds, not a width/height
         // rule against cached extents: the depth term reads all three axes and
         // the pose, so re-deriving flat here would drop it on every resize.
         const GsFitFrameResult fr = RunFit(ActiveFitBounds(), vpW, vpH, g_input.yaw, g_input.pitch);
-        const float vh = fr.valid ? fr.vHeight : 0.0f;
+        const float vh = fr.valid ? fr.vHeight * gsdemo::SafeVHeightScale(g_fitSafe) : 0.0f;
         if (vh > 1e-3f) {
             // Retarget rather than restart: a resize that settles in two steps
             // must not snap back to where it started.
@@ -2361,7 +2430,7 @@ static void ApplyAutoFitForLoadedScene() {
         g_fitCenter[2] = bounds.center[2];
 
         float viewportW = 0.0f, viewportH = 0.0f;
-        const bool fromCanvas = GetAutoFitViewport(viewportW, viewportH);
+        const bool fromCanvas = GetSafeFitViewport(viewportW, viewportH);
         // Fit at the pose the viewer will actually be at. At load that is
         // yaw = pitch = 0 and the depth term reduces to the world axes, but
         // passing the pose rather than assuming it is what makes a
@@ -2369,7 +2438,7 @@ static void ApplyAutoFitForLoadedScene() {
         g_fitYaw = 0.0f;
         const GsFitFrameResult fr = RunFit(bounds, viewportW, viewportH, g_fitYaw, 0.0f);
 
-        float vh = fr.valid ? fr.vHeight : 0.0f;
+        float vh = fr.valid ? fr.vHeight * gsdemo::SafeVHeightScale(g_fitSafe) : 0.0f;  // safe vH -> window vH
         if (!(vh > 1e-3f)) vh = kDefaultVirtualDisplayHeightM; // degenerate scene
         g_fitVHeight = vh;
         // The BOUNDS are what the refit re-derives from, not a pair of
@@ -2384,13 +2453,14 @@ static void ApplyAutoFitForLoadedScene() {
         LOG_INFO("Fit: mode=%s bounds=%s center=(%.3f, %.3f, %.3f) "
                  "screen=(%.3f, %.3f) depth=%.3f viewport=%.3fx%.3f (%s) "
                  "bound=%s vHeight=%.3f (flat %.3f, depth asks %.3f) "
-                 "shift=%.3f budgetOK=%s",
+                 "shift=%.3f budgetOK=%s safe=x%.3f..%.3f y%.3f..%.3f",
                  FitModeName(), FitSourceName(bounds.source),
                  bounds.center[0], bounds.center[1], bounds.center[2],
                  fr.screenW, fr.screenH, fr.screenD,
                  viewportW, viewportH, fromCanvas ? "runtime canvas, m" : "view bounds, pt",
                  fr.boundBy, vh, fr.vHeightFlat, fr.vHeightDepth,
-                 fr.pivotDepthShift, fr.depthBudgetSatisfied ? "yes" : "NO");
+                 fr.pivotDepthShift, fr.depthBudgetSatisfied ? "yes" : "NO",
+                 g_fitSafe.x0, g_fitSafe.x1, g_fitSafe.y0, g_fitSafe.y1);
     } else {
         g_fitValid = false;
         LOG_WARN("Fit: mode=%s found no bounds to frame — falling back to vHeight %.3f",
@@ -2422,7 +2492,7 @@ static void ApplyAutoFitForLoadedScene() {
 // declared a capture camera (or --rig=camera supplied one), display rig
 // otherwise — and a camera rig that cannot be resolved falls back to the
 // display rig with a WARN rather than inventing intrinsics.
-static void ApplyRigForLoadedScene() {
+static void ApplyRigForLoadedSceneImpl() {
     const GsSceneCamera& cam = g_gsRenderer.sceneCamera();
 
     // The last step of the waterfall: when nothing has declared a rig, ask the
@@ -2562,6 +2632,28 @@ static void ApplyRigForLoadedScene() {
     }
 }
 
+// The chrome's "View" menu (Object / Scene): a scene the waterfall framed with the
+// CAMERA rig (a photo-lifted scene, or one that declared its capture camera) can be
+// switched to the DISPLAY rig and back. Only offered when the camera rig won on its
+// own: forcing a camera rig onto an object scan would invent intrinsics for it.
+// The command line's --rig still decides the first framing of every load.
+static GsRigFlags g_cliRigFlags;          // as parsed; restored on every new load
+static bool g_sceneRigAvailable = false;  // the loaded scene can take either rig
+
+static void ApplyRigForLoadedScene() {
+    g_rigFlags = g_cliRigFlags;
+    ApplyRigForLoadedSceneImpl();
+    g_sceneRigAvailable = g_cameraRigActive;
+}
+
+static void SwitchRig(bool sceneRig) {
+    if (!g_sceneRigAvailable || sceneRig == g_cameraRigActive) return;
+    g_rigFlags.hasRig = true;
+    g_rigFlags.rig = sceneRig ? GsRigKind::Camera : GsRigKind::Display;
+    ApplyRigForLoadedSceneImpl();
+    LOG_INFO("Rig switched to %s from the chrome", g_cameraRigActive ? "camera (Scene)" : "display (Object)");
+}
+
 // Optional scene path from the command line (a positional argument or --src=);
 // overrides the bundled butterfly auto-load. Lets us launch straight into a
 // specific asset:
@@ -2594,6 +2686,90 @@ static void TryAutoLoadBundledScene() {
         ApplyRigForLoadedScene();
     } else {
         LOG_WARN("Auto-load failed for %s", path.c_str());
+    }
+}
+
+// ============================================================================
+// The viewer chrome's state and presses (3dgs_common/browser/browser_hud.h)
+// ============================================================================
+
+/*
+ * Not under a workspace controller: every enumerated mode is requestable (a
+ * controller that owns the mode marks them not), or there is no mode table.
+ */
+static bool IsStandaloneSession(const AppXrSession& xr) {
+    return (xr.renderingModeCount == 0) ||
+           (g_input.currentRenderingMode < xr.renderingModeCount &&
+            xr.renderingModeIsRequestable[g_input.currentRenderingMode]);
+}
+
+static gsbrowser::ViewerState BuildViewerState(const AppXrSession& xr) {
+    gsbrowser::ViewerState v;
+    v.title = g_loadedFileName;
+    v.library = IsStandaloneSession(xr) && gsbrowser::available();
+    v.mac_keys = true;
+    bool any3D = false, requestable3D = false;
+    for (uint32_t i = 0; i < xr.renderingModeCount; i++) {
+        if (!xr.renderingModeDisplay3D[i]) continue;
+        any3D = true;
+        if (xr.renderingModeIsRequestable[i]) requestable3D = true;
+    }
+    v.have3D = any3D;
+    v.mode_locked = !requestable3D;  // a workspace controller owns the mode
+    v.is3D = xr.renderingModeCount > 0 && g_input.currentRenderingMode < xr.renderingModeCount &&
+             xr.renderingModeDisplay3D[g_input.currentRenderingMode];
+    v.mode_busy = g_modeSwitch.active();
+    const bool camRig = g_cameraRigActive && g_camRig.valid;
+    v.auto_rotate = g_input.animateEnabled && !camRig;
+    v.auto_rotate_available = !camRig;  // no turntable on a photo-lifted scene
+    v.rig_available = g_sceneRigAvailable && g_gsRenderer.hasScene();
+    v.scene_rig = camRig;
+    v.see_through_available = !g_forceOpaque;
+    v.see_through = g_transparentBg;
+    char depth[16];
+    snprintf(depth, sizeof(depth), "%d%%", (int)(g_input.viewParams.steadyIpdFactor * 100.0f + 0.5f));
+    v.depth = depth;
+    v.info = g_input.hudVisible;
+    v.info_lines = g_infoLines;
+    v.toast = g_toastText;
+    v.toast_alpha = ToastAlpha();
+    return v;
+}
+
+static void HandleViewerPress(const AppXrSession& xr, const gsbrowser::ViewerPress& p) {
+    MarkUserInput(g_input);
+    switch (p.action) {
+    case gsbrowser::ViewerAction::Back:
+        if (!gsbrowser::request_show()) OpenLoadDialog();
+        break;
+    case gsbrowser::ViewerAction::Open:
+        // Standalone the Library has "Other files..."; Open goes to the files directly.
+        OpenLoadDialog();
+        break;
+    case gsbrowser::ViewerAction::Mode2D:
+    case gsbrowser::ViewerAction::Mode3D: {
+        // The same request Control+Shift+2 / +1 raise, so the dxr::ModeSwitch glide runs.
+        const bool want3D = p.action == gsbrowser::ViewerAction::Mode3D;
+        for (uint32_t i = 0; i < xr.renderingModeCount; i++) {
+            if (xr.renderingModeIsRequestable[i] && xr.renderingModeDisplay3D[i] == want3D) {
+                g_input.currentRenderingMode = i;
+                g_input.renderingModeChangeRequested = true;
+                break;
+            }
+        }
+        break;
+    }
+    case gsbrowser::ViewerAction::AutoRotate: g_input.animateToggleRequested = true; break;
+    case gsbrowser::ViewerAction::Reset: g_input.resetViewRequested = true; break;
+    case gsbrowser::ViewerAction::Rig: SwitchRig(p.option == 1); break;
+    case gsbrowser::ViewerAction::SeeThrough: ToggleTransparentBg(); break;
+    case gsbrowser::ViewerAction::DepthDown: AdjustDepth(-0.1f); break;
+    case gsbrowser::ViewerAction::DepthUp: AdjustDepth(+0.1f); break;
+    case gsbrowser::ViewerAction::Hands: break;  // no hand tracking on this leg
+    case gsbrowser::ViewerAction::Info:
+        g_input.hudVisible = !g_input.hudVisible;
+        g_hudUpdateTimer = 1.0f;  // rebuild the lines this frame
+        break;
     }
 }
 
@@ -2639,6 +2815,7 @@ int main(int argc, char** argv) {
 
         std::vector<std::string> rigWarn;
         GsParseRigFlags(argc, argv, g_rigFlags, &rigWarn);
+        g_cliRigFlags = g_rigFlags;
         for (const std::string& w : rigWarn) LOG_WARN("rig: %s", w.c_str());
     }
 
@@ -2854,8 +3031,6 @@ int main(int argc, char** argv) {
     g_input.renderingModeChangeRequested = true;
     g_input.lastInputTimeSec = NowSec();
 
-    // Reflect initial state in top-bar buttons.
-    UpdateTopBarButtonTitles(xr);
 
     // Try loading the bundled butterfly.spz scene (copied next to the exe by CMake).
     TryAutoLoadBundledScene();
@@ -2873,7 +3048,37 @@ int main(int argc, char** argv) {
     cursorAdopt.setup(cursor, g_gsRenderer.rayCaster(), xr.cursorDepthSpecVersion);
     if (!cursorAdopt.scripted()) cursor.setWindowCocoa((__bridge void*)g_metalView);
 
+    // The Library (non-fatal: without it Open is the NSOpenPanel). Made on its first
+    // show, at the window's size; lists on its own thread. DXR_GS_BROWSER=0 turns it
+    // off; =open shows it at start, =scene never.
+    const char* browserEnv = getenv("DXR_GS_BROWSER");
+    if (browserEnv != nullptr && browserEnv[0] == '0') {
+        LOG_INFO("Library off (DXR_GS_BROWSER=0)");
+    } else {
+        g_places.Init(ExeDir());  // the samples sit beside the binary (the .app's Contents/Resources)
+        gsbrowser::HudInit bi;
+        bi.session = xr.session;
+        bi.instance = vkInstance;
+        bi.physical_device = physDevice;
+        bi.device = vkDevice;
+        bi.queue = graphicsQueue;
+        bi.queue_family = queueFamilyIndex;
+        bi.io = std::make_shared<gsbrowser::FileSplatIo>();
+        bi.catalog = [](std::vector<gsbrowser::SplatEntry>& e, std::vector<dxr::browser::Source>& src) {
+            g_places.List(e, src);
+        };
+        bi.async = true;
+        bi.places = &g_places;
+        // The Library is the home screen: a standalone launch with no scene named opens on
+        // it; the bundled sample still loads behind it, so Back shows a scene at once.
+        const bool home = browserEnv != nullptr ? strcmp(browserEnv, "open") == 0
+                                                : (IsStandaloneSession(xr) && g_cliScenePath.empty() &&
+                                                   getenv("DXR_GS_CAPTURE_FRAME") == nullptr);
+        if (gsbrowser::hud_init(bi) && home) gsbrowser::request_show();
+    }
+
     auto lastTime = std::chrono::high_resolution_clock::now();
+    bool browserHeldCursor = false;  // the Library parked the depth cursor off the canvas
 
     while (g_running && !xr.exitRequested) {
         PumpMacOSEvents();
@@ -2938,6 +3143,20 @@ int main(int argc, char** argv) {
             }
         }
 
+        // DXR_GS_CHIP_PROBE=1: at frame 240 step the 3D depth down, as '-' does, so a
+        // capture shows the chrome's setting chip ("3D depth . 90%"); =seethrough toggles
+        // the see-through background instead, as Ctrl+T does (a capture must then show no
+        // UI at all). A dev aid for the same reason the focus probe is one: a script
+        // cannot press keys here.
+        {
+            static const char* s_chipProbe = getenv("DXR_GS_CHIP_PROBE");
+            if (s_chipProbe && g_frameCount == 240) {
+                if (strcmp(s_chipProbe, "seethrough") == 0) ToggleTransparentBg();
+                else AdjustDepth(-0.1f);
+                LOG_INFO("DXR_GS_CHIP_PROBE: %s", s_chipProbe);
+            }
+        }
+
         // While the focus is gliding, say where it is — the whole point of the
         // easing is that it is gradual, and a single before/after pair cannot
         // show that it did not simply jump.
@@ -2948,10 +3167,65 @@ int main(int argc, char** argv) {
         }
         g_avgFrameTime = g_avgFrameTime * 0.95 + deltaTime * 0.05;
 
-        // Handle load request (from L key or Open button)
+        // System Settings > Accessibility > Reduce motion: the setting chip shows and
+        // hides without fading (read about once a second).
+        {
+            static int s_rmFrames = 0;
+            if (s_rmFrames++ % 60 == 0)
+                gsbrowser::chrome_reduced_motion([[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion]);
+        }
+
+        // Handle load request (Ctrl+O)
         if (g_input.loadRequested) {
             g_input.loadRequested = false;
-            OpenLoadDialog();
+            // Standalone: the Library (Ctrl+O again closes it). Under a workspace
+            // controller, or with the Library off: the system dialog.
+            if (gsbrowser::showing()) gsbrowser::request_back();
+            else if (!(IsStandaloneSession(xr) && gsbrowser::request_show())) OpenLoadDialog();
+        }
+        {
+            std::string pick;
+            if (gsbrowser::take_pick(pick)) g_input.pendingLoadPath = pick;  // loads below
+            if (gsbrowser::take_other_files()) OpenLoadDialog();
+            if (gsbrowser::take_add_folder()) ChooseBrowserFolder();
+            // The Library shows flat (or in 3D, its grid switch on): borrow that mode,
+            // hand the old one back.
+            int32_t flat = -1, mode3d = -1;
+            for (uint32_t i = 0; i < xr.renderingModeCount; i++) {
+                if (!xr.renderingModeIsRequestable[i]) continue;
+                if (flat < 0 && !xr.renderingModeDisplay3D[i]) flat = (int32_t)i;
+                if (mode3d < 0 && xr.renderingModeDisplay3D[i]) mode3d = (int32_t)i;
+            }
+            gsbrowser::update_mode_borrow(g_input.currentRenderingMode, flat, mode3d, [](uint32_t mode) {
+                g_input.currentRenderingMode = mode;
+                g_input.renderingModeChangeRequested = true;
+            });
+            {
+                // Hover, for the page and the viewer chrome (tooltips, auto-hide): the
+                // pointer is polled (the view has no tracking area), and handed on only
+                // when it moved, so it never undoes a click's position.
+                static float s_lastX = -1.0f, s_lastY = -1.0f;
+                static bool s_lastIn = false;
+                float bx = 0, by = 0;
+                const bool in = g_window != nil && [g_window isKeyWindow] &&
+                                BrowserPointFromView(g_metalView, [g_window mouseLocationOutsideOfEventStream], bx, by);
+                if (in && (!s_lastIn || bx != s_lastX || by != s_lastY)) {
+                    gsbrowser::pointer_move(bx, by);
+                    gsbrowser::chrome_poke();
+                } else if (!in && s_lastIn) {
+                    gsbrowser::pointer_leave();
+                }
+                s_lastIn = in;
+                s_lastX = bx;
+                s_lastY = by;
+            }
+            if (gsbrowser::showing()) {
+                cursor.setPointerUV(-1.0f, -1.0f);  // off the canvas: the OS cursor, no depth cursor
+                browserHeldCursor = true;
+            } else if (browserHeldCursor) {
+                browserHeldCursor = false;
+                if (!cursorAdopt.scripted()) cursor.clearPointerUV();  // the window's pointer again
+            }
         }
 
         // Handle drag-and-drop load
@@ -2963,6 +3237,7 @@ int main(int argc, char** argv) {
                 if (g_gsRenderer.loadScene(p.c_str())) {
                     g_loadedFileName = GetPlyFilename(p);
                     ApplyRigForLoadedScene();
+                    gsbrowser::note_opened(p);  // the Library's Recent
                 }
             }
         }
@@ -2972,11 +3247,11 @@ int main(int argc, char** argv) {
             g_input.animateToggleRequested = false;
             g_input.animateEnabled = !g_input.animateEnabled;
             g_input.lastInputTimeSec = NowSec(); // don't snap-start
-            UpdateTopBarButtonTitles(xr);
         }
 
         // UpdateCameraMovement consumes resetViewRequested, so sample it first.
         const bool resetThisFrame = g_input.resetViewRequested;
+        if (resetThisFrame) gsbrowser::chrome_note_reset();  // the "View reset" chip
         UpdateCameraMovement(g_input, deltaTime, xr.displayHeightM);
         // One point, one easing: this moves the orbit centre, the pivot plane
         // and the convergence together, because they are the same point.
@@ -3015,7 +3290,6 @@ int main(int argc, char** argv) {
                     // Startup / re-assert / same mode: fire directly, no ramp.
                     xr.pfnRequestDisplayRenderingModeEXT(xr.session, target);
                     g_msLastMode = target;
-                    UpdateTopBarButtonTitles(xr);
                 } else {
                     const float curIpd = g_modeSwitch.active() ? g_modeSwitch.ipd() : steady;
                     g_modeSwitch.request(target, vcOf(target), g_msLastMode, vcOf(g_msLastMode),
@@ -3029,7 +3303,6 @@ int main(int argc, char** argv) {
                 if (fire && xr.pfnRequestDisplayRenderingModeEXT && xr.session != XR_NULL_HANDLE) {
                     xr.pfnRequestDisplayRenderingModeEXT(xr.session, mode);
                     g_msLastMode = mode;
-                    UpdateTopBarButtonTitles(xr);
                 }
             } else {
                 g_input.viewParams.ipdFactor = steady;
@@ -3043,6 +3316,21 @@ int main(int argc, char** argv) {
             if (BeginFrame(xr, frameState)) {
                 std::vector<XrCompositionLayerProjectionView> projectionViews;
                 bool rendered = false;
+                // The Library's page and the viewer chrome: one HUD layer over everything,
+                // at the window's pixel size (its UI scale is the backing scale factor).
+                // Laid out BEFORE the projection: the Library's 3D grid is drawn there, in
+                // place of the scene (gsbrowser::render_grid_3d below).
+                XrCompositionLayerWindowSpaceDXR browserLayer = {};
+                bool browserOn = false;
+                if (g_metalView != nil && g_window != nil) {
+                    const CGFloat bs = g_window.backingScaleFactor > 0 ? g_window.backingScaleFactor : 1.0;
+                    const NSSize vs = g_metalView.bounds.size;
+                    const uint32_t hw = (uint32_t)lround(vs.width * bs), hh = (uint32_t)lround(vs.height * bs);
+                    const gsbrowser::ViewerState viewer = BuildViewerState(xr);
+                    std::vector<gsbrowser::ViewerPress> presses;
+                    browserOn = gsbrowser::render(&browserLayer, hw, hh, (float)bs, &viewer, &presses);
+                    for (const gsbrowser::ViewerPress &press : presses) HandleViewerPress(xr, press);
+                }
 
                 if (frameState.shouldRender) {
                     XrViewLocateInfo locateInfo = {XR_TYPE_VIEW_LOCATE_INFO};
@@ -3097,6 +3385,30 @@ int main(int argc, char** argv) {
                     } else {
                         quat_from_yaw_pitch(g_input.yaw, g_input.pitch, &cameraPose.orientation);
                         cameraPose.position = {g_input.cameraPosX, g_input.cameraPosY, g_input.cameraPosZ};
+                        // Centre the scene in the rect the chrome leaves (common/splat_safe_area.h):
+                        // the content moves by (dx, dy) on the display plane, so the rig moves by
+                        // minus that along its own right / up axes. z is untouched, and the orbit
+                        // still turns about the scene centre, which stays on the safe centre.
+                        // Display rig only: the camera rig's rest view IS the photograph (its
+                        // frustum comes from the capture intrinsics), and shifting it off the
+                        // capture camera would trade a correct picture for a centred one.
+                        NSSize vs = g_window ? [[g_window contentView] bounds].size
+                                             : NSMakeSize(g_windowW, g_windowH);
+                        if (vs.width > 0.0 && vs.height > 0.0) {
+                            const gsdemo::SafeArea& sa = g_safeGlide.Update(g_fitSafe, deltaTime);
+                            float dx = 0.0f, dy = 0.0f;
+                            gsdemo::SafeOffset(sa,
+                                               g_input.viewParams.virtualDisplayHeight /
+                                                   g_input.viewParams.scaleFactor,
+                                               (float)(vs.width / vs.height), dx, dy);
+                            if (dx != 0.0f || dy != 0.0f) {
+                                float ox, oy, oz;
+                                quat_rotate_vec3(cameraPose.orientation, -dx, -dy, 0.0f, &ox, &oy, &oz);
+                                cameraPose.position.x += ox;
+                                cameraPose.position.y += oy;
+                                cameraPose.position.z += oz;
+                            }
+                        }
                     }
                     const float rigVH =
                         g_input.viewParams.virtualDisplayHeight / g_input.viewParams.scaleFactor;
@@ -3775,7 +4087,15 @@ int main(int argc, char** argv) {
                             VkImage targetImage = swapchainImages[imageIndex].image;
                             VkFormat swapFormat = (VkFormat)xr.swapchain.format;
 
-                            if (g_gsRenderer.hasScene()) {
+                            // The Library's 3D grid, when it is on, fills the atlas instead
+                            // of the scene (browser_hud.h).
+                            const bool gridDrawn = browserOn &&
+                                gsbrowser::render_grid_3d(targetImage, swapFormat, xr.swapchain.width,
+                                                          xr.swapchain.height, renderW, renderH, tileColumns,
+                                                          (uint32_t)eyeCount);
+                            if (gridDrawn) {
+                                // Drawn.
+                            } else if (g_gsRenderer.hasScene()) {
                                 // INV-4.10: every view into ONE command buffer,
                                 // ONE submit, never waited (GsAdrenoRenderer's
                                 // per-frame ring) — endFrame() before the
@@ -3907,15 +4227,22 @@ int main(int argc, char** argv) {
                     }
                 }
 
+                const XrCompositionLayerBaseHeader* browserHdr =
+                    browserOn ? (const XrCompositionLayerBaseHeader*)&browserLayer : nullptr;
+                XrResult endResult;
                 if (rendered) {
-                    EndFrame(xr, frameState.predictedDisplayTime,
-                        projectionViews.data(), (uint32_t)projectionViews.size());
+                    endResult = EndFrame(xr, frameState.predictedDisplayTime,
+                        projectionViews.data(), (uint32_t)projectionViews.size(), browserHdr);
                 } else {
                     XrFrameEndInfo ei = {XR_TYPE_FRAME_END_INFO};
                     ei.displayTime = frameState.predictedDisplayTime;
                     ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-                    ei.layerCount = 0; ei.layers = nullptr;
-                    xrEndFrame(xr.session, &ei);
+                    ei.layerCount = browserOn ? 1 : 0; ei.layers = browserOn ? &browserHdr : nullptr;
+                    endResult = xrEndFrame(xr.session, &ei);
+                }
+                if (browserOn) {
+                    if (endResult == XR_ERROR_LAYER_INVALID) gsbrowser::disable();
+                    else gsbrowser::report_frame(XR_SUCCEEDED(endResult));
                 }
             }
         } else {
@@ -3927,7 +4254,7 @@ int main(int argc, char** argv) {
         if (g_hudUpdateTimer >= 0.5f) {
             g_hudUpdateTimer = 0.0f;
             @autoreleasepool {
-                if (g_input.hudVisible && g_hudView != nil) {
+                if (g_input.hudVisible) {
                     double fps = (g_avgFrameTime > 0) ? 1.0 / g_avgFrameTime : 0;
                     NSString *sceneInfo = g_gsRenderer.hasScene()
                         ? [NSString stringWithFormat:@"Scene: %s", g_loadedFileName.c_str()]
@@ -3976,10 +4303,7 @@ int main(int argc, char** argv) {
                         "Render: %ux%u  Window: %ux%u\n"
                         "Display: %.3f x %.3f m\n"
                         "%@"
-                        "Vdisplay: (%.2f, %.2f, %.2f)\n"
-                        "\nWASDEQ=Move  LMB-drag=Rotate  Scroll=Zoom\n"
-                        "DblClick=Focus splat  -/= Depth  Space=Reset\n"
-                        "M=Auto-Orbit  V=Mode  L=Load  Ctrl+T=Transparent  Tab=HUD  ESC=Quit",
+                        "Vdisplay: (%.2f, %.2f, %.2f)\n",
                         xr.systemName, (int)xr.sessionState,
                         (xr.renderingModeCount > 0 && xr.renderingModeNames[g_input.currentRenderingMode][0] != '\0') ? xr.renderingModeNames[g_input.currentRenderingMode] : "Unknown",
                         (xr.renderingModeCount > 0 ? (xr.renderingModeDisplay3D[g_input.currentRenderingMode] ? "3D" : "2D") : "3D"),
@@ -3993,23 +4317,14 @@ int main(int argc, char** argv) {
                         xr.displayWidthM, xr.displayHeightM,
                         eyesStr,
                         g_input.cameraPosX, g_input.cameraPosY, g_input.cameraPosZ];
-                    g_hudView.hudText = text;
-                    // Auto-size the frosted backdrop to fit the text; inner view auto-resizes.
-                    NSDictionary *attrs = @{
-                        NSFontAttributeName: [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular]
-                    };
-                    NSRect textBounds = [text boundingRectWithSize:NSMakeSize(420, CGFLOAT_MAX)
-                                         options:NSStringDrawingUsesLineFragmentOrigin
-                                         attributes:attrs];
-                    CGFloat pad = 20.0;
-                    NSRect hudFrame = NSMakeRect(8, 8,
-                        ceilf(textBounds.size.width + pad),
-                        ceilf(textBounds.size.height + pad));
-                    [g_hudBackdrop setFrame:hudFrame];
-                    [g_hudView setNeedsDisplay:YES];
-                    [g_hudBackdrop setHidden:NO];
-                } else if (g_hudBackdrop != nil) {
-                    [g_hudBackdrop setHidden:YES];
+                    // The info panel (the viewer chrome draws it top left); the keys are in
+                    // the shortcuts sheet (F1) now.
+                    g_infoLines.clear();
+                    std::stringstream lines([text UTF8String]);
+                    for (std::string line; std::getline(lines, line);)
+                        if (!line.empty()) g_infoLines.push_back(line);
+                } else {
+                    g_infoLines.clear();
                 }
             }
         }
@@ -4024,6 +4339,7 @@ int main(int argc, char** argv) {
     }
 
     LOG_INFO("=== Shutting down ===");
+    gsbrowser::hud_destroy();  // its swapchain and Vulkan objects, while the session and device live
     g_gsRenderer.cleanup();
     if (cmdPool != VK_NULL_HANDLE) vkDestroyCommandPool(vkDevice, cmdPool, nullptr);
     CleanupOpenXR(xr);
