@@ -68,6 +68,7 @@ target_include_directories(gaussian_splatting_handle_vk_linux PRIVATE
 target_link_libraries(gaussian_splatting_handle_vk_linux PRIVATE
     sr_common_base
     gs_renderer
+    gs_browser              # the Library + the viewer chrome (3dgs_common/browser/, displayxr::ui)
     OpenXR::openxr_loader
     Vulkan::Vulkan
     displayxr::linux_window # the ONE Linux window: X11 or Wayland, header bar, drag
@@ -100,3 +101,8 @@ if(EXISTS "${BUNDLED_SCENE}")
             "$<TARGET_FILE_DIR:gaussian_splatting_handle_vk_linux>/butterfly.spz"
         COMMENT "Copying bundled butterfly.spz next to exe")
 endif()
+
+# The Library's sample thumbnails (thumbs/<stem>_2x1.png) next to the executable,
+# beside butterfly.spz (3dgs_common/browser/browser.cmake). The .deb ships the
+# same folder (scripts/package_deb_linux.sh).
+gs_copy_browser_samples(gaussian_splatting_handle_vk_linux)

@@ -12,6 +12,7 @@
 #   /usr/lib/displayxr-demos/<app>/<binary>          the demo executable
 #   /usr/lib/displayxr-demos/<app>/libopenxr_loader.so*  bundled OpenXR loader
 #   /usr/lib/displayxr-demos/<app>/butterfly.spz     bundled sample scene
+#   /usr/lib/displayxr-demos/<app>/thumbs/*.png      the in-app Library's sample thumbnails
 #   /usr/bin/<pkg>                                    launcher wrapper (on PATH)
 #   /usr/share/applications/<pkg>.desktop            menu entry
 #   /usr/share/displayxr/apps/<id>.displayxr.json   DisplayXR Shell registration (Ctrl+L)
@@ -36,6 +37,10 @@ DESKTOP_CATEGORIES="Graphics;Viewer;"
 # → butterfly.spz next to the binary), NOT an assets/ subdir — so we bundle the
 # single sample scene file directly beside the binary rather than a dir tree.
 SCENE_FILE="macos/assets/butterfly.spz"             # repo-relative sample, "" if none
+# The in-app Library's committed sample thumbnails (thumbs/<stem>_2x1.png, one per
+# sample in 3dgs_common/browser/sample_splats.h), shared with the Android APK. The
+# Library lists them from thumbs/ beside the binary.
+THUMBS_DIR="android/src/main/assets/thumbs"
 
 set -euo pipefail
 
@@ -88,6 +93,16 @@ if [ -n "$SCENE_FILE" ] && [ -f "$ROOT/$SCENE_FILE" ]; then
   install -m 0644 "$ROOT/$SCENE_FILE" "$APPDIR/$(basename "$SCENE_FILE")"
 else
   [ -z "$SCENE_FILE" ] || echo "warn: sample scene $SCENE_FILE not found — the demo will fall back to a debug splat." >&2
+fi
+
+# The Library's sample thumbnails, in thumbs/ beside the binary (a sample with no
+# thumbnail still lists, with the plain glyph).
+if [ -d "$ROOT/$THUMBS_DIR" ]; then
+  install -d "$APPDIR/thumbs"
+  install -m 0644 "$ROOT/$THUMBS_DIR"/*.png "$APPDIR/thumbs/"
+  echo "==> Library thumbnails staged: thumbs/"
+else
+  echo "warn: $THUMBS_DIR not found — the Library's samples will show without thumbnails." >&2
 fi
 
 # Launcher wrapper on PATH.
