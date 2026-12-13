@@ -658,6 +658,20 @@ bool ReadCameraBlock(const JsonValue& meta, GsSceneCamera& out) {
         c.deviceModel = str("model");
     }
 
+    // `camera.kind` — "capture" (the default: a camera that took a photograph)
+    // or "authored": a viewpoint someone chose on a scene no camera framed this
+    // way (a site scan's opening view). An authored block still drives the rig,
+    // but its intrinsics and baseline describe no device, so the Info panel and
+    // the opening chip say nothing about a capture (gs_capture_info.h).
+    if (const JsonValue* k = cam->Find("kind")) {
+        if (k->kind == JsonValue::Kind::String) {
+            if (k->str == "authored") c.authored = true;
+            else if (k->str != "capture")
+                fprintf(stderr, "ParseSogFile: camera.kind '%s' is not 'capture' or "
+                                "'authored' — treating it as a capture\n", k->str.c_str());
+        }
+    }
+
     // ── v2 fields. Every one is optional and independently ignorable, so a
     //    v1 block (or a v2 block from a producer that fills only some of it)
     //    reaches exactly the same state it did before. ────────────────────
@@ -709,9 +723,9 @@ bool ReadCameraBlock(const JsonValue& meta, GsSceneCamera& out) {
     c.present = true;
     out = c;
     if (c.fx > 0.0f) {
-        printf("ParseSogFile: camera block: convention=%s fx=%.3f fy=%.3f cx=%.1f cy=%.1f "
+        printf("ParseSogFile: camera block (%s): convention=%s fx=%.3f fy=%.3f cx=%.1f cy=%.1f "
                "%dx%d baseline=%s\n",
-               c.convention.c_str(), (double)c.fx, (double)c.fy, (double)c.cx, (double)c.cy,
+               c.authored ? "authored viewpoint" : "capture", c.convention.c_str(), (double)c.fx, (double)c.fy, (double)c.cx, (double)c.cy,
                c.width, c.height,
                c.hasStereo ? (std::to_string(c.baselineM) + " m").c_str() : "(none)");
     } else {

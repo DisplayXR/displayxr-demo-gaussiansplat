@@ -102,9 +102,12 @@ constexpr float kGsCameraRigFarM  = 5000.0f;
 constexpr float kGsRigMaxAngleDeg = 15.0f;
 
 //! Sanity clamp on the pivot depth, metres. Only bites on missing or
-//! degenerate calibration; real assets land in 0.5-5 m.
+//! degenerate calibration. Photo lifts land in 0.5-5 m; an authored viewpoint
+//! on a site scan (camera.kind "authored", the Library's heritage samples)
+//! converges on the ground tens to hundreds of metres out, so the ceiling sits
+//! well past that and well inside kGsCameraRigFarM.
 constexpr float kGsPivotMinM = 0.1f;
-constexpr float kGsPivotMaxM = 20.0f;
+constexpr float kGsPivotMaxM = 1000.0f;
 
 //! Nominal human interpupillary distance, metres — the separation the runtime's
 //! tracked eyes have when the viewer is an average adult. `XrCameraRigDXR`'s

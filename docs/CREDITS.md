@@ -13,22 +13,27 @@ The Gaussian Splat icon shows a render of the bundled sample scene `butterfly.sp
 
 These four are not in git: they are assets of this repository's `sample-splats-v1`
 pre-release, fetched and sha256-verified at build time (`assets/remote_samples.json`).
+The Android build ships a thinned copy of the three large ones (the manifest's `android`
+entries), made with adaptive decimation, under the same file name.
 
-- **Handbag** (`handbag.spz`) and **Boot** (`boot.spz`): AI-generated 3D assets, made
-  for the DisplayXR project from product photographs with an image-to-3D service, then
-  converted to splats. TODO (licence): record the generating service's output terms and
-  the source photographs' rights.
 - **KAWS Family** (`kaws_family.spz`): a Gaussian splat capture of the sculpture
   *FAMILY* by the artist KAWS, as exhibited in a gallery. The capture's author and
   licence are unknown. TODO (licence): this is a 3D reproduction of a contemporary
   artwork; confirm the capture's licence and whether its distribution needs the
   artist's or the rights holder's permission before a public release, or replace it.
-- **Venus de Milo** (`venus_de_milo.sog`): a photograph of the statue (Louvre, public
-  domain) lifted to splats and posted to the DisplayXR Gallery (post `366dfcf1`, image
-  `f3fe4c13-02bb-49d3-8cd5-2e9032fa5b24`), photographed by that post's author. The
-  shipped copy keeps one third of the splats (adaptive decimation, for the frame rate)
-  and the file's camera block, with `camera.device` (make and model) added from the
+- **Venus de Milo** (`venus_de_milo.sog`, release assets `venus_cover.sog` and
+  `venus_cover_mobile.sog`): a photograph of the statue (Louvre, public domain) lifted to
+  splats and posted to the DisplayXR Gallery as the cover picture of post `366dfcf1`
+  (image `08b53de9-ba61-4e60-81d1-9b141bf84092`), photographed by that post's author.
+  Visitors in the gallery appear in the picture and are kept as photographed. The
+  desktop file is the full scene; the Android copy keeps one third of the splats. Both
+  keep the file's camera block, with `camera.device` (make and model) added from the
   gallery's record of the post. TODO (licence): record the photographer's licence grant.
+- **Zafra Castle** (`zafra_castle.sog`) and **Stonehenge** (`stonehenge.sog`): Gaussian
+  splat scans of the two heritage sites, from the F1000 project (the same scenes it
+  serves). Converted to SOG v3 with an authored opening viewpoint (`camera.kind`
+  `"authored"`) added; the splats are unchanged on desktop, and the Android copies keep
+  about 400,000 splats each. Source and licence: to confirm.
 
 ## About-screen text
 

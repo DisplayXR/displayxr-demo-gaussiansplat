@@ -1,18 +1,6 @@
 {
-  "comment": "The Library's sample scenes that are not in git, published as assets of the sample-splats-v1 GitHub release (a pre-release, never Latest). Fetched + sha256-verified by scripts/fetch_samples.cmake into the gitignored .sample-cache/ (or $DXR_GS_SAMPLE_CACHE). To change a scene: upload it under a NEW asset name (e.g. <stem>_v2.spz; never replace an asset in place: older builds pin its sha256), then update url, sha256 and size here; file, the name in the app, may stay. The Library's order and captions are 3dgs_common/browser/sample_splats.h.",
+  "comment": "The Library's sample scenes that are not in git, published as assets of the sample-splats-v1 GitHub release (a pre-release, never Latest). Fetched + sha256-verified by scripts/fetch_samples.cmake into the gitignored .sample-cache/ (or $DXR_GS_SAMPLE_CACHE). `file` is the name the app sees on every platform; `android`, when present, is a thinned copy the APK ships under that same name (VARIANT=android, .sample-cache/android/). To change a scene: upload it under a NEW asset name (e.g. <stem>_v2.sog; never replace an asset in place: older builds pin its sha256), then update url, sha256 and size here; file may stay. The Library's order and captions are 3dgs_common/browser/sample_splats.h.",
   "files": [
-    {
-      "file": "handbag.spz",
-      "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/handbag.spz",
-      "sha256": "d13a7d44ad1e98b9d592bcfe08e170f1332cd218fe26f7af18ea2139e67d43ce",
-      "size": 1763233
-    },
-    {
-      "file": "boot.spz",
-      "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/boot.spz",
-      "sha256": "27e2ca2c9343c5172b4f89d74ef5495e0279da92de292cc0dd4f2af821cb7977",
-      "size": 1736866
-    },
     {
       "file": "kaws_family.spz",
       "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/kaws_family.spz",
@@ -21,9 +9,36 @@
     },
     {
       "file": "venus_de_milo.sog",
-      "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/venus_de_milo.sog",
-      "sha256": "88802f11270bd5288c1a7538d4d7a2260204c308bd973ce205121e30951dcb34",
-      "size": 4102775
+      "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/venus_cover.sog",
+      "sha256": "6a99a85974d5570bd3eb01252c0bfbbcd249dadb259b53b70999b968aa5d8e65",
+      "size": 10751046,
+      "android": {
+        "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/venus_cover_mobile.sog",
+        "sha256": "ea7d11d74b5eba9ca836e4633bb65ff2a0cef839d806e32ba9985a5f4b2296a5",
+        "size": 4192019
+      }
+    },
+    {
+      "file": "zafra_castle.sog",
+      "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/zafra_castle.sog",
+      "sha256": "77911b08a84486310d9a7e38bb5369d561256778e7bab9480afa8a067dc430b0",
+      "size": 18882642,
+      "android": {
+        "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/zafra_castle_mobile.sog",
+        "sha256": "fb837b183fd0a4e7680f068d25745fd8529cb0dfc98b7b4d77de94ea931f0f34",
+        "size": 5344000
+      }
+    },
+    {
+      "file": "stonehenge.sog",
+      "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/stonehenge_v2.sog",
+      "sha256": "3514e5f31a5cacc7984d9dd01138fa03ac33bd7648b34bb8f15d3f5e246a1602",
+      "size": 30835452,
+      "android": {
+        "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/stonehenge_mobile_v2.sog",
+        "sha256": "5ba6698c34b0c5e47384b184e05a1853bce4f07e4c77836667905faa328dec52",
+        "size": 5915810
+      }
     }
   ]
 }

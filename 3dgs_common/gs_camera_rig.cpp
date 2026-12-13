@@ -224,7 +224,7 @@ void GsParseRigFlags(int argc, const char* const* argv, GsRigFlags& out,
                 out.hasPivot = true;
                 out.pivotM = Clampf(v, kGsPivotMinM, kGsPivotMaxM);
                 if (out.pivotM != v)
-                    Warn(warnings, "--pivot clamped into [0.1, 20] metres");
+                    Warn(warnings, "--pivot clamped into [0.1, 1000] metres");
             }
         }
     }
