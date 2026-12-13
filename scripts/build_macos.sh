@@ -122,6 +122,11 @@ cp "$BIN" "$ARTIFACT_DIR/bin/"
 if [ -f "$REPO_ROOT/macos/assets/butterfly.spz" ]; then
     cp "$REPO_ROOT/macos/assets/butterfly.spz" "$ARTIFACT_DIR/assets/"
 fi
+# The Library's sample thumbnails (thumbs/<stem>_2x1.png, one source for every leg).
+if [ -d "$REPO_ROOT/android/src/main/assets/thumbs" ]; then
+    mkdir -p "$ARTIFACT_DIR/assets/thumbs"
+    cp "$REPO_ROOT/android/src/main/assets/thumbs/"*.png "$ARTIFACT_DIR/assets/thumbs/"
+fi
 if [ -d "$REPO_ROOT/macos/displayxr" ]; then
     cp -R "$REPO_ROOT/macos/displayxr/." "$ARTIFACT_DIR/displayxr/"
 fi

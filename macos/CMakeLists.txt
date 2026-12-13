@@ -52,6 +52,7 @@ target_include_directories(gaussian_splatting_handle_vk_macos PRIVATE
 target_link_libraries(gaussian_splatting_handle_vk_macos PRIVATE
     sr_common_base
     gs_renderer
+    gs_browser            # the Library + the viewer chrome (3dgs_common/browser/)
     OpenXR::openxr_loader
     Vulkan::Vulkan
     "-framework Cocoa"
@@ -81,3 +82,7 @@ if(EXISTS "${BUNDLED_SCENE}")
         COMMENT "Copying bundled butterfly.spz next to exe"
     )
 endif()
+
+# The Library's sample thumbnails (thumbs/<stem>_2x1.png) next to the executable,
+# beside butterfly.spz (3dgs_common/browser/browser.cmake).
+gs_copy_browser_samples(gaussian_splatting_handle_vk_macos)

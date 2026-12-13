@@ -92,6 +92,11 @@ cp "$ARTIFACT_DIR/bin/$BINARY_NAME" "$APP_BUNDLE/Contents/Resources/"
 if [ -f "$ARTIFACT_DIR/assets/butterfly.spz" ]; then
     cp "$ARTIFACT_DIR/assets/butterfly.spz" "$APP_BUNDLE/Contents/Resources/"
 fi
+# The Library's sample thumbnails, beside the binary (Resources/thumbs/).
+if [ -d "$ARTIFACT_DIR/assets/thumbs" ]; then
+    mkdir -p "$APP_BUNDLE/Contents/Resources/thumbs"
+    cp "$ARTIFACT_DIR/assets/thumbs/"*.png "$APP_BUNDLE/Contents/Resources/thumbs/"
+fi
 if [ -d "$ARTIFACT_DIR/displayxr" ]; then
     cp -R "$ARTIFACT_DIR/displayxr/." "$APP_BUNDLE/Contents/Resources/displayxr/"
 fi
