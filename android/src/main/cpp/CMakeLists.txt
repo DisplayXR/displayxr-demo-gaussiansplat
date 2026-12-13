@@ -3,7 +3,7 @@
 #
 # Native build for the Android leg of displayxr-demo-gaussiansplat (3D
 # gaussian-splat viewer). Reuses the cube_handle_vk_android OpenXR-Android
-# harness (loader → instance → Vulkan device → stereo swapchains → session)
+# harness (loader → instance → Vulkan device → atlas swapchain → session)
 # and binds to the DisplayXR runtime out-of-process (ADR-025). The renderer is
 # the SHARED 3dgs_common/ sources, referenced by relative path — NOT copied —
 # so the Android leg and the windows/ + macos/ legs build the exact same
@@ -115,8 +115,13 @@ set(SHADER_DIR "${GS_COMMON}/shaders")
 # tile_boundary/render) are built — the hardware ROP composites in tile memory.
 # glslangValidator infers the stage from the extension, so splat.vert/.frag
 # compile the same way (header splat.vert.h, var splat_vert_data, etc.).
+#
+# grid_3d.vert/.frag: the Library's 3D grid (3dgs_common/browser/grid_3d_renderer.cpp),
+# each tile's view pair drawn into the atlas while the Library shows with its 3D
+# switch on. Same list entry as the desktop build's SHADER_SOURCES.
 set(GS_SHADERS precomp_cov3d.comp adreno_preprocess.comp hist.comp sort.comp
-    splat_keys.comp splat.vert splat.frag present.vert present.frag)
+    splat_keys.comp splat.vert splat.frag present.vert present.frag
+    grid_3d.vert grid_3d.frag)
 set(SHADER_HEADERS "")
 foreach(S ${GS_SHADERS})
     string(MAKE_C_IDENTIFIER ${S} VN)          # preprocess_sort.comp -> preprocess_sort_comp
@@ -139,21 +144,48 @@ target_include_directories(native_app_glue PUBLIC
 
 find_package(OpenXR REQUIRED CONFIG)
 
-# displayxr-common's header-only rules — the view-configuration helper
-# (common/dxr_view_config.h: DxrSelectViewConfigType, runtime#1612) and the
-# Vulkan frame ring (common/vk_frame_ring.h: dxr::VkFrameRing, runtime#1917,
-# used by gs_adreno_renderer.cpp) — the SAME headers the desktop legs reach
-# through displayxr::rules, so there is one implementation. Fetch sources
-# only; don't run its CMake, which carries desktop platform deps. Keep the pin
-# identical to common/CMakeLists.txt.
+# displayxr-common: the header-only rules -- the view-configuration helper
+# (common/dxr_view_config.h: DxrSelectViewConfigType, runtime#1612), the Vulkan
+# frame ring (common/vk_frame_ring.h: dxr::VkFrameRing, runtime#1917, used by
+# gs_adreno_renderer.cpp), the mode table (common/mode_table.h: dxr::ModeTable)
+# and the smooth 2D<->3D sequencer (common/mode_switch.h: dxr::ModeSwitch) -- the
+# SAME headers the desktop legs reach through displayxr::rules, so there is one
+# implementation. Plus two self-contained libraries, each added on its own (never
+# the repo's top-level CMake, which carries desktop platform deps):
+#   displayxr::browser  the content browser the Library is built on
+#   displayxr::ui       the viewer kit: Dear ImGui + its Vulkan backend, the HUD
+#                       layer, icons, style and the viewer chrome
+# Keep the pin identical to common/CMakeLists.txt.
 FetchContent_Declare(displayxr_common_rules
     GIT_REPOSITORY https://github.com/DisplayXR/displayxr-common.git
-    GIT_TAG v2.29.0
-    GIT_SHALLOW TRUE)
+    # feat/ui-kit (displayxr-common#106, based on v2.42.0): displayxr::ui. Pinned by
+    # sha until #106 is merged and tagged; then this moves to that tag.
+    GIT_TAG f661585042f280d2e3691ec80b33b65790eedae2
+    GIT_SHALLOW FALSE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)
     FetchContent_Populate(displayxr_common_rules)
 endif()
+
+# displayxr::browser: pure C++17, no dependency. Its public include root holds
+# only dxr_browser/ ("dxr_browser/<file>.h").
+add_subdirectory(${displayxr_common_rules_SOURCE_DIR}/common/browser
+                 ${displayxr_common_rules_BINARY_DIR}/dxr_browser EXCLUDE_FROM_ALL)
+# displayxr::ui: self-contained like the browser; it fetches Dear ImGui itself.
+add_subdirectory(${displayxr_common_rules_SOURCE_DIR}/common/ui
+                 ${displayxr_common_rules_BINARY_DIR}/dxr_ui EXCLUDE_FROM_ALL)
+
+# ── The in-app Library and the viewer chrome (3dgs_common/browser/) ──────
+# The SAME sources the desktop legs build as gs_browser; browser.cmake lists them
+# (Dear ImGui comes with displayxr::ui). Only the logcat shim and the APK-asset
+# reader live here, in browser/. The runtime's overlay covers the window, so the
+# NativeActivity input queue never sees a touch: touches reach the HUD through
+# browser_hud's push_touch (JNI, MainActivity).
+include(${GS_COMMON}/browser/browser.cmake)
+list(APPEND GS_BROWSER_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/browser/log_android.cpp      # mp::Log -> logcat
+    ${CMAKE_CURRENT_SOURCE_DIR}/browser/asset_splat_io.cpp   # SplatIo over the APK's assets
+    ${CMAKE_CURRENT_SOURCE_DIR}/stb_impl.cpp)                # stb_image (splat_provider.cpp thumbnails)
 
 add_library(gausssplat_vk_android SHARED
     main.cpp
@@ -164,9 +196,9 @@ add_library(gausssplat_vk_android SHARED
     ${GS_COMMON}/gs_scene_loader.cpp
     ${GS_COMMON}/gs_spz_loader.cpp
     # gs_scene_loader.cpp dispatches .sog to ParseSogFile and the camera rig to
-    # GsMedianForwardDepth, so both are link-time requirements of the loader
-    # even though this leg has no file picker — the bundled asset alone decides
-    # nothing about which symbols the archive needs.
+    # GsMedianForwardDepth, so both are link-time requirements of the loader.
+    # The system file picker (the chrome's Open, the Library's "Other files...")
+    # can hand this leg a .sog, a .ply or a .spz.
     ${GS_COMMON}/gs_sog_loader.cpp
     ${GS_COMMON}/gs_camera_rig.cpp
     # Renderer-independent display-rig fit (bounds + vHeight). Shared with the
@@ -177,6 +209,7 @@ add_library(gausssplat_vk_android SHARED
     # cast). Never armed on Android — compiled for the link, costs nothing.
     ${GS_COMMON}/gs_raycast.cpp
     ${GS_COMMON}/gs_vulkan_utils.cpp
+    ${GS_BROWSER_SOURCES}
     ${SHADER_HEADERS})
 
 target_include_directories(gausssplat_vk_android PRIVATE
@@ -184,13 +217,19 @@ target_include_directories(gausssplat_vk_android PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR}                 # generated *.comp.h
     ${GS_COMMON}                                # gs_renderer.h, ...
     ${libwebp_SOURCE_DIR}/src                   # webp/decode.h for gs_sog_loader
-    ${REPO_ROOT}/openxr_includes                # DisplayXR XR_EXT_* headers
-    ${displayxr_common_rules_SOURCE_DIR}/common) # dxr_view_config.h + vk_frame_ring.h (displayxr-common)
+    ${REPO_ROOT}/openxr_includes                # DisplayXR XR_DXR_* headers
+    ${GS_BROWSER_INCLUDE_DIRS}                  # browser_hud.h, splat_provider.h, from_mediaplayer/
+    ${CMAKE_CURRENT_SOURCE_DIR}/browser         # asset_splat_io.h
+    ${REPO_ROOT}/common                         # splat_safe_area.h (the fit runs clear of the chrome)
+    ${displayxr_common_rules_SOURCE_DIR}/common) # dxr_view_config.h, vk_frame_ring.h, mode_table.h,
+                                                 # mode_switch.h, stb_image.h (displayxr-common, LAST)
 
 set_target_properties(gausssplat_vk_android PROPERTIES
     LINK_FLAGS "-u ANativeActivity_onCreate")
 
 target_link_libraries(gausssplat_vk_android
+    displayxr::browser                          # "dxr_browser/<file>.h" (displayxr-common)
+    displayxr::ui                               # "dxr_ui/<file>.h" + Dear ImGui (displayxr-common)
     native_app_glue
     spz_lib
     z                                           # gs_spz_loader peels gzip itself;

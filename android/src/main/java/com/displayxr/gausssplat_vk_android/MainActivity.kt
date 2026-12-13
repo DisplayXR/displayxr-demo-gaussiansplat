@@ -1,16 +1,25 @@
 // Copyright 2026, The DisplayXR Project and its contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Thin NativeActivity wrapper. Two jobs:
-//   1. Surface the runtime CAMERA permission dialog at first launch (CNSDK's
-//      face tracker needs the front camera).
+// Thin NativeActivity wrapper. Its jobs:
+//   1. Surface the runtime CAMERA permission dialog at first launch (the
+//      runtime's face tracker needs the front camera).
 //   2. Push the authoritative 4-way display rotation to the native code on
 //      launch and on every rotation (including 180° flips, via a
 //      DisplayListener). The renderer can't derive the true rotation from its
 //      own surface, and Configuration.orientation only distinguishes
 //      portrait/landscape (not ROTATION_0 vs ROTATION_180), so we feed it
-//      Surface.rotation here. Orientation is NOT locked — the runtime + CNSDK
-//      adapt per orientation, the way the Leia viewer does.
+//      Surface.rotation here. Orientation is NOT locked — the runtime adapts
+//      per orientation.
+//   3. Route touch: the viewer chrome first (its bars, or anywhere while one of
+//      its sheets is open), then the Library page while it shows, then the
+//      scene gestures (drag = orbit, pinch = zoom, double-tap = focus,
+//      long-press = reset). Back closes a chrome sheet, then the Library.
+//   4. The system document picker for the chrome's Open and the Library's
+//      "Other files..." (native code can't start an Intent): the picked scene
+//      is copied into app-private storage and handed to native by path.
+//   5. The system bars' / cutout insets and the reduced-motion setting, for the
+//      chrome's layout and its setting chip.
 
 package com.displayxr.gausssplat_vk_android
 
@@ -26,13 +35,17 @@ import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.WindowInsets
 
 class MainActivity : NativeActivity() {
 
     companion object {
         private const val REQUEST_CAMERA = 1
+        private const val REQUEST_PICK_SCENE = 1001
 
         // Load the native lib into the JVM so the external JNI function below
         // resolves (NativeActivity also dlopens it for android_main; this load
@@ -48,12 +61,40 @@ class MainActivity : NativeActivity() {
     // Tablet gestures: forward multitouch to native. The runtime's display overlay
     // covers this NativeActivity, so its native InputQueue gets no touchable frame
     // (runtime#499); dispatchTouchEvent is what actually delivers the gesture.
-    //   nativeOnTouch   — 1-finger orbit, 2-finger pinch-zoom + pan (count>=2 → x1,y1)
+    // Touches on the viewer chrome or the Library page never get here (routeTouchToHud).
+    //   nativeOnTouch   — 1-finger orbit, 2-finger pinch-zoom (count>=2 → x1,y1)
     //   nativeFocusAt   — double-tap → raycast focus (tap as +Y-up NDC)
     //   nativeResetView — long-press → reset orbit/zoom/pan
     private external fun nativeOnTouch(action: Int, count: Int, x0: Float, y0: Float, x1: Float, y1: Float)
     private external fun nativeFocusAt(ndcX: Float, ndcY: Float)
     private external fun nativeResetView()
+
+    // Polled: true once when the chrome's Open (or the Library's "Other files...")
+    // was tapped -> launch the system document picker.
+    private external fun nativeConsumeOpenRequest(): Boolean
+
+    // Hand a picked scene (already copied into app-private storage) to native.
+    private external fun nativeOpenScenePath(path: String)
+
+    // ── The Library and the viewer chrome (native, 3dgs_common/browser/browser_hud.h) ──
+    // True while the Library page shows: every touch is its own, none reaches the scene.
+    private external fun nativeBrowserShowing(): Boolean
+
+    // One touch for the HUD (the Library page or the chrome), in window fractions.
+    private external fun nativeBrowserTouch(action: Int, fx: Float, fy: Float)
+
+    // Back: true if it closed a chrome sheet or the Library.
+    private external fun nativeBrowserBack(): Boolean
+
+    // Does a press at window fraction (fx, fy) land on the chrome? Then the whole
+    // gesture goes to nativeBrowserTouch, not to the scene gestures.
+    private external fun nativeChromeHit(fx: Float, fy: Float): Boolean
+
+    // The system bars' and the cutout's insets, as window fractions (l, t, r, b).
+    private external fun nativeSetInsets(l: Float, t: Float, r: Float, b: Float)
+
+    // The platform's reduced-motion setting (animator duration scale 0).
+    private external fun nativeSetReducedMotion(reduced: Boolean)
 
     private val gestureDetector by lazy {
         GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
@@ -74,6 +115,7 @@ class MainActivity : NativeActivity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (routeTouchToHud(event)) return true
         gestureDetector.onTouchEvent(event) // double-tap → focus, long-press → reset
         val n = event.pointerCount
         val x1 = if (n > 1) event.getX(1) else 0f
@@ -84,6 +126,50 @@ class MainActivity : NativeActivity() {
             // Native lib not bound yet — ignore until it is.
         }
         return super.dispatchTouchEvent(event)
+    }
+
+    // While the Library shows, every touch is its own (one finger, the first): no
+    // scene gesture. Otherwise a press that starts on the viewer chrome (its bars,
+    // or anywhere while a sheet is open) is the chrome's, to its release.
+    // Coordinates are fractions of the WINDOW (decorView), so they map 1:1 onto the
+    // full-window HUD layer.
+    private var hudTouchActive = false
+
+    private fun routeTouchToHud(event: MotionEvent): Boolean {
+        val showing = try { nativeBrowserShowing() } catch (_: Throwable) { false }
+        val decor = window?.decorView
+        val w = (decor?.width ?: 0).takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val h = (decor?.height ?: 0).takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val action = when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> 0
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> 1
+            MotionEvent.ACTION_MOVE -> 2
+            else -> -1 // a second finger: ignored
+        }
+        // A press that began on the HUD is finished on it, even if it closed meanwhile.
+        if (action == 0) {
+            val fx = event.getX(0) / w.toFloat()
+            val fy = event.getY(0) / h.toFloat()
+            val onChrome = !showing && try { nativeChromeHit(fx, fy) } catch (_: Throwable) { false }
+            if (!showing && !onChrome) return false
+            hudTouchActive = true
+        }
+        if (!hudTouchActive) return showing && action != 0
+        if (action < 0) return true
+        if (action == 1) hudTouchActive = false
+        try {
+            nativeBrowserTouch(action, event.getX(0) / w.toFloat(), event.getY(0) / h.toFloat())
+        } catch (_: Throwable) {
+        }
+        return true
+    }
+
+    // Back closes an open chrome sheet, then the Library; otherwise the default behaviour.
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        val handled = try { nativeBrowserBack() } catch (_: Throwable) { false }
+        @Suppress("DEPRECATION")
+        if (!handled) super.onBackPressed()
     }
 
     // True once xrCreateInstance failed with RUNTIME_UNAVAILABLE.
@@ -180,6 +266,110 @@ class MainActivity : NativeActivity() {
             requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
         }
         watchForRuntimeUnavailable()
+        watchForOpenRequest()
+        watchInsets()
+    }
+
+    // The system bars and the display cutout: the chrome keeps its controls inside
+    // them (window fractions, so they map onto the HUD at any size).
+    private fun watchInsets() {
+        val decor = window?.decorView ?: return
+        decor.setOnApplyWindowInsetsListener { v, insets ->
+            val w = v.width.toFloat()
+            val h = v.height.toFloat()
+            if (w > 0f && h > 0f) {
+                val l: Int; val t: Int; val r: Int; val b: Int
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                    l = i.left; t = i.top; r = i.right; b = i.bottom
+                } else {
+                    @Suppress("DEPRECATION")
+                    run {
+                        l = insets.systemWindowInsetLeft; t = insets.systemWindowInsetTop
+                        r = insets.systemWindowInsetRight; b = insets.systemWindowInsetBottom
+                    }
+                }
+                try { nativeSetInsets(l / w, t / h, r / w, b / h) } catch (_: Throwable) {}
+            }
+            v.onApplyWindowInsets(insets)
+        }
+        decor.requestApplyInsets()
+    }
+
+    private fun pushReducedMotion() {
+        val scale = try {
+            Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        } catch (_: Throwable) {
+            1f
+        }
+        try { nativeSetReducedMotion(scale == 0f) } catch (_: Throwable) {}
+    }
+
+    // ── Open-scene flow (the chrome's Open → the system picker → native load) ──
+    // Native can't start an Intent, so a light poll consumes its open request
+    // (same polling pattern as watchForRuntimeUnavailable).
+    private fun watchForOpenRequest() {
+        val handler = Handler(Looper.getMainLooper())
+        handler.postDelayed(
+            object : Runnable {
+                override fun run() {
+                    if (isFinishing) return
+                    val requested = try { nativeConsumeOpenRequest() } catch (_: Throwable) { false }
+                    if (requested) launchScenePicker()
+                    handler.postDelayed(this, 250)
+                }
+            },
+            2000,
+        )
+    }
+
+    private fun launchScenePicker() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                // .spz / .ply / .sog have no registered MIME type: let everything
+                // through and let the native loader reject what it cannot read.
+                type = "*/*"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivityForResult(intent, REQUEST_PICK_SCENE)
+        } catch (t: Throwable) {
+            android.util.Log.e("gausssplat_vk_android", "scene picker launch failed", t)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_PICK_SCENE || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        // Copy to app-private storage off the UI thread (the scene loaders need a
+        // filesystem path; the picker only hands out a content URI).
+        Thread {
+            try {
+                // The document's own name: the chrome shows it as the title, and its
+                // extension picks the loader (.spz, .sog, else PLY).
+                var raw: String? = null
+                try {
+                    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) raw = c.getString(0)
+                    }
+                } catch (_: Throwable) {
+                }
+                val fallback = (uri.lastPathSegment ?: "picked.ply").substringAfterLast('/').substringAfterLast(':')
+                val name = (raw ?: fallback).replace(Regex("[^A-Za-z0-9._ -]"), "_").ifEmpty { "picked.ply" }
+                val dir = java.io.File(filesDir, "picked").apply { deleteRecursively(); mkdirs() }
+                val dst = java.io.File(dir, name)
+                contentResolver.openInputStream(uri)?.use { input ->
+                    dst.outputStream().use { output -> input.copyTo(output) }
+                } ?: return@Thread
+                android.util.Log.i("gausssplat_vk_android", "picked scene staged to ${dst.absolutePath}")
+                nativeOpenScenePath(dst.absolutePath)
+            } catch (t: Throwable) {
+                android.util.Log.e("gausssplat_vk_android", "picked scene staging failed", t)
+            }
+        }.start()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -190,6 +380,7 @@ class MainActivity : NativeActivity() {
     override fun onResume() {
         super.onResume()
         pushRotation()
+        pushReducedMotion()
     }
 
     override fun onDestroy() {
