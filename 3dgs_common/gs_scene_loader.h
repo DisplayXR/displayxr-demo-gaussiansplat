@@ -70,6 +70,11 @@ struct GsSceneCamera {
     bool  hasStereo = false;
     float baselineM = 0.0f;
 
+    //! `camera.device.{make,model}` — the capture device, as the file names it.
+    //! Shown in the Info panel (gs_capture_info.h); never acted on. Empty when
+    //! absent.
+    std::string deviceMake, deviceModel;
+
     // ── v2 additions. All optional; a v1 block leaves every one of them
     //    unset and behaves exactly as it did. ─────────────────────────────
 

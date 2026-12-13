@@ -14,6 +14,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : enable
 #include "common.glsl"
+#include "backdrop.glsl"
 
 layout (std430, set = 0, binding = 0) readonly buffer Vertices {
     VertexAttribute attr[];
@@ -34,6 +35,11 @@ layout (push_constant) uniform Constants {
     uint height;
     uint apply_srgb;
     uint transparent_bg;
+    // The backdrop wall behind an object scene (gs_backdrop.h GsBackdropPush):
+    // bd_tint.a = 0 leaves the background black, as before.
+    vec4 bd_tan;
+    vec4 bd_tint;
+    vec4 bd_params;
 };
 
 layout (local_size_x = TILE_WIDTH, local_size_y = TILE_HEIGHT, local_size_z = 1) in;
@@ -129,6 +135,14 @@ void main() {
 
     if (!inside) {
         return;
+    }
+
+    // The backdrop wall shows through whatever the splats left uncovered (T), in the
+    // same display-referred space as c (opaque mode only: the caller turns it off for
+    // a transparent window). apply_srgb is never set by GsRenderer.
+    if (transparent_bg == 0u && bd_tint.a > 0.5) {
+        vec2 uv = (vec2(curr_uv) + 0.5) / vec2(float(width), float(height));
+        c += T * gsBackdrop(bd_tan, bd_tint, bd_params, uv, vec2(curr_uv));
     }
 
     // Apply sRGB gamma encoding if writing to an sRGB-format swapchain

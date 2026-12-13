@@ -12,7 +12,8 @@
  * - App creates and owns the NSWindow (XR_DXR_cocoa_window_binding)
  * - Mouse drag camera, WASD/QE movement, scroll zoom
  * - XR_DXR_display_info: Kooima projection, display metrics
- * - V key cycles rendering modes via xrRequestDisplayRenderingModeDXR
+ * - Control+Shift+3 toggles 2D/3D (Control+Shift+2 / 1 = 2D / 3D) via
+ *   xrRequestDisplayRenderingModeDXR; 0-4 pick a mode directly
  * - 0-3 keys select rendering mode directly
  * - Ctrl+O or button click: NSOpenPanel to load .ply/.spz/.sog scenes
  * - Tab: toggle HUD overlay, Space: reset camera, ESC: quit
@@ -75,6 +76,8 @@
 #include "gs_cursor_depth.h"      // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, splat ray cast
 #include "desktop_places.h"       // gsbrowser::DesktopPlaces / FileSplatIo — samples, recents, folders
 #include "browser_hud.h"          // gsbrowser:: — the Library + the viewer chrome (displayxr::ui), one HUD layer
+#include "sample_splats.h"        // gsbrowser::SampleOpenYawRad — a sample's opening turn
+#include "gs_capture_info.h"      // a photo-lifted scene's capture camera, for the Info panel
 #include "splat_safe_area.h"      // gsdemo::SafeArea — the display-rig fit runs clear of the chrome
 #include "mode_keys.h"            // dxr::ResolveModeKey — Control+Shift+3 / +2 / +1
 
@@ -872,9 +875,9 @@ static void AdjustDepth(float delta) {
 // The DisplayXR 2D/3D keys (displayxr-common mode_keys.h): Control+Shift+3 toggles,
 // Control+Shift+2 = 2D, Control+Shift+1 = 3D. Matched on the PHYSICAL key ([event
 // keyCode] is a kVK_* code: kVK_ANSI_1 is the top-row 1 on every layout). Control,
-// never Command (Cmd+Shift+3 is the screenshot). Bare V is NOT routed here: on this
-// leg it keeps cycling every mode (the dev key that, with 0-4, reaches each
-// sim_display mode), so only the chord is added. Returns true for a chord.
+// never Command (Cmd+Shift+3 is the screenshot). Bare V no longer switches modes (it
+// shows the chord in a toast, in keyDown); 0-4 stay the dev keys that reach each
+// sim_display mode. Returns true for a chord.
 static bool HandleModeKey(NSEvent *event) {
     const NSEventModifierFlags f = [event modifierFlags];
     dxr::ModeKeyEvent mk;
@@ -891,7 +894,7 @@ static bool HandleModeKey(NSEvent *event) {
     if ([event isARepeat]) return mk.ctrl && mk.shift;  // a held chord does nothing, nor falls through
     switch (dxr::ResolveModeKey(mk, /*bareV=*/false)) {
     case dxr::ModeKeyAction::Toggle:
-        // 2D <-> 3D (V cycles every mode; the chord flips between the first 2D and 3D).
+        // 2D <-> 3D: the chord flips between the first 2D and the first 3D mode.
         g_input.currentRenderingMode = (g_input.currentRenderingMode == 0 && g_input.renderingModeCount > 1) ? 1 : 0;
         g_input.renderingModeChangeRequested = true;
         return true;
@@ -973,11 +976,10 @@ static bool BrowserKeyFromCode(unsigned short code, gsbrowser::Key &k) {
         case 'e': case 'E': g_input.keyE = true; break;
         case 'q': case 'Q': g_input.keyQ = true; break;
         case 'v': case 'V':
-            // Cycle through all rendering modes
-            if (g_input.renderingModeCount > 0) {
-                g_input.currentRenderingMode = (g_input.currentRenderingMode + 1) % g_input.renderingModeCount;
-            }
-            g_input.renderingModeChangeRequested = true;
+            // Bare V no longer switches modes: 2D/3D is Control+Shift+3 (mode_keys.h).
+            if (!([event modifierFlags] & (NSEventModifierFlagControl | NSEventModifierFlagShift |
+                                           NSEventModifierFlagOption | NSEventModifierFlagCommand)))
+                ShowToast("2D/3D is now Control+Shift+3");
             break;
         case 'm': case 'M':
             g_input.animateToggleRequested = true;
@@ -2431,11 +2433,9 @@ static void ApplyAutoFitForLoadedScene() {
 
         float viewportW = 0.0f, viewportH = 0.0f;
         const bool fromCanvas = GetSafeFitViewport(viewportW, viewportH);
-        // Fit at the pose the viewer will actually be at. At load that is
-        // yaw = pitch = 0 and the depth term reduces to the world axes, but
-        // passing the pose rather than assuming it is what makes a
-        // refit-on-orbit possible later.
-        g_fitYaw = 0.0f;
+        // Fit at the pose the viewer will actually be at: yaw 0, or a bundled
+        // sample's opening turn (sample_splats.h), pitch 0.
+        g_fitYaw = gsbrowser::SampleOpenYawRad(g_loadedFileName.c_str());
         const GsFitFrameResult fr = RunFit(bounds, viewportW, viewportH, g_fitYaw, 0.0f);
 
         float vh = fr.valid ? fr.vHeight * gsdemo::SafeVHeightScale(g_fitSafe) : 0.0f;  // safe vH -> window vH
@@ -2644,6 +2644,13 @@ static void ApplyRigForLoadedScene() {
     g_rigFlags = g_cliRigFlags;
     ApplyRigForLoadedSceneImpl();
     g_sceneRigAvailable = g_cameraRigActive;
+    // A photo-lifted scene opens with a chip naming its capture camera (the
+    // Info panel keeps it); nothing for a scene that carries no camera block.
+    const std::string chip = GsCaptureChip(g_gsRenderer.sceneCamera());
+    if (!chip.empty()) {
+        ShowToast("%s", chip.c_str());
+        g_toastUntilSec = NowSec() + 4.0;  // long enough to read
+    }
 }
 
 static void SwitchRig(bool sceneRig) {
@@ -4100,6 +4107,10 @@ int main(int argc, char** argv) {
                                 // ONE submit, never waited (GsAdrenoRenderer's
                                 // per-frame ring) — endFrame() before the
                                 // swapchain release below.
+                                // The backdrop wall behind an object scene (gs_backdrop.h): the display rig only; a
+                                // photo-lifted scene the camera rig frames fills the frame itself. Off in see-through
+                                // mode (renderEye's transparentBg).
+                                g_gsRenderer.setBackdrop(!g_cameraRigActive);
                                 g_gsRenderer.beginFrame();
                                 for (int eye = 0; eye < eyeCount; eye++) {
                                     // Geometric near/far culls come from the resolved
@@ -4323,6 +4334,10 @@ int main(int argc, char** argv) {
                     std::stringstream lines([text UTF8String]);
                     for (std::string line; std::getline(lines, line);)
                         if (!line.empty()) g_infoLines.push_back(line);
+                    // A photo-lifted scene: what its file says about the camera.
+                    if (g_gsRenderer.hasScene())
+                        for (const std::string& l : GsCaptureInfoLines(g_gsRenderer.sceneCamera()))
+                            g_infoLines.push_back(l);
                 } else {
                     g_infoLines.clear();
                 }

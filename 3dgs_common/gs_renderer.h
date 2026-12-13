@@ -204,6 +204,14 @@ struct GsRenderer {
     // when the clip engaged would jitter on its own. Unarmed, the shader takes
     // one uniform branch per gaussian and writes nothing.
     void setSilhouetteCoverage(bool on) { silhouetteOn_ = on; }
+
+    //! The backdrop wall behind an object scene (gs_backdrop.h): drawn under the
+    //! splats in opaque mode while on. The leg turns it on under the display rig
+    //! and off for the camera rig (a photo-lifted scene fills the frame itself);
+    //! renderEye's transparentBg always turns it off. Off by default.
+    void setBackdrop(bool on) { backdropOn_ = on; }
+    //! The tint the loaded scene's wall uses (display-referred sRGB, 0..1).
+    const float* backdropTint() const { return backdropTint_; }
     bool silhouetteCoverage() const { return silhouetteOn_; }
     //! API parity with GsAdrenoRenderer::setHonorTransparentBg. This renderer
     //! always honours `transparentBg` (render.comp writes alpha 1 when opaque),
@@ -312,6 +320,8 @@ private:
     GsFitBounds fitBounds_;
     GsFitBounds fitBoundsLegacy_;
     uint32_t numGaussians_ = 0;
+    bool backdropOn_ = false;
+    float backdropTint_[3] = {0.5f, 0.5f, 0.5f};
 
     // ── Derived dimensions ───────────────────────────────────────────────
     uint32_t tileX_ = 0;     // ceil(width/16)

@@ -611,7 +611,7 @@ std::vector<dxr::ui::HelpRow> HelpRows(const ViewerState &v)
 	    {ctrl + "+Shift+3", "2D / 3D"},
 	    {ctrl + "+Shift+2 / 1", "2D / 3D, directly"},
 	};
-	if (v.mac_keys) r.push_back({"V  0-4", "Cycle / pick a display mode"});
+	if (v.mac_keys) r.push_back({"0-4", "Pick a display mode"});
 	r.push_back({ctrl + "+T", "See-through background"});
 	r.push_back({"F11", "Full screen"});
 	r.push_back({"Tab", "Info"});

@@ -122,6 +122,16 @@ cp "$BIN" "$ARTIFACT_DIR/bin/"
 if [ -f "$REPO_ROOT/macos/assets/butterfly.spz" ]; then
     cp "$REPO_ROOT/macos/assets/butterfly.spz" "$ARTIFACT_DIR/assets/"
 fi
+# The Library's other samples: fetched at build time (assets/remote_samples.json). The
+# configure above fetched them (sha256-verified) into the sample cache; re-run the fetcher
+# so an --installer run never packages a stale cache (it fails, offline and cold, rather
+# than ship a Library with missing files). The cache holds exactly the manifest's files.
+cmake -P "$REPO_ROOT/scripts/fetch_samples.cmake"
+SAMPLE_CACHE="${DXR_GS_SAMPLE_CACHE:-$REPO_ROOT/.sample-cache}"
+case "$SAMPLE_CACHE" in /*) ;; *) SAMPLE_CACHE="$REPO_ROOT/$SAMPLE_CACHE" ;; esac  # relative = to the repo root
+for f in "$SAMPLE_CACHE"/*; do
+    [ -f "$f" ] && cp "$f" "$ARTIFACT_DIR/assets/"
+done
 # The Library's sample thumbnails (thumbs/<stem>_2x1.png, one source for every leg).
 if [ -d "$REPO_ROOT/android/src/main/assets/thumbs" ]; then
     mkdir -p "$ARTIFACT_DIR/assets/thumbs"

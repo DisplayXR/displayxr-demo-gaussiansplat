@@ -643,6 +643,21 @@ bool ReadCameraBlock(const JsonValue& meta, GsSceneCamera& out) {
         }
     }
 
+    // `camera.device` — which device took the photograph: {make, model}, both
+    // optional strings. Informational only (the Info panel), so a malformed or
+    // over-long value is dropped rather than refusing the block.
+    if (const JsonValue* dev = cam->Find("device")) {
+        auto str = [dev](const char* key) -> std::string {
+            const JsonValue* v = dev->Find(key);
+            if (!v || v->kind != JsonValue::Kind::String || v->str.size() > 64) return std::string();
+            for (unsigned char ch : v->str)
+                if (ch < 0x20) return std::string();  // no control characters on screen
+            return v->str;
+        };
+        c.deviceMake = str("make");
+        c.deviceModel = str("model");
+    }
+
     // ── v2 fields. Every one is optional and independently ignorable, so a
     //    v1 block (or a v2 block from a producer that fills only some of it)
     //    reaches exactly the same state it did before. ────────────────────
@@ -716,6 +731,8 @@ bool ReadCameraBlock(const JsonValue& meta, GsSceneCamera& out) {
                c.hasDxrIpd ? std::to_string(c.dxrIpdFactor).c_str() : "(unset)",
                c.hasDxrParallax ? std::to_string(c.dxrParallaxFactor).c_str() : "(unset)");
     }
+    if (!c.deviceMake.empty() || !c.deviceModel.empty())
+        printf("ParseSogFile: camera device: make=\"%s\" model=\"%s\"\n", c.deviceMake.c_str(), c.deviceModel.c_str());
     fflush(stdout);
     return true;
 }

@@ -120,7 +120,7 @@ set(SHADER_DIR "${GS_COMMON}/shaders")
 # each tile's view pair drawn into the atlas while the Library shows with its 3D
 # switch on. Same list entry as the desktop build's SHADER_SOURCES.
 set(GS_SHADERS precomp_cov3d.comp adreno_preprocess.comp hist.comp sort.comp
-    splat_keys.comp splat.vert splat.frag present.vert present.frag
+    splat_keys.comp splat.vert splat.frag present.vert present.frag backdrop.frag
     grid_3d.vert grid_3d.frag)
 set(SHADER_HEADERS "")
 foreach(S ${GS_SHADERS})
@@ -131,7 +131,7 @@ foreach(S ${GS_SHADERS})
         COMMAND ${GLSLANGVALIDATOR_COMMAND}
             -V --target-env vulkan1.2 -I${SHADER_DIR}
             ${SHADER_DIR}/${S} --vn ${VN}_data -o ${HDR}
-        DEPENDS ${SHADER_DIR}/${S} ${SHADER_DIR}/common.glsl
+        DEPENDS ${SHADER_DIR}/${S} ${SHADER_DIR}/common.glsl ${SHADER_DIR}/backdrop.glsl
         COMMENT "Compiling SPIR-V: ${S}")
     list(APPEND SHADER_HEADERS ${HDR})
 endforeach()
@@ -158,10 +158,9 @@ find_package(OpenXR REQUIRED CONFIG)
 # Keep the pin identical to common/CMakeLists.txt.
 FetchContent_Declare(displayxr_common_rules
     GIT_REPOSITORY https://github.com/DisplayXR/displayxr-common.git
-    # feat/ui-kit (displayxr-common#106, based on v2.42.0): displayxr::ui. Pinned by
-    # sha until #106 is merged and tagged; then this moves to that tag.
-    GIT_TAG f661585042f280d2e3691ec80b33b65790eedae2
-    GIT_SHALLOW FALSE)
+    # v2.43.0 (displayxr-common#106): displayxr::ui.
+    GIT_TAG v2.43.0
+    GIT_SHALLOW TRUE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)
     FetchContent_Populate(displayxr_common_rules)

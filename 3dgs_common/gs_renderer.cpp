@@ -9,6 +9,7 @@
  */
 
 #include "gs_renderer.h"
+#include "gs_backdrop.h"
 #include "gs_perf_knobs.h"
 #include "gs_scene_loader.h"
 #include "gs_spz_loader.h"
@@ -454,11 +455,11 @@ bool GsRenderer::createPipelines()
     }
 
     // 8. render: set0 = {SSBO, SSBO, SSBO}, set1 = {storage image}, push = 4*uint
-    // (width, height, apply_srgb, transparent_bg)
+    // (width, height, apply_srgb, transparent_bg) + the backdrop (GsBackdropPush)
     dslRenderSet0_ = createDSLayout(device_, {S, S, S});
     dslRenderSet1_ = createDSLayout(device_, {I});
     layoutRender_ = createPipeLayout(device_,
-        {dslRenderSet0_, dslRenderSet1_}, 4 * sizeof(uint32_t));
+        {dslRenderSet0_, dslRenderSet1_}, 4 * sizeof(uint32_t) + sizeof(GsBackdropPush));
     {
         auto mod = createShaderModule(device_, render_comp_data,
                                       sizeof(render_comp_data));
@@ -942,6 +943,7 @@ bool GsRenderer::loadScene(const char* plyPath)
     // rig's pivot does NOT move with a perf knob. Two measurements, two
     // reasons, both load-bearing.)
     fitBounds_ = GsResolveFitBounds(vertices.data(), vertices.size(), 64u);
+    GsBackdropTint(vertices.data(), vertices.size(), backdropTint_);
     // This leg shipped the flood-fill, so `--fit=legacy` and `--fit=flood`
     // are the same picture here. Kept explicit so the A/B means the same
     // thing on both legs.
@@ -1786,10 +1788,14 @@ void GsRenderer::renderEye(VkImage swapchainImage,
         // the swapchain as those exact bytes — which gsCmdBlitToSwapchain
         // guarantees, sRGB swapchain or not. Manual linearToSrgb() here would
         // encode them a second time (washed out colors).
-        uint32_t renderPC[4] = {rw, rh, 0u,
-                                transparentBg ? 1u : 0u};
+        struct {
+            uint32_t head[4];
+            GsBackdropPush backdrop;
+        } renderPC = {{rw, rh, 0u, transparentBg ? 1u : 0u},
+                      GsBackdropPushFor(backdropOn_ && !transparentBg, backdropTint_, projMatrix)};
+        static_assert(sizeof(renderPC) == 64, "render.comp push block");
         vkCmdPushConstants(cmd, layoutRender_, VK_SHADER_STAGE_COMPUTE_BIT,
-                           0, sizeof(renderPC), renderPC);
+                           0, sizeof(renderPC), &renderPC);
 
         uint32_t renderGroupsX = (rw + 15) / 16;
         uint32_t renderGroupsY = (rh + 15) / 16;

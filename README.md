@@ -27,7 +27,7 @@ A test scene, `butterfly.spz`, is bundled and auto-loads at startup.
 | `M` | Auto-orbit: slow turntable rotation when idle for > 10 s |
 | `F` | Flip scene Y-axis (fix for splats trained in the opposite Y convention) |
 | Ctrl+Shift+3 / +2 / +1 (Control on macOS) | 2D/3D toggle / 2D / 3D (the DisplayXR mode keys), or the 2D \| 3D switch in the dock |
-| `V`, `0`-`4` (macOS, Linux) | Cycle / pick the rendering modes advertised by the display runtime |
+| `0`-`4` (macOS, Linux) | Pick a rendering mode advertised by the display runtime directly (a bare `V` no longer cycles modes on any platform; it shows a hint naming Ctrl+Shift+3) |
 | `Ctrl+O`, or **Library** in the top bar | The Library: samples, recent files, your folders, "Other files…" (Ctrl+O again closes it) |
 | **Open** in the top bar | The system file dialog for a `.ply` / `.spz` / `.sog` file |
 | Drag-and-drop (Windows, macOS) | Load a `.ply` / `.spz` / `.sog` dropped onto the window |
@@ -173,6 +173,19 @@ were unprojected through a known focal, so the rest view conserves the
 recording camera's intrinsics — *the render IS the left photo*. No auto-fit, no
 turntable: a photo-lifted cloud has no support more than ~15° off the capture
 axis, so spinning it shows floaters rather than parallax.
+
+### The backdrop behind an object
+
+Under the display rig, in an opaque window, the viewer draws a soft wall about one
+display height behind the glass, tinted from the scene: the same wall the Model Viewer
+draws, so an object never stands on black (a dark step at a bright silhouette is what
+shows as crosstalk on a 3D display). Each view intersects its own rays with the wall, so
+it has real depth and head parallax and stays fixed to the display while the object
+turns. The tint is the scene's average splat colour (opacity- and footprint-weighted,
+averaged in linear light), raised with its hue kept until its smallest channel reaches
+0.23 and capped at 0.75. A photo-lifted scene under the camera rig fills the frame with
+its own content and gets none, nor does the see-through window. Code:
+`3dgs_common/gs_backdrop.h`, `3dgs_common/shaders/backdrop.glsl`.
 
 ### The waterfall
 
@@ -372,6 +385,16 @@ keys) behaves exactly as it always did:
 - **`dxr.ipd_factor` / `dxr.parallax_factor`** — absolute scalars applied on top
   of the measured-IPD scaling, so an asset whose depth reads too strong can be
   calmed at source. Absolute: never normalised against convergence.
+- **`device`** — `{ "make": "...", "model": "..." }`, the device that took the
+  photograph, both optional strings. Informational: the Info panel (More > Info)
+  and the chip shown when the scene opens name it, next to the focal length as a
+  35 mm equivalent (fx / width × 36 mm, as the gallery shows it), the stereo
+  baseline and the image size. Only what the file carries is shown; the viewer
+  spells no device name of its own.
+
+A SOG v3 file (the gallery's since 2026-12-01) carries the same block at
+`meta.json.extras.displayxr.camera`; the viewer reads it there first, then at the
+top level.
 
 A block whose `convention` is not `opencv`, or whose intrinsics are missing or
 degenerate, is ignored with a warning and the scene falls back to the display
@@ -686,6 +709,18 @@ absent and the viewer behaves identically.
 - [OpenXR loader](https://github.com/KhronosGroup/OpenXR-SDK) (find_package-visible)
 - A DisplayXR-compatible runtime (install via `DisplayXRSetup-*.exe` from [displayxr-runtime releases](https://github.com/DisplayXR/displayxr-runtime/releases) for the real 3D display path; the demo also runs against the null compositor with `SIM_DISPLAY_OUTPUT=anaglyph`)
 
+### Sample scenes (fetched at build time)
+
+The Library's samples other than `butterfly.spz` are not in git: they are assets of
+this repo's `sample-splats-v1` pre-release, listed with their sha256 in
+`assets/remote_samples.json`. The CMake configure (and Android's Gradle build, and the
+packaging scripts) run `scripts/fetch_samples.cmake`, which downloads them into the
+gitignored `.sample-cache/` (or `$DXR_GS_SAMPLE_CACHE`; a relative path is relative to
+the repo root) and verifies every hash. A warm cache builds offline; a cold one with
+no network **fails the build** with a message naming the file and its sha256, rather
+than building a Library with missing scenes. A changed scene is uploaded under a new
+asset name (`<stem>_v2.spz`), never over an existing one: older builds pin its hash.
+
 ### macOS
 ```bash
 brew install cmake ninja vulkan-sdk openxr-loader
@@ -719,6 +754,7 @@ The `common/` and `openxr_includes/` directories are also used by other DisplayX
 ## Credits
 
 Sample scene and icon: "butterfly" Gaussian splat, from the examples of the Spark renderer (sparkjs.dev). Author and licence: TODO.
+The Library's other samples (Handbag, Boot, KAWS Family, Venus de Milo) are fetched at build time; their sources and the open licence questions are in the full credits.
 Full credits: [docs/CREDITS.md](docs/CREDITS.md).
 
 ## License

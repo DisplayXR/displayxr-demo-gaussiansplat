@@ -10,6 +10,7 @@
 #   lib/libvulkan*.dylib                          bundled Vulkan loader
 #   lib/libMoltenVK*.dylib                        bundled MoltenVK ICD
 #   assets/butterfly.spz                          bundled default scene
+#   assets/*.spz, *.sog                           the Library's other samples (fetched at build time)
 #   assets/thumbs/*_2x1.png                       the Library's sample thumbnails
 #   displayxr/...                                 app manifest + icons
 #

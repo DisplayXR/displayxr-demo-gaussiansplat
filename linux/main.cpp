@@ -52,6 +52,8 @@
 // code below therefore never spells (it writes dxr::ModeKeyAction{}).
 #include "browser_hud.h"          // gsbrowser:: — the Library + the viewer chrome, one HUD layer
 #include "desktop_places.h"       // gsbrowser::DesktopPlaces / FileSplatIo — samples, recents, folders
+#include "sample_splats.h"        // gsbrowser::SampleOpenYawRad — a sample's opening turn
+#include "gs_capture_info.h"      // a photo-lifted scene's capture camera, for the Info panel
 #include "splat_safe_area.h"      // gsdemo::SafeArea — the display-rig fit runs clear of the chrome
 #include "mode_keys.h"            // dxr::ResolveModeKey — Ctrl+Shift+3 / +2 / +1
 
@@ -253,13 +255,12 @@ static float g_scaleFactor = 1.0f;      //!< wheel zoom, [0.1, 10] (Windows: vie
 static float g_steadyIpd = 1.0f;        //!< '+/-' and shift+wheel 3D strength, [0.1, 1]
 static float g_ipdFactor = 1.0f;        //!< live ipdFactor, driven by the ModeSwitch ramp
 
-// ── 2D/3D mode switching ('V', '0'-'8') ─────────────────────────────────────
+// ── 2D/3D mode switching (Ctrl+Shift+3/2/1, '0'-'8') ────────────────────────
 // The shared, platform-neutral sequencer displayxr-common already ships and
 // the Windows leg uses (XrSessionUpdateModeSwitch wraps it there). It owns the
 // asymmetry: 3D->2D ramps the disparity to zero BEFORE switching, 2D->3D
 // switches first and eases up after.
 static dxr::ModeSwitch g_modeSwitch;
-static bool    g_cycleModeRequested = false;
 static int32_t g_absoluteModeRequested = -1;
 
 // ── The window (INV-1.3, runtime #1588) ────────────────────────────────────
@@ -306,6 +307,7 @@ static bool g_transparentBg = false;
 // draws nothing: the window is the splats alone.
 static gsbrowser::DesktopPlaces g_places;
 static std::string g_loadedFileName;      //!< the chrome's title: the scene's file name
+static std::string g_loadedScenePath;     //!< the loaded scene's path (its opening turn)
 static bool g_chromeCapture = false;      //!< a left press started on the chrome: it owns the drag
 static bool g_infoVisible = false;        //!< Tab / More > Info: the info panel
 static float g_chromeDpScale = 1.0f;      //!< the HUD's UI scale = the chrome's px per dp
@@ -631,7 +633,9 @@ static void ApplyAutoFitForLoadedScene() {
     g_fitCenter[0] = bounds.center[0];
     g_fitCenter[1] = bounds.center[1];
     g_fitCenter[2] = bounds.center[2];
-    const GsFitFrameResult fr = RunFit(vpW, vpH, 0.0f, 0.0f);
+    // Fit at the opening pose: yaw 0, or a bundled sample's turn (sample_splats.h).
+    const float openYaw = gsbrowser::SampleOpenYawRad(g_loadedScenePath.c_str());
+    const GsFitFrameResult fr = RunFit(vpW, vpH, openYaw, 0.0f);
     float vh = fr.valid ? fr.vHeight * gsdemo::SafeVHeightScale(g_fitSafe) : 0.0f;  // safe vH -> window vH
     if (!(vh > 1e-3f)) vh = kFallbackVirtualDisplayHeightM;
     // --vh wins over the guess: the launcher knows the metres the asset was
@@ -643,6 +647,11 @@ static void ApplyAutoFitForLoadedScene() {
     g_fitVHeight = vh;
     g_fitAspect = vpW / vpH;
     g_fitValid = true;
+    // The opening pose, which Space returns to; a launch --pose still wins.
+    g_fitYaw = openYaw;
+    g_fitPitch = 0.0f;
+    g_dispOrbitYaw = g_fitYaw;
+    g_dispOrbitPitch = g_fitPitch;
     ApplyLaunchPoseToFit();
     LOG_INFO("Fit: center=(%.3f, %.3f, %.3f) screen=(%.3f, %.3f) safe=%.0fx%.0f px of %ux%u aspect=%.3f "
              "bound=%s vHeight=%.3f (flat %.3f, depth asks %.3f) safe=x%.3f..%.3f y%.3f..%.3f",
@@ -1501,7 +1510,15 @@ static bool LoadScenePath(const std::string& path, const std::string& title, boo
     }
     LOG_INFO("Loaded %s (%u gaussians)", path.c_str(), g_gsRenderer.gaussianCount());
     g_loadedFileName = title.empty() ? BaseName(path) : title;
+    g_loadedScenePath = path;
     ApplyRigForLoadedScene();
+    // A photo-lifted scene opens with a chip naming its capture camera (the Info
+    // panel keeps it); nothing for a scene that carries no camera block.
+    const std::string chip = GsCaptureChip(g_gsRenderer.sceneCamera());
+    if (!chip.empty()) {
+        ShowToast("%s", chip.c_str());
+        g_toastUntilSec = ChromeNowSec() + 4.0;  // long enough to read
+    }
     if (recent) gsbrowser::note_opened(path);  // the Library's Recent
     return true;
 }
@@ -1842,9 +1859,9 @@ static int32_t FirstRequestableMode(const AppXrSession& xr, bool want3D) {
 // The DisplayXR 2D/3D keys (displayxr-common mode_keys.h): Ctrl+Shift+3 toggles
 // 2D <-> 3D, Ctrl+Shift+2 = 2D, Ctrl+Shift+1 = 3D. Matched on the PHYSICAL key:
 // ev.keycode is the X11/xkb keycode (evdev + 8) on both backends, so the top-row
-// 1..3 keys are 10..12 on every layout. Bare V is NOT routed here: on this leg it
-// keeps cycling every mode (with 0-8 the dev keys that reach each sim_display
-// mode), so only the chord is added. Returns true for a chord.
+// 1..3 keys are 10..12 on every layout. Bare V no longer switches modes (it shows
+// the chord in a toast, below); 0-8 stay the dev keys that reach each sim_display
+// mode. Returns true for a chord.
 static bool HandleModeKey(const AppXrSession& xr, const DxrWindowEvent& ev) {
     dxr::ModeKeyEvent mk;
     mk.ctrl = (ev.mods & DxrModCtrl) != 0;
@@ -1863,8 +1880,7 @@ static bool HandleModeKey(const AppXrSession& xr, const DxrWindowEvent& ev) {
     const bool is3D = cur < xr.renderingModeCount && xr.renderingModeDisplay3D[cur];
     switch (a) {
     case dxr::ModeKeyAction::Toggle:
-        // 2D <-> 3D (V cycles every mode; the chord flips between the first 2D
-        // and the first 3D mode).
+        // 2D <-> 3D: the chord flips between the first 2D and the first 3D mode.
         g_absoluteModeRequested = is3D ? 0 : (xr.renderingModeCount > 1 ? 1 : 0);
         return true;
     case dxr::ModeKeyAction::To2D: g_absoluteModeRequested = 0; return true;
@@ -1944,10 +1960,10 @@ static void HandleWindowEvent(AppXrSession& xr, const DxrWindowEvent& ev) {
             case XK_F11:
                 break; // toggled inside the window helper's pump
             case XK_v: case XK_V:
-                // Cycle to the next rendering mode. The main loop turns this
-                // into a ModeSwitch request and the sequencer fires
-                // xrRequestDisplayRenderingModeDXR on the right frame.
-                g_cycleModeRequested = true;
+                // Bare V no longer switches modes: 2D/3D is Ctrl+Shift+3 (mode_keys.h).
+                // Say so once per press, as the Windows leg does.
+                if ((ev.mods & (DxrModCtrl | DxrModShift | DxrModAlt | DxrModSuper)) == 0)
+                    ShowToast("%s", dxr::kModeChordHintUtf8);
                 break;
             case XK_t: case XK_T:
                 // Ctrl+T = transparent background. Strict: bare T does nothing.
@@ -2168,6 +2184,9 @@ static gsbrowser::ViewerState BuildViewerState(const AppXrSession& xr, uint32_t 
         v.info_lines.push_back(line);
         snprintf(line, sizeof(line), "System: %s", xr.systemName);
         v.info_lines.push_back(line);
+        // A photo-lifted scene: what its file says about the camera.
+        if (g_gsRenderer.hasScene())
+            for (const std::string& l : GsCaptureInfoLines(g_gsRenderer.sceneCamera())) v.info_lines.push_back(l);
     }
     v.toast = g_toastText;
     v.toast_alpha = ToastAlpha();
@@ -2380,8 +2399,8 @@ int main(int argc, char** argv) {
     // CreateSwapchains below sizes the atlas worst-case across all modes, so a
     // 4-view Quad fits.
     //
-    // Unlike before, this is the STARTUP mode rather than the only one: 'V' and
-    // '0'-'8' now drive xrRequestDisplayRenderingModeDXR through the shared
+    // Unlike before, this is the STARTUP mode rather than the only one: the
+    // Ctrl+Shift+3/2/1 chord and '0'-'8' now drive xrRequestDisplayRenderingModeDXR through the shared
     // ModeSwitch sequencer (see the render loop). The old per-frame re-assert
     // that made an external mode change impossible is still gone — the app
     // issues a request only when the user asks for one.
@@ -2506,7 +2525,7 @@ int main(int argc, char** argv) {
 
     LOG_INFO("=== Entering main loop ===");
     LOG_INFO("  mouse: drag = orbit | wheel = zoom | shift+wheel = 3D strength");
-    LOG_INFO("  keys:  V = cycle modes | 0-8 = pick mode | Ctrl+Shift+3/2/1 = 2D<->3D / 2D / 3D");
+    LOG_INFO("  keys:  Ctrl+Shift+3/2/1 = 2D<->3D / 2D / 3D | 0-8 = pick mode");
     LOG_INFO("         M = turntable | SPACE = reset | +/- = 3D strength | F11 = fullscreen");
     LOG_INFO("         Ctrl+O = Library / open | Ctrl+T = transparent | TAB = info | F1 = help | ESC/Q = quit");
 
@@ -2592,7 +2611,7 @@ int main(int argc, char** argv) {
                 g_dispOrbitYaw += (6.2831853f / 20.0f) * dt;   // one revolution / 20 s
         }
 
-        // ── 2D/3D mode switching ('V' / '0'-'8') ────────────────────────────
+        // ── 2D/3D mode switching (Ctrl+Shift+3/2/1, '0'-'8') ─────────────────
         // Turn a key press into a ModeSwitch request, then advance the ramp.
         // The sequencer owns the asymmetry (3D->2D flattens BEFORE switching,
         // 2D->3D switches first and eases up) and hands back the ipdFactor to
@@ -2600,13 +2619,7 @@ int main(int argc, char** argv) {
         if (xr.renderingModeCount > 0 && xr.pfnRequestDisplayRenderingModeEXT != nullptr) {
             const uint32_t cur = xr.currentRenderingMode < xr.renderingModeCount
                                      ? xr.currentRenderingMode : 0u;
-            // Cycle first, then let an absolute request OVERRIDE it — the
-            // order in xr_session_common.cpp:394-451. It matters when both
-            // land in one frame.
-            int32_t want = -1;
-            if (g_cycleModeRequested) want = (int32_t)((cur + 1u) % xr.renderingModeCount);
-            if (g_absoluteModeRequested >= 0) want = g_absoluteModeRequested;
-            g_cycleModeRequested = false;
+            const int32_t want = g_absoluteModeRequested;
             g_absoluteModeRequested = -1;
 
             if (want >= 0 && (uint32_t)want < xr.renderingModeCount) {
@@ -2783,7 +2796,7 @@ int main(int argc, char** argv) {
                 camRigDesc.pose = cameraPose;
                 // The ramp is a [0,1] STRENGTH multiplier here, not the
                 // absolute scale: IpdScale() already carries the capture
-                // baseline, and 'V' must still be able to flatten it to zero.
+                // baseline, and a switch to 2D must still be able to flatten it to zero.
                 camRigDesc.ipdFactor = g_camRig.IpdScale(g_camRigMeasuredIpdM) * g_ipdFactor;
                 camRigDesc.parallaxFactor = 1.0f;
                 camRigDesc.convergenceDiopters = g_camRig.ConvergenceDiopters();
@@ -3105,6 +3118,10 @@ int main(int argc, char** argv) {
                     // after the loop — before the click-through readback, the
                     // silhouette readback and the swapchain release.
                     const bool frameBracket = g_gsRenderer.hasScene() && !gridDrawn;
+                    // The backdrop wall behind an object scene (gs_backdrop.h): the display rig only; a
+                    // photo-lifted scene the camera rig frames fills the frame itself. Off in see-through
+                    // mode (renderEye's transparentBg).
+                    g_gsRenderer.setBackdrop(!g_cameraRigActive);
                     if (frameBracket) g_gsRenderer.beginFrame();
                     for (int eye = 0; eye < eyeCount; eye++) {
                         int srcView = eye < (int)runtimeViewCount ? eye : 0;

@@ -181,6 +181,11 @@ struct GsAdrenoRenderer {
     // arms it: there is no background preview there and the budget is pinned
     // clipped, so the Android path is bit-for-bit unchanged.
     void setSilhouetteCoverage(bool on) { silhouetteOn_ = on; }
+
+    //! The backdrop wall behind an object scene (gs_backdrop.h), drawn before the
+    //! splats in opaque mode while on; see GsRenderer::setBackdrop.
+    void setBackdrop(bool on) { backdropOn_ = on; }
+    const float* backdropTint() const { return backdropTint_; }
     bool silhouetteCoverage() const { return silhouetteOn_; }
 
     //! Make renderEye's `transparentBg` flag decide the output alpha, as it
@@ -383,6 +388,7 @@ private:
     VkPipeline pipeSort_ = VK_NULL_HANDLE;
     // ── Graphics pipeline (instanced splat quads) ──
     VkPipeline pipeSplat_ = VK_NULL_HANDLE;
+    VkPipeline pipeBackdrop_ = VK_NULL_HANDLE;   //!< the backdrop wall pass (gs_backdrop.h)
     VkRenderPass renderPass_ = VK_NULL_HANDLE;            // format-compatible with every slot's framebuffer
     VkFramebuffer framebuffer_[kMaxSets] = {};          // wraps renderImage_[slot].view
 
@@ -392,6 +398,9 @@ private:
     VkPipelineLayout layoutHist_ = VK_NULL_HANDLE;
     VkPipelineLayout layoutSort_ = VK_NULL_HANDLE;
     VkPipelineLayout layoutSplat_ = VK_NULL_HANDLE;
+    VkPipelineLayout layoutBackdrop_ = VK_NULL_HANDLE;
+    bool backdropOn_ = false;
+    float backdropTint_[3] = {0.5f, 0.5f, 0.5f};
 
     VkDescriptorSetLayout dslCov3d_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslPreprocessSet0_ = VK_NULL_HANDLE;
