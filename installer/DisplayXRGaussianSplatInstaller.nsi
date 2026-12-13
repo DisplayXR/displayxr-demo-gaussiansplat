@@ -209,10 +209,10 @@ Section "DXR Splat Viewer" SecDemo
     ; The Library's other samples: fetched at build time (assets/remote_samples.json) and
     ; copied next to the exe by gs_copy_browser_samples. Named one by one, so a build that
     ; lacks one fails here instead of installing a Library with a missing file.
-    File "${BIN_DIR}\handbag.spz"
-    File "${BIN_DIR}\boot.spz"
     File "${BIN_DIR}\kaws_family.spz"
     File "${BIN_DIR}\venus_de_milo.sog"
+    File "${BIN_DIR}\zafra_castle.sog"
+    File "${BIN_DIR}\stonehenge.sog"
     ; The in-app Library's sample thumbnails (thumbs/<stem>_2x1.png), staged next
     ; to the exe by gs_copy_browser_samples (3dgs_common/browser/browser.cmake).
     SetOutPath "$INSTDIR\thumbs"
@@ -369,10 +369,10 @@ Section "Uninstall"
     ; Remove install dir contents.
     Delete "$INSTDIR\gaussian_splatting_handle_vk_win.exe"
     Delete "$INSTDIR\butterfly.spz"
-    Delete "$INSTDIR\handbag.spz"
-    Delete "$INSTDIR\boot.spz"
     Delete "$INSTDIR\kaws_family.spz"
     Delete "$INSTDIR\venus_de_milo.sog"
+    Delete "$INSTDIR\zafra_castle.sog"
+    Delete "$INSTDIR\stonehenge.sog"
     Delete "$INSTDIR\thumbs\*.png"
     RMDir "$INSTDIR\thumbs"
     Delete "$INSTDIR\openxr_loader.dll"

@@ -75,6 +75,11 @@ struct GsSceneCamera {
     //! absent.
     std::string deviceMake, deviceModel;
 
+    //! `camera.kind == "authored"`: the block is a viewpoint someone chose, not
+    //! the camera that captured the scene. It frames the scene like any block,
+    //! but describes no device, so no capture information is shown for it.
+    bool authored = false;
+
     // ── v2 additions. All optional; a v1 block leaves every one of them
     //    unset and behaves exactly as it did. ─────────────────────────────
 

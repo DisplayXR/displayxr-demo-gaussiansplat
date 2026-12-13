@@ -91,7 +91,7 @@ done
 
 # The Library's five samples and their thumbnails (3dgs_common/browser/sample_splats.h;
 # all but butterfly.spz are fetched at build time, assets/remote_samples.json).
-for s in butterfly.spz handbag.spz boot.spz kaws_family.spz venus_de_milo.sog; do
+for s in butterfly.spz kaws_family.spz venus_de_milo.sog zafra_castle.sog stonehenge.sog; do
     stem="${s%.*}"
     dpkg -L "$PKG" | grep -q "/$s\$" || { echo "error: sample $s missing from $PKG." >&2; fail=1; }
     dpkg -L "$PKG" | grep -q "/thumbs/${stem}_2x1\.png\$" || { echo "error: thumbnail ${stem}_2x1.png missing from $PKG." >&2; fail=1; }

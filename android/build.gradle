@@ -240,8 +240,9 @@ android {
     }
 
     // The Library's sample scenes not in git (assets/remote_samples.json) ride in the APK
-    // from the sample cache, an extra assets folder beside src/main/assets/. The cache
-    // holds exactly the manifest's files (scripts/fetch_samples.cmake prunes the rest).
+    // from the android sample cache, an extra assets folder beside src/main/assets/. It
+    // holds exactly the manifest's files, each entry's `android` copy where it names one
+    // (scripts/fetch_samples.cmake, VARIANT=android, prunes the rest).
     sourceSets {
         main {
             assets.srcDirs += [sampleCacheDir()]
@@ -269,10 +270,17 @@ android {
 // ---------------------------------------------------------------------------
 def sampleCacheDir() {
     // A relative override is relative to the repository root, as in scripts/fetch_samples.cmake.
+    // The APK's copies (an entry's thinned `android` file where it has one) live in their own
+    // android/ folder of the cache, so the desktop copies of the same names never evict them.
     def env = System.getenv('DXR_GS_SAMPLE_CACHE')
-    if (env == null || env.isEmpty()) return new File(rootDir, '.sample-cache')
-    def f = new File(env)
-    return f.isAbsolute() ? f : new File(rootDir, env)
+    def base
+    if (env == null || env.isEmpty()) {
+        base = new File(rootDir, '.sample-cache')
+    } else {
+        def f = new File(env)
+        base = f.isAbsolute() ? f : new File(rootDir, env)
+    }
+    return new File(base, 'android')
 }
 
 // CMake runs the fetcher: the SDK's CMake (the one the native build uses) when it is
@@ -290,7 +298,8 @@ tasks.register('fetchSampleSplats', Exec) {
     inputs.file(new File(rootDir, 'scripts/fetch_samples.cmake'))
     workingDir rootDir
     doFirst {
-        commandLine cmakeForSampleFetch(), "-DCACHE_DIR=${sampleCacheDir().absolutePath}",
+        commandLine cmakeForSampleFetch(), '-DVARIANT=android',
+                    "-DCACHE_DIR=${sampleCacheDir().absolutePath}",
                     '-P', new File(rootDir, 'scripts/fetch_samples.cmake').absolutePath
     }
 }

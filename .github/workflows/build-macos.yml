@@ -242,10 +242,10 @@ jobs:
           assert_present 'Applications/DXR Splat Viewer\.app/Contents/Resources/butterfly\.spz' "bundled scene"
           # The Library's other samples (fetched at build time, assets/remote_samples.json)
           # and every sample's thumbnail.
-          for s in handbag.spz boot.spz kaws_family.spz venus_de_milo.sog; do
+          for s in kaws_family.spz venus_de_milo.sog zafra_castle.sog stonehenge.sog; do
             assert_present "Applications/DXR Splat Viewer\.app/Contents/Resources/${s//./\\.}" "sample $s"
           done
-          for t in butterfly handbag boot kaws_family venus_de_milo; do
+          for t in butterfly kaws_family venus_de_milo zafra_castle stonehenge; do
             assert_present "Applications/DXR Splat Viewer\.app/Contents/Resources/thumbs/${t}_2x1\.png" "thumbnail $t"
           done
           assert_present 'Applications/DXR Splat Viewer\.app/Contents/Resources/lib/libMoltenVK' "MoltenVK"

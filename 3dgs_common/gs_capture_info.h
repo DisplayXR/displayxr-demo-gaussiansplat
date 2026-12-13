@@ -10,6 +10,8 @@
  * equivalent (from the intrinsics, fx / width x 36 mm, as the gallery shows it),
  * the stereo baseline (`camera.stereo.baseline_m`) and the image size. A field
  * the file lacks is left out, never filled in; no name is ever spelled here.
+ * A block marked `"kind": "authored"` (a chosen viewpoint on a site scan, not a
+ * capture) shows nothing: its intrinsics and baseline describe no camera.
  */
 #pragma once
 
@@ -35,10 +37,10 @@ inline float GsCaptureFocal35(const GsSceneCamera& c) {
 }
 
 //! The Info panel's lines for the loaded scene's capture camera; empty when the
-//! scene carries no camera block (an object scan).
+//! scene carries no camera block (an object scan) or an authored viewpoint.
 inline std::vector<std::string> GsCaptureInfoLines(const GsSceneCamera& c) {
     std::vector<std::string> out;
-    if (!c.present) return out;
+    if (!c.present || c.authored) return out;
     char buf[160];
     const std::string dev = GsCaptureDevice(c);
     if (!dev.empty()) out.push_back("Captured with: " + dev);
@@ -60,7 +62,7 @@ inline std::vector<std::string> GsCaptureInfoLines(const GsSceneCamera& c) {
 //! The short chip shown when the scene opens ("Make Model · 21 mm eq. · B 63 mm");
 //! empty when there is nothing to say.
 inline std::string GsCaptureChip(const GsSceneCamera& c) {
-    if (!c.present) return std::string();
+    if (!c.present || c.authored) return std::string();
     std::string s = GsCaptureDevice(c);
     char buf[64];
     auto add = [&s](const char* part) {

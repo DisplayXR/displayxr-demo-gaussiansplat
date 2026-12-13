@@ -14,9 +14,17 @@
 #
 # Inputs (all optional, as -D before -P):
 #   MANIFEST   the manifest            [<repo>/assets/remote_samples.json]
-#   CACHE_DIR  where the scenes go     [$DXR_GS_SAMPLE_CACHE, else <repo>/.sample-cache]
+#   VARIANT    desktop | android       [desktop]
+#   CACHE_DIR  where the scenes go     [$DXR_GS_SAMPLE_CACHE, else <repo>/.sample-cache;
+#                                       the android variant adds /android to the default]
 # A relative CACHE_DIR or DXR_GS_SAMPLE_CACHE is relative to the repository root (every
 # consumer uses that rule: browser.cmake, android/build.gradle, the packaging scripts).
+#
+# Per-platform copies. An entry may carry an `android` object ({url, sha256, size}): the
+# android variant fetches that file instead, under the SAME `file` name, so the app (which
+# matches samples by file name: sample_splats.h, the thumbnails) cannot tell the two
+# apart. It is how a large desktop scene ships a thinned copy in the APK. The android
+# variant has its own folder (<cache>/android) so the two copies never evict each other.
 #
 # A file already in the cache with the right size and sha256 is kept, so a warm cache
 # builds offline. A download whose sha256 does not match is deleted and the script FAILS:
@@ -33,11 +41,20 @@ get_filename_component(_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 if(NOT MANIFEST)
     set(MANIFEST "${_root}/assets/remote_samples.json")
 endif()
+if(NOT VARIANT)
+    set(VARIANT desktop)
+endif()
+if(NOT VARIANT STREQUAL "desktop" AND NOT VARIANT STREQUAL "android")
+    message(FATAL_ERROR "fetch_samples.cmake: VARIANT must be desktop or android, not '${VARIANT}'")
+endif()
 if(NOT CACHE_DIR)
     if(DEFINED ENV{DXR_GS_SAMPLE_CACHE} AND NOT "$ENV{DXR_GS_SAMPLE_CACHE}" STREQUAL "")
         set(CACHE_DIR "$ENV{DXR_GS_SAMPLE_CACHE}")
     else()
         set(CACHE_DIR "${_root}/.sample-cache")
+    endif()
+    if(VARIANT STREQUAL "android")
+        set(CACHE_DIR "${CACHE_DIR}/android")
     endif()
 endif()
 file(TO_CMAKE_PATH "${CACHE_DIR}" CACHE_DIR)
@@ -57,9 +74,16 @@ set(_listed "")
 math(EXPR _last "${_n} - 1")
 foreach(_i RANGE ${_last})
     string(JSON _file GET "${_json}" files ${_i} file)
-    string(JSON _url GET "${_json}" files ${_i} url)
-    string(JSON _sha GET "${_json}" files ${_i} sha256)
-    string(JSON _size GET "${_json}" files ${_i} size)
+    set(_src files ${_i})
+    if(VARIANT STREQUAL "android")
+        string(JSON _alt ERROR_VARIABLE _no_alt GET "${_json}" files ${_i} android)
+        if(NOT _no_alt)
+            set(_src files ${_i} android)
+        endif()
+    endif()
+    string(JSON _url GET "${_json}" ${_src} url)
+    string(JSON _sha GET "${_json}" ${_src} sha256)
+    string(JSON _size GET "${_json}" ${_src} size)
     string(TOLOWER "${_sha}" _sha)
     list(APPEND _listed "${_file}")
     set(_dst "${CACHE_DIR}/${_file}")

@@ -5,16 +5,20 @@
 // order. The list is data: adding a sample is one row here plus its file (and its
 // thumbnail) in the places below. butterfly.spz is in git; every other sample is fetched
 // at build time (assets/remote_samples.json, scripts/fetch_samples.cmake) into the
-// sample cache. Android ships them in its APK assets (android/src/main/assets/ plus the
-// cache); desktop copies them next to the executable, their thumbnails in thumbs/ beside
-// them (browser.cmake's gs_copy_browser_samples, and the installers / .pkg / .deb).
+// sample cache. A manifest entry may name a thinned `android` copy, installed under the
+// same file name, so this list is the same on every platform. Android ships them in its
+// APK assets (android/src/main/assets/ plus the android cache); desktop copies them next
+// to the executable, their thumbnails in thumbs/ beside them (browser.cmake's
+// gs_copy_browser_samples, and the installers / .pkg / .deb).
 //
 // Opening turn: an object scan is authored facing wherever its tool left it, and some
 // open on a side or a heel. `open_yaw_deg` is the display rig's yaw (the orbit's own
 // convention: the value a drag accumulates) the sample opens at, and the pose Space
 // returns to. Matched by file name, so the installed sample opens the same way from the
-// Library, Ctrl+O or a drop. A scene the camera rig frames (a photo-lifted scene) opens
-// on its capture camera instead and ignores it.
+// Library, Ctrl+O or a drop. A scene the camera rig frames opens on its file's camera
+// instead and ignores it: a photo-lifted scene on its capture camera, a site scan on the
+// authored viewpoint its camera block names (the view travels with the file, so the
+// desktop scene and the thinned Android copy open identically).
 //
 // Thumbnail: `thumbs/<stem>_2x1.png`, a view pair (two 512 px views side by side,
 // 1024 x 512, left | right, made for the panel through the viewer's own rig) committed
@@ -35,10 +39,12 @@ struct SampleSplat {
 
 inline constexpr SampleSplat kSampleSplats[] = {
     {"butterfly.spz", "Butterfly", 0.0f},
-    {"handbag.spz", "Handbag", 55.0f},        // authored side-on: open on a three-quarter view
-    {"boot.spz", "Boot", -135.0f},            // authored heel-first
     {"kaws_family.spz", "KAWS Family", -35.0f},  // authored side-on
     {"venus_de_milo.sog", "Venus de Milo", 0.0f},  // photo-lifted: the camera rig frames it
+    // Site scans: each file's camera block is an authored viewpoint (camera.kind "authored",
+    // rig "camera") that names the opening view and the point that sits at the screen.
+    {"zafra_castle.sog", "Zafra Castle", 0.0f},
+    {"stonehenge.sog", "Stonehenge", 0.0f},
 };
 inline constexpr int kSampleSplatCount = (int)(sizeof(kSampleSplats) / sizeof(kSampleSplats[0]));
 

@@ -391,6 +391,15 @@ keys) behaves exactly as it always did:
   35 mm equivalent (fx / width × 36 mm, as the gallery shows it), the stereo
   baseline and the image size. Only what the file carries is shown; the viewer
   spells no device name of its own.
+- **`kind`** — `"capture"` (the default) or `"authored"`. An authored block is a
+  viewpoint someone chose on a scene no camera framed that way, such as the opening view
+  of a site scan: it drives the rig exactly like a capture (rest pose, field of view,
+  focus, baseline), but describes no device, so the Info panel and the opening chip show
+  no capture information for it. The Library's Zafra Castle and Stonehenge carry one:
+  `rig: "camera"`, because only the camera rig honours a stored viewpoint and a stored
+  convergence point on every platform; `focus.point` is the point that sits at the
+  screen (the castle's keep, the ground in the middle of the stone circle), and
+  `stereo.baseline_m` (in the scene's units) sets how deep the scene reads.
 
 A SOG v3 file (the gallery's since 2026-12-01) carries the same block at
 `meta.json.extras.displayxr.camera`; the viewer reads it there first, then at the
@@ -721,6 +730,13 @@ no network **fails the build** with a message naming the file and its sha256, ra
 than building a Library with missing scenes. A changed scene is uploaded under a new
 asset name (`<stem>_v2.spz`), never over an existing one: older builds pin its hash.
 
+An entry may also name an `android` copy (`{url, sha256, size}`): the Android build
+(`fetch_samples.cmake -DVARIANT=android`, into `.sample-cache/android/`) ships that file
+under the same name, so the app sees one sample list everywhere. The large scenes use it
+for a thinned copy (adaptive decimation to roughly a third of the splats, or about
+400,000 for the site scans) that keeps the tablet's frame rate; the desktop installers
+ship the full scenes.
+
 ### macOS
 ```bash
 brew install cmake ninja vulkan-sdk openxr-loader
@@ -754,7 +770,7 @@ The `common/` and `openxr_includes/` directories are also used by other DisplayX
 ## Credits
 
 Sample scene and icon: "butterfly" Gaussian splat, from the examples of the Spark renderer (sparkjs.dev). Author and licence: TODO.
-The Library's other samples (Handbag, Boot, KAWS Family, Venus de Milo) are fetched at build time; their sources and the open licence questions are in the full credits.
+The Library's other samples (KAWS Family, Venus de Milo, Zafra Castle, Stonehenge) are fetched at build time; their sources and the open licence questions are in the full credits.
 Full credits: [docs/CREDITS.md](docs/CREDITS.md).
 
 ## License
