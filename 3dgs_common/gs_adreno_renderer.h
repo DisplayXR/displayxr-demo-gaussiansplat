@@ -25,9 +25,11 @@
  * runs over N (sort buffers sized N, not N×8), so it dispatches ~7× fewer
  * workgroups than the desktop path's fragment sort.
  *
- * An internal render-scale (default 0.6 on Android) drives the whole pipeline
- * at a fraction of the eye resolution then linear-upscales the blit — the
- * dominant cost is per-fragment overdraw, so this is a near-linear fps win.
+ * An internal render-scale drives the whole pipeline at a fraction of the eye
+ * resolution then linear-upscales the blit — the dominant cost is per-fragment
+ * overdraw, so this is a near-linear fps win. It is 1.0 on every platform
+ * (Android included) unless DXR_GS_SCALE / debug.dxr.gs.scale sets it or the
+ * Render quality level (gs_render_quality.h) asks for less.
  *
  * The public surface is the subset the Android leg uses; desktop legs keep the
  * shared GsRenderer.
