@@ -275,6 +275,45 @@ void TestFade() {
     CHECK(PoseDiff(PoseOf(out), PoseOf(b)) < 1e-6f);
 }
 
+void TestFadeInterrupted() {
+    std::printf("[a step during a fade's lift]\n");
+    GsViewpoints vp;
+    const dxr_rig a = Display(0.0f, 1.0f), b = Display(30.0f, 1.0f), c = Display(-20.0f, 1.0f);
+    dxr_rig out;
+    vp.Filter(a, &out);
+    vp.trans.StartFade(vp.lastRig, 3);
+    const float dt = 1.0f / 60.0f;
+    bool cut = false;
+    // Dip, cut, then half way through the lift.
+    for (int f = 0; f < 120; f++) {
+        vp.trans.Update(dt);
+        if (vp.trans.TakeCut() >= 0) cut = true;
+        vp.Filter(cut ? b : a, &out);
+        if (cut && vp.DipAlpha() < 0.6f) break;
+    }
+    CHECK(cut);
+    const float dipBefore = vp.DipAlpha();
+    const float ipdBefore = vp.trans.IpdScale();
+    CHECK(dipBefore > 0.2f && dipBefore < 0.6f);
+    // A new step now: the dip turns back from where it is, never jumps.
+    vp.trans.StartMove(vp.lastRig, Info(), 4);  // a move request during a fade plays as a fade
+    CHECK_NEAR(vp.DipAlpha(), dipBefore, 1e-4);
+    CHECK_NEAR(vp.trans.IpdScale(), ipdBefore, 1e-4);
+    float last = vp.DipAlpha(), maxStep = 0.0f;
+    int cut2 = -1;
+    for (int f = 0; f < 120 && vp.trans.Active(); f++) {
+        vp.trans.Update(dt);
+        const int t = vp.trans.TakeCut();
+        if (t >= 0) cut2 = t;
+        vp.Filter(cut2 >= 0 ? c : b, &out);
+        maxStep = std::fmax(maxStep, std::fabs(vp.DipAlpha() - last));
+        last = vp.DipAlpha();
+    }
+    CHECK(cut2 == 4);
+    CHECK(maxStep < 0.15f);  // no one-frame pop anywhere
+    CHECK(PoseDiff(PoseOf(out), PoseOf(c)) < 1e-6f);
+}
+
 void TestHelpers() {
     std::printf("[clip + backdrop in flight]\n");
     GsViewpoints vp;
@@ -399,6 +438,7 @@ int main() {
     TestCrossRig();
     TestRetarget();
     TestFade();
+    TestFadeInterrupted();
     TestHelpers();
     TestPlacement();
     TestNav();
