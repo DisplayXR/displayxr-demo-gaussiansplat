@@ -343,6 +343,9 @@ std::atomic<float> g_zoom{1.0f};        // pinch: >1 zooms in (rig_vh = base/g_z
 // the viewport). 0 = no scene fitted yet.
 float g_fit_ext_w = 0.0f;
 float g_fit_ext_h = 0.0f;
+// The fill the cached extents were fitted with: 0.88 for the shared bounds
+// (they bake a 1.10x margin), 0.80 for the percentile fallback (they do not).
+float g_fit_fill = 0.8f;
 // Viewport the current base was derived from, so a config change that does not
 // alter the aspect (a resize that keeps proportions) does not retrigger.
 float g_fit_vp_w = 0.0f;
@@ -482,7 +485,7 @@ refit_for_viewport(float vp_w, float vp_h, const gsdemo::SafeArea &safe, const c
 	if (a_old > 0.0f && std::fabs(a_new - a_old) < 1e-3f && !safe.Differs(g_fit_safe)) {
 		return;
 	}
-	constexpr float kFill = 0.8f;
+	const float kFill = g_fit_fill;
 	float vh = g_fit_ext_h / kFill;
 	const float vh_w = g_fit_ext_w / (kFill * a_new);
 	if (vh_w > vh) {
@@ -1452,26 +1455,59 @@ fit_loaded_scene()
 		// display-plane offset on the rig pose. The camera rig never uses it.
 		const gsdemo::SafeArea safe = chrome_safe_area(vp_w, vp_h);
 		gsdemo::SafeViewport(safe, vp_w, vp_h);
-		// Fit extents: widened percentile x footprint. The CENTROID above stays
-		// the robust [5%,95%] one -- a centre should not chase floaters.
+		// The SHARED fit first, exactly as macos/main.mm and windows/main.cpp
+		// frame it: the bounds measured at load by gs_scene_fit.h (floater trim
+		// + flood-fill, 1.10x margin baked in, hence fill 0.88), projected into
+		// the opening pose (a sample's opening yaw, sample_splats.h), flat x/y
+		// rule (the desktop legs' default --fit=flood). The percentile box below
+		// is only the fallback now: over the untrimmed cloud it frames a
+		// capture's room and its far floaters, not the subject -- a scene with
+		// ~3% of its splats scattered 15x past the model framed at 10x its size.
+		constexpr float kSharedFitFill = 0.88f;
 		float fit_w = ext[0];
 		float fit_h = ext[1];
-		{
-			float c99[3], e99[3];
-			if (g_gs.getRobustSceneBounds(0.01f, 0.99f, c99, e99) &&
-			    e99[0] > 0.0f && e99[1] > 0.0f) {
-				fit_w = e99[0];
-				fit_h = e99[1];
+		float fill = kFill;
+		float vh = 0.0f;
+		const char *bounds_src = "percentile (fallback)";
+		const GsFitBounds &fb = g_gs.fitBounds();
+		if (fb.valid) {
+			const GsFitFrameResult fr =
+			    GsFitFrameEx(fb, vp_w, vp_h, kSharedFitFill,
+			                 g_open_yaw.load(std::memory_order_relaxed), 0.0f);
+			if (fr.valid && fr.vHeightFlat > 1e-3f) {
+				for (int i = 0; i < 3; i++) {
+					g_scene_center[i] = g_scene_center_orig[i] = fb.center[i];
+				}
+				fit_w = fr.screenW;
+				fit_h = fr.screenH;
+				fill = kSharedFitFill;
+				vh = fr.vHeightFlat;
+				bounds_src = fb.source == GsBoundsSource::FloodFillObject ? "flood/object"
+				             : fb.source == GsBoundsSource::FloodFillScene ? "flood/scene"
+				                                                           : "percentile";
 			}
 		}
-		fit_w *= kSplatFootprint;
-		fit_h *= kSplatFootprint;
+		if (!(vh > 0.0f)) {
+			// Fallback fit extents: widened percentile x footprint. The CENTROID
+			// above stays the robust [5%,95%] one -- a centre should not chase
+			// floaters.
+			{
+				float c99[3], e99[3];
+				if (g_gs.getRobustSceneBounds(0.01f, 0.99f, c99, e99) &&
+				    e99[0] > 0.0f && e99[1] > 0.0f) {
+					fit_w = e99[0];
+					fit_h = e99[1];
+				}
+			}
+			fit_w *= kSplatFootprint;
+			fit_h *= kSplatFootprint;
 
-		float vh = fit_h / kFill;
-		if (fit_w > 0.0f && vp_w > 0.0f && vp_h > 0.0f) {
-			const float vh_w = fit_w / (kFill * (vp_w / vp_h));
-			if (vh_w > vh) {
-				vh = vh_w;
+			vh = fit_h / kFill;
+			if (fit_w > 0.0f && vp_w > 0.0f && vp_h > 0.0f) {
+				const float vh_w = fit_w / (kFill * (vp_w / vp_h));
+				if (vh_w > vh) {
+					vh = vh_w;
+				}
 			}
 		}
 		vh *= gsdemo::SafeVHeightScale(safe);  // safe vH -> window vH
@@ -1482,16 +1518,20 @@ fit_loaded_scene()
 			// these without re-measuring the scene.
 			g_fit_ext_w = fit_w;
 			g_fit_ext_h = fit_h;
+			g_fit_fill = fill;
 			g_fit_vp_w = vp_w;
 			g_fit_vp_h = vp_h;
 			g_fit_safe = safe;
 			g_vh_t.store(1.0f, std::memory_order_relaxed); // landed
 		}
+		// extent = the bounds framed (the shared ones, 1.10x baked, when used);
+		// fit = their on-screen width/height at the opening pose.
+		const float *shown_ext = (fill == kFill) ? ext : fb.extent;
 		LOGI("scene center=(%.2f,%.2f,%.2f) extent=(%.2f,%.2f,%.2f) "
-		     "fit=(%.2f,%.2f) viewport=%.0fx%.0f aspect=%.3f src=%s "
+		     "fit=(%.2f,%.2f) fill=%.2f bounds=%s viewport=%.0fx%.0f aspect=%.3f src=%s "
 		     "(%ux%u per view) rig_vh=%.2f safe=x%.3f..%.3f y%.3f..%.3f",
 		     g_scene_center[0], g_scene_center[1], g_scene_center[2],
-		     ext[0], ext[1], ext[2], fit_w, fit_h, vp_w, vp_h,
+		     shown_ext[0], shown_ext[1], shown_ext[2], fit_w, fit_h, fill, bounds_src, vp_w, vp_h,
 		     (vp_h > 0.0f ? vp_w / vp_h : 0.0f), vp_src,
 		     g_views[0].width, g_views[0].height,
 		     g_rig_vh.load(std::memory_order_relaxed),
