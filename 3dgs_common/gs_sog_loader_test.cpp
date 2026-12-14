@@ -355,7 +355,6 @@ void TestViews(const std::vector<std::pair<std::string, std::vector<uint8_t>>>& 
         if (c.views.size() == 3) {
             CHECK(c.views[0].id == "home" && c.views[0].name == "Courtyard");
             CHECK(c.views[0].isDefault && !c.views[0].implicitDefault);
-            CHECK(c.views[0].transition == GsViewTransitionHint::Auto);
             const GsSceneViewpoint& d = c.views[1];
             CHECK(d.id == "door" && !d.isDefault && d.block.present);
             CHECK(d.block.hasRigHint && d.block.rigHint == GsRigKind::Display);
@@ -365,10 +364,9 @@ void TestViews(const std::vector<std::pair<std::string, std::vector<uint8_t>>>& 
             CHECK(d.block.fx == 0.0f);        // no intrinsics: the viewer inherits them
             CHECK(!d.block.hasStereo);        // ... and the baseline
             CHECK(d.block.authored);          // a viewpoint is never a capture
-            CHECK(d.transition == GsViewTransitionHint::Fade);
+            // its `transition: fade` (an early draft's hint) is read and ignored
             const GsSceneViewpoint& t = c.views[2];
             CHECK(t.id == "tower" && !t.block.hasRigHint && !t.block.hasFocus);
-            CHECK(t.transition == GsViewTransitionHint::Cut);
         }
     }
 
@@ -383,7 +381,7 @@ void TestViews(const std::vector<std::pair<std::string, std::vector<uint8_t>>>& 
             CHECK(c.views[1].id == "home" && c.views[1].isDefault);  // the FIRST ref, in place
             CHECK(c.views[2].id == "f");
             CHECK(!c.views[2].block.hasRigHint);                      // a bad rig is ignored
-            CHECK(c.views[2].transition == GsViewTransitionHint::Auto); // a bad transition too
+            // ... and its `transition`, like every one, is ignored
         }
         int defaults = 0;
         for (const GsSceneViewpoint& v : c.views) defaults += v.isDefault ? 1 : 0;

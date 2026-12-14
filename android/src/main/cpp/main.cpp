@@ -1830,11 +1830,6 @@ build_viewer_state(float hud_w, float hud_h)
 	v.view_current = g_viewpoints.nav.Current();
 	v.view_detail = g_viewpoints.nav.Detail();
 	v.view_rig_now = GsRigLabel(cam_rig ? GsRigKind::Camera : GsRigKind::Display);
-	v.dip_alpha = g_viewpoints.DipAlpha();
-	{
-		const float *tint = g_gs.backdropTint();
-		for (int k = 0; k < 3; k++) v.dip_rgb[k] = tint ? tint[k] : 0.5f;
-	}
 	// Insets: the system bars and the cutout (fractions from MainActivity) in HUD px.
 	v.insets[0] = g_inset_frac[0].load(std::memory_order_relaxed) * hud_w;
 	v.insets[1] = g_inset_frac[1].load(std::memory_order_relaxed) * hud_h;
@@ -1984,18 +1979,17 @@ render_frame()
 		// 2x across a rotation instead of the subject changing size.
 		const float refit_dt = frame_dt_s();
 		refit_update(refit_dt);
-		// The move between viewpoints: a fade frames its target at the midpoint,
-		// and a camera-rig hop unwinds the scene orbit it started from.
+		// The move between viewpoints: a camera-rig move unwinds the scene orbit it
+		// started from.
 		{
 			float oy = g_orbit_yaw.load(std::memory_order_relaxed);
 			float op = g_orbit_pitch.load(std::memory_order_relaxed);
 			const bool cam_now = g_camera_rig_active && g_cam_rig.valid;
-			const int cut = g_viewpoints.Tick(refit_dt, cam_now, oy, op);
+			g_viewpoints.Tick(refit_dt, cam_now, oy, op);
 			if (g_viewpoints.trans.Moving() && cam_now) {
 				g_orbit_yaw.store(oy, std::memory_order_relaxed);
 				g_orbit_pitch.store(op, std::memory_order_relaxed);
 			}
-			if (cut >= 0) apply_view(cut);
 		}
 		const float rig_vh = g_rig_vh.load(std::memory_order_relaxed) /
 		                     g_zoom.load(std::memory_order_relaxed);

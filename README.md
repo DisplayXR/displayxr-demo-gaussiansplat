@@ -411,7 +411,7 @@ top level.
 when both are present). Each entry is either `{"id", "name", "ref": "camera"}`, the
 scene's own `camera` block as one stop in the list, or a full entry with `id`, `name`,
 `convention: "opencv"`, `rest`, and optional `focus`, `rig`, intrinsics, `stereo`
-and `transition`. Rules:
+and `dxr`. Rules:
 
 - **Rig per view.** `rig: "display"` turns the scene like a model; `rig: "camera"`
   frames it through a camera (the lens and baseline are inherited from the opening
@@ -422,12 +422,20 @@ and `transition`. Rules:
   it turns about `rest · focus.point`, and the window size puts the eye at `rest`.
   Without one, it turns about the scene's centre at the fitted size and takes only the
   heading from `rest`.
-- **The move between views** is a smooth interpolation of the rig (displayxr-common's
-  `dxr_rig_transition`, convert-then-lerp across rig types): smoothstep timing, 0.8 s
-  for a short hop and longer for a big one (at most 2 s), the stereo depth eased down
-  mid-flight, and a new step mid-flight continues from where the scene is. An entry's
-  `"transition": "fade"` dips through the backdrop instead, and `"cut"` jumps. The
+- **The move between views** is one behaviour: the rig flies about its focus. The
+  focus point is lerped, the viewing direction turns (yaw and roll the short way,
+  pitch on its own, so the horizon stays level), and the distance to the focus is
+  interpolated in log space; the eye always looks at the interpolated focus. Two views
+  of one subject from opposite sides orbit around it; two views looking the same way
+  translate. Everything else (FOV, depth, rig type) follows displayxr-common's
+  `dxr_rig_transition`. Smoothstep timing, 0.8 s for a short hop and longer for a big
+  one (at most 2 s), the stereo depth eased down mid-flight, and a new step mid-flight
+  continues from where the scene is. The first view at load and a scene switch are
+  placed at once. A `transition` field (an early draft's) is accepted and ignored. The
   constants are in `3dgs_common/gs_viewpoints.h`.
+- **Depth per view.** `dxr.ipd_factor` scales the stereo depth: on the camera rig as a
+  scale of the capture baseline, on the display rig as a reduction only (clamped to
+  [0, 1], multiplied onto the user's own depth setting).
 - **Authoring.** `P` (Windows, macOS, Linux) prints the current pose to the log as a
   ready-to-paste `views` entry, in the current view's rig. The viewer never writes the
   file.

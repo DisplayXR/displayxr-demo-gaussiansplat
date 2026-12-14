@@ -2307,11 +2307,6 @@ static gsbrowser::ViewerState BuildViewerState(const AppXrSession& xr, uint32_t 
     v.view_current = g_views.nav.Current();
     v.view_detail = g_views.nav.Detail();
     v.view_rig_now = GsRigLabel(camRig ? GsRigKind::Camera : GsRigKind::Display);
-    v.dip_alpha = g_views.DipAlpha();
-    {
-        const float* tint = g_gsRenderer.backdropTint();
-        for (int k = 0; k < 3; k++) v.dip_rgb[k] = tint ? tint[k] : 0.5f;
-    }
     v.toast = g_toastText;
     v.toast_alpha = ToastAlpha();
     return v;
@@ -2706,13 +2701,9 @@ int main(int argc, char** argv) {
         auto now = std::chrono::high_resolution_clock::now();
         float dt = std::chrono::duration<float>(now - lastTime).count();
         lastTime = now;
-        // The move between viewpoints: a fade frames its target at the midpoint,
-        // and a camera-rig hop unwinds the scene orbit it started from.
-        {
-            const int cut = g_views.Tick(dt, g_cameraRigActive && g_camRig.valid, g_camOrbitYaw,
-                                         g_camOrbitPitch);
-            if (cut >= 0) ApplyView(cut);
-        }
+        // The move between viewpoints: a camera-rig move unwinds the scene orbit
+        // it started from.
+        g_views.Tick(dt, g_cameraRigActive && g_camRig.valid, g_camOrbitYaw, g_camOrbitPitch);
         // Never on the camera rig: a photo-lifted cloud has no support more than
         // ~15 deg off the capture axis, so a turntable shows floaters rather
         // than parallax — and the rest view has to stay the photograph.

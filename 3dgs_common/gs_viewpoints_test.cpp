@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /*!
  * @file
- * @brief  Unit test for stored viewpoints (gs_viewpoints.h): the choice of move,
- *         the interpolated move between two views (ends exact, spread eased down
+ * @brief  Unit test for stored viewpoints (gs_viewpoints.h): the move between
+ *         two views about the focus (shared test vectors with the web viewer) (ends exact, spread eased down
  *         mid-flight, duration growing with the move, latest step wins with no
  *         jump, display <-> camera through the shared convert-then-lerp), the
  *         display-rig placement rule, stepping, and the clip / backdrop helpers.
@@ -14,6 +14,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 namespace {
 
@@ -115,21 +116,6 @@ Run Fly(GsViewpoints& vp, const dxr_rig& from, const dxr_rig& to) {
     r.last = out;
     r.seconds = vp.trans.MoveSeconds();
     return r;
-}
-
-void TestChoice() {
-    std::printf("[choice of move]\n");
-    using H = GsViewTransitionHint;
-    using K = GsViewTransitionKind;
-    // The default is the interpolated move for any pair of views.
-    CHECK(GsChooseViewTransition(H::Auto, false, 5.0f) == K::Move);
-    CHECK(GsChooseViewTransition(H::Auto, false, 170.0f) == K::Move);
-    CHECK(GsChooseViewTransition(H::Auto, true, 60.0f) == K::Move);
-    CHECK(GsChooseViewTransition(H::Move, true, 60.0f) == K::Move);
-    // Fade and cut only when the entry asks.
-    CHECK(GsChooseViewTransition(H::Fade, false, 5.0f) == K::Fade);
-    CHECK(GsChooseViewTransition(H::Fade, true, 5.0f) == K::Fade);
-    CHECK(GsChooseViewTransition(H::Cut, true, 170.0f) == K::Cut);
 }
 
 void TestSameRigMove() {
@@ -253,65 +239,178 @@ void TestRetarget() {
     CHECK_NEAR(IpdOf(out), 1.0f, 1e-6);
 }
 
-void TestFade() {
-    std::printf("[fade on request]\n");
-    GsViewpoints vp;
-    const dxr_rig a = Display(0.0f, 1.0f), b = Display(30.0f, 1.0f);
-    dxr_rig out;
-    vp.Filter(a, &out);
-    vp.trans.StartFade(vp.lastRig, 3);
-    int cut = -1;
-    float maxDip = 0.0f;
-    for (int f = 0; f < 120 && vp.trans.Active(); f++) {
-        vp.trans.Update(1.0f / 60.0f);
-        const int c = vp.trans.TakeCut();
-        if (c >= 0) cut = c;
-        maxDip = std::fmax(maxDip, vp.DipAlpha());
-        vp.Filter(cut >= 0 ? b : a, &out);
-    }
-    CHECK(cut == 3);
-    CHECK(maxDip > 0.99f);
-    CHECK(vp.DipAlpha() == 0.0f);
-    CHECK(PoseDiff(PoseOf(out), PoseOf(b)) < 1e-6f);
+
+dxr_rig DisplayP(float yawDeg, float pitchDeg, float vH, float cx, float cy, float cz) {
+    dxr_rig r = Display(yawDeg, vH);
+    float q[4];
+    GsQuatFromYawPitch(yawDeg * 0.017453293f, pitchDeg * 0.017453293f, q);
+    r.u.display.pose.orientation = {q[0], q[1], q[2], q[3]};
+    r.u.display.pose.position = {cx, cy, cz};
+    return r;
 }
 
-void TestFadeInterrupted() {
-    std::printf("[a step during a fade's lift]\n");
+dxr_rig CameraP(float yawDeg, float pitchDeg, float x, float y, float z, float invd, float htan, float ipd) {
+    dxr_rig r = Camera(yawDeg, z, invd, htan, ipd);
+    float q[4];
+    GsQuatFromYawPitch(yawDeg * 0.017453293f, pitchDeg * 0.017453293f, q);
+    r.u.camera.pose.orientation = {q[0], q[1], q[2], q[3]};
+    r.u.camera.pose.position = {x, y, z};
+    return r;
+}
+
+// A camera rig with a roll about its view axis (degrees), for the roll vector.
+dxr_rig CameraRoll(float yawDeg, float pitchDeg, float rollDeg, float x, float y, float z, float invd) {
+    dxr_rig r = CameraP(yawDeg, pitchDeg, x, y, z, invd, 0.3f, 1.0f);
+    const dxr_quat& o = r.u.camera.pose.orientation;
+    const float h = 0.5f * rollDeg * 0.017453293f;
+    const float a[4] = {o.x, o.y, o.z, o.w}, b[4] = {0.0f, 0.0f, std::sin(h), std::cos(h)};
+    r.u.camera.pose.orientation = {a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+                                   a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+                                   a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+                                   a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]};
+    return r;
+}
+
+// Eye position, rotation, focus distance, fov term (display: vHeight; camera:
+// half_tan_vfov) and ipd of a descriptor: what the vectors assert.
+struct Probe {
+    float eye[3], q[4], dist, fov, ipd;
+};
+Probe ProbeOf(const dxr_rig& r) {
+    Probe p = {};
+    float f[3];
+    CHECK(GsRigFocusFrame(r, Info(), f, p.q, &p.dist));
+    const float back[3] = {0.0f, 0.0f, p.dist};
+    // eye = focus + rot * (0, 0, dist)
+    const float* q = p.q;
+    const float ux = q[1] * back[2] - q[2] * back[1], uy = q[2] * back[0] - q[0] * back[2],
+                uz = q[0] * back[1] - q[1] * back[0];
+    const float wx = back[0] + 2.0f * (q[3] * ux + q[1] * uz - q[2] * uy);
+    const float wy = back[1] + 2.0f * (q[3] * uy + q[2] * ux - q[0] * uz);
+    const float wz = back[2] + 2.0f * (q[3] * uz + q[0] * uy - q[1] * ux);
+    p.eye[0] = f[0] + wx; p.eye[1] = f[1] + wy; p.eye[2] = f[2] + wz;
+    if (q[3] < 0.0f) for (int k = 0; k < 4; k++) p.q[k] = -p.q[k];  // one sign for the vectors
+    p.fov = r.type == DXR_RIG_DISPLAY ? r.u.display.virtual_display_height : r.u.camera.half_tan_vfov;
+    p.ipd = IpdOf(r);
+    return p;
+}
+
+void TestFocusPath() {
+    std::printf("[the move swings about the focus]\n");
+    const dxr_rig_display_info info = Info();
+    // Display rig: the same centre, a half turn and a doubling of size. The
+    // centre (the focus) never moves; the eye distance log-lerps.
+    {
+        const dxr_rig a = DisplayP(0.0f, -20.0f, 1.0f, 2.0f, 0.5f, -3.0f);
+        const dxr_rig b = DisplayP(150.0f, -40.0f, 2.0f, 2.0f, 0.5f, -3.0f);
+        for (int i = 1; i < 10; i++) {
+            dxr_rig o;
+            CHECK(GsViewRigPath(a, b, info, i / 10.0f, &o));
+            CHECK(std::fabs(o.u.display.pose.position.x - 2.0f) < 1e-5f);
+            CHECK(std::fabs(o.u.display.pose.position.z + 3.0f) < 1e-5f);
+            float y = 0, p = 0;
+            const float q[4] = {o.u.display.pose.orientation.x, o.u.display.pose.orientation.y,
+                                o.u.display.pose.orientation.z, o.u.display.pose.orientation.w};
+            GsYawPitchFromQuat(q, y, p);
+            CHECK_NEAR(y * 57.29578f, 150.0 * i / 10.0, 0.05);   // yaw on its own
+            CHECK_NEAR(p * 57.29578f, -20.0 - 20.0 * i / 10.0, 0.05);  // pitch on its own: upright
+            CHECK_NEAR(o.u.display.virtual_display_height, std::pow(2.0, i / 10.0), 1e-4);
+        }
+    }
+    // Camera rig: two eyes 90 degrees apart around one focus. Mid-flight the eye
+    // stays at the focus distance (a straight line would cut to 0.71 of it).
+    {
+        const dxr_rig a = CameraP(0.0f, 0.0f, 0.0f, 0.0f, 4.0f, 0.25f, 0.3f, 1.0f);   // looks at (0,0,0)
+        const dxr_rig b = CameraP(-90.0f, 0.0f, -4.0f, 0.0f, 0.0f, 0.25f, 0.3f, 1.0f); // ... from -x
+        dxr_rig o;
+        CHECK(GsViewRigPath(a, b, info, 0.5f, &o));
+        const Probe p = ProbeOf(o);
+        CHECK_NEAR(std::sqrt(p.eye[0] * p.eye[0] + p.eye[1] * p.eye[1] + p.eye[2] * p.eye[2]), 4.0, 1e-4);
+        CHECK_NEAR(p.dist, 4.0, 1e-4);
+        // ... and the shared straight lerp does cut through.
+        dxr_rig s;
+        dxr_rig_transition(&a, &b, &info, 0.5f, 0.0f, &s);
+        const dxr_vec3& e = s.u.camera.pose.position;
+        CHECK(std::sqrt(e.x * e.x + e.y * e.y + e.z * e.z) < 3.0f);
+    }
+    // The ends are the two descriptors.
+    {
+        const dxr_rig a = DisplayP(10.0f, -5.0f, 1.0f, 0.0f, 0.0f, 0.0f);
+        const dxr_rig b = CameraP(60.0f, -10.0f, 1.0f, 2.0f, 3.0f, 0.4f, 0.3f, 2.0f);
+        dxr_rig o;
+        CHECK(GsViewRigPath(a, b, info, 1.0f, &o));
+        CHECK(std::memcmp(&o, &b, sizeof(o)) == 0);
+        CHECK(GsViewRigPath(a, b, info, 0.0f, &o));
+        dxr_rig conv;
+        dxr_rig_toggle(&a, &info, &conv);
+        CHECK(PoseDiff(PoseOf(o), PoseOf(conv)) < 1e-6f);
+    }
+}
+
+// The shared vectors (the web viewer asserts the same numbers): t is the path
+// parameter AFTER easing. Generated by this code; see the PR's path definition.
+struct Vec {
+    const char* name;
+    dxr_rig from, to;
+    float t;
+    float eye[3], q[4], dist, fov, ipd;
+};
+
+void TestPathVectors() {
+    std::printf("[shared path vectors]\n");
+    const Vec vecs[] = {
+        {"V1 display swing", DisplayP(0, -20, 1.0f, 0, 0, 0), DisplayP(90, -35, 2.0f, 1, 0.5f, -2), 0.5f,
+         {2.717527f, 1.882528f, 1.217527f}, {-0.219593f, 0.371717f, 0.090958f, 0.897403f}, 3.535534f, 1.414214f, 1.0f},
+        {"V2 display->camera", DisplayP(0, -10, 1.0f, 0, 0, 0), CameraP(60, -25, 3, -1, 2, 0.4f, 0.3f, 2.0f), 0.5f,
+         {1.711039f, -0.276508f, 2.498415f}, {-0.146940f, 0.255807f, 0.039372f, 0.954684f}, 2.5f, 0.249413f, 3.5f},
+        {"V3 near 180 (179)", DisplayP(0, -15, 1.0f, 0, 0, 0), DisplayP(179, -15, 1.0f, 0, 0, 0), 0.5f,
+         {2.414723f, 0.647048f, 0.021073f}, {-0.092698f, 0.697992f, 0.091892f, 0.704110f}, 2.5f, 1.0f, 1.0f},
+        {"V4 near 180 (181)", DisplayP(0, -15, 1.0f, 0, 0, 0), DisplayP(181, -15, 1.0f, 0, 0, 0), 0.5f,
+         {-2.414723f, 0.647048f, 0.021073f}, {-0.092698f, -0.697992f, -0.091892f, 0.704110f}, 2.5f, 1.0f, 1.0f},
+        {"V6 across 180", DisplayP(170, -10, 1.0f, 0, 0, 0), DisplayP(-170, -10, 1.0f, 0, 0, 0), 0.5f,
+         {0.0f, 0.434120f, -2.462020f}, {0.0f, -0.996195f, -0.087156f, 0.0f}, 2.5f, 1.0f, 1.0f},
+        {"V8 across 180 back", DisplayP(-170, -10, 1.0f, 0, 0, 0), DisplayP(170, -10, 1.0f, 0, 0, 0), 0.25f,
+         {-0.214579f, 0.434120f, -2.452651f}, {-0.003802f, -0.995247f, -0.087073f, 0.043453f}, 2.5f, 1.0f, 1.0f},
+        {"V9 same focus, opposite sides (display)", DisplayP(0, -20, 1.0f, 0, 0, 0), DisplayP(180, -20, 1.0f, 0, 0, 0), 0.5f,
+         {2.349232f, 0.855051f, 0.0f}, {-0.122788f, 0.696364f, 0.122788f, 0.696364f}, 2.5f, 1.0f, 1.0f},
+        {"V10 same focus, opposite sides (camera)", CameraP(0, 0, 0, 0, 4, 0.25f, 0.3f, 1.0f), CameraP(180, 0, 0, 0, -6, 1.0f / 6.0f, 0.3f, 1.0f), 0.5f,
+         {4.898980f, 0.0f, 0.0f}, {0.0f, 0.707107f, 0.0f, 0.707107f}, 4.898980f, 0.3f, 1.0f},
+        {"V7 roll", CameraRoll(0, -10, 0, 0, 1, 4, 0.25f), CameraRoll(40, -10, 30, 2, 1, 3, 0.25f), 0.5f,
+         {1.081252f, 1.0f, 3.723238f}, {-0.063727f, 0.182292f, 0.136623f, 0.971618f}, 4.0f, 0.3f, 1.0f},
+        {"V5 straight down", CameraP(30, -89.9f, 0, 5, 0, 0.2f, 0.3f, 1.0f), CameraP(-60, -30, 4, 2, 4, 0.25f, 0.4f, 1.0f), 0.25f,
+         {1.907240f, 4.566064f, 1.780347f}, {-0.606965f, 0.051926f, 0.039796f, 0.792031f}, 4.728708f, 0.324433f, 1.0f},
+    };
+    for (const Vec& v : vecs) {
+        dxr_rig o;
+        CHECK(GsViewRigPath(v.from, v.to, Info(), v.t, &o));
+        const Probe p = ProbeOf(o);
+        std::printf("  %s: eye (%.6f, %.6f, %.6f) q (%.6f, %.6f, %.6f, %.6f) dist %.6f fov %.6f ipd %.6f\n",
+                    v.name, p.eye[0], p.eye[1], p.eye[2], p.q[0], p.q[1], p.q[2], p.q[3], p.dist, p.fov, p.ipd);
+        for (int k = 0; k < 3; k++) CHECK_NEAR(p.eye[k], v.eye[k], 1e-4);
+        // Orientations compare up to sign (q and -q are one rotation).
+        const double dq = p.q[0] * v.q[0] + p.q[1] * v.q[1] + p.q[2] * v.q[2] + p.q[3] * v.q[3];
+        CHECK_NEAR(std::fabs(dq), 1.0, 2e-6);
+        CHECK_NEAR(p.dist, v.dist, 1e-4);
+        CHECK_NEAR(p.fov, v.fov, 1e-5);
+        CHECK_NEAR(p.ipd, v.ipd, 1e-5);
+    }
+}
+
+void TestDegenerate() {
+    std::printf("[a rig that cannot be interpolated is placed at once]\n");
+    const dxr_rig a = Display(0.0f, 1.0f);
+    dxr_rig bad = Camera(20.0f, 3.0f, 0.0f, 0.3f, 1.0f);  // convergence at infinity: no focus
+    dxr_rig o;
+    CHECK(!GsViewRigPath(a, bad, Info(), 0.5f, &o));
+    dxr_rig nan = a;
+    nan.u.display.pose.position.x = std::nanf("");
+    CHECK(!GsViewRigPath(nan, a, Info(), 0.5f, &o));
     GsViewpoints vp;
-    const dxr_rig a = Display(0.0f, 1.0f), b = Display(30.0f, 1.0f), c = Display(-20.0f, 1.0f);
-    dxr_rig out;
-    vp.Filter(a, &out);
-    vp.trans.StartFade(vp.lastRig, 3);
-    const float dt = 1.0f / 60.0f;
-    bool cut = false;
-    // Dip, cut, then half way through the lift.
-    for (int f = 0; f < 120; f++) {
-        vp.trans.Update(dt);
-        if (vp.trans.TakeCut() >= 0) cut = true;
-        vp.Filter(cut ? b : a, &out);
-        if (cut && vp.DipAlpha() < 0.6f) break;
-    }
-    CHECK(cut);
-    const float dipBefore = vp.DipAlpha();
-    const float ipdBefore = vp.trans.IpdScale();
-    CHECK(dipBefore > 0.2f && dipBefore < 0.6f);
-    // A new step now: the dip turns back from where it is, never jumps.
-    vp.trans.StartMove(vp.lastRig, Info(), 4);  // a move request during a fade plays as a fade
-    CHECK_NEAR(vp.DipAlpha(), dipBefore, 1e-4);
-    CHECK_NEAR(vp.trans.IpdScale(), ipdBefore, 1e-4);
-    float last = vp.DipAlpha(), maxStep = 0.0f;
-    int cut2 = -1;
-    for (int f = 0; f < 120 && vp.trans.Active(); f++) {
-        vp.trans.Update(dt);
-        const int t = vp.trans.TakeCut();
-        if (t >= 0) cut2 = t;
-        vp.Filter(cut2 >= 0 ? c : b, &out);
-        maxStep = std::fmax(maxStep, std::fabs(vp.DipAlpha() - last));
-        last = vp.DipAlpha();
-    }
-    CHECK(cut2 == 4);
-    CHECK(maxStep < 0.15f);  // no one-frame pop anywhere
-    CHECK(PoseDiff(PoseOf(out), PoseOf(c)) < 1e-6f);
+    vp.Filter(a, &o);
+    vp.trans.StartMove(vp.lastRig, Info(), 1);
+    vp.Filter(bad, &o);
+    CHECK(!vp.trans.Moving());  // the move ended at once
+    CHECK(std::memcmp(&o, &bad, sizeof(o)) == 0);
 }
 
 void TestHelpers() {
@@ -430,15 +529,15 @@ void TestNav() {
 }  // namespace
 
 int main() {
-    TestChoice();
     TestSameRigMove();
     TestTiming();
     TestComfort();
     TestBigMove();
     TestCrossRig();
     TestRetarget();
-    TestFade();
-    TestFadeInterrupted();
+    TestFocusPath();
+    TestPathVectors();
+    TestDegenerate();
     TestHelpers();
     TestPlacement();
     TestNav();

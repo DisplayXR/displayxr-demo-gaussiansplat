@@ -135,10 +135,6 @@ struct GsSceneCamera {
     std::vector<GsSceneViewpoint> views;
 };
 
-//! How a viewer moves to a viewpoint. Auto picks Move or Fade from the two
-//! views (gs_viewpoints.h); the file may ask for one.
-enum class GsViewTransitionHint { Auto, Move, Fade, Cut };
-
 //! One entry of `extras.displayxr.views`.
 struct GsSceneViewpoint {
     std::string id;    //!< stable, unique in the list
@@ -155,7 +151,6 @@ struct GsSceneViewpoint {
     //! a focus point, `hasRigHint` a rig; absent ones are resolved from the
     //! default view by the viewer (gs_viewpoints.h), never from the cloud.
     GsSceneCamera block;
-    GsViewTransitionHint transition = GsViewTransitionHint::Auto;
     //! `thumbnail`: a zip entry name, kept for the UI of a later slice.
     std::string thumbnail;
 };
