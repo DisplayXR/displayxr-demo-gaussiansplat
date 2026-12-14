@@ -4509,6 +4509,22 @@ static void RenderThreadFunc(
                                 }
                                 g_gsRenderer.endFrame();
 
+                                // The renderers print their scale to stdout, which a
+                                // GUI exe does not keep: mirror a change into the log.
+                                {
+                                    static float s_loggedScale = -1.0f;
+                                    static int s_loggedQuality = -1;
+                                    float sc = g_gsRenderer.lastRenderScale();
+                                    int qv = (int)g_gsRenderer.renderQuality();
+                                    if (qv != s_loggedQuality || std::fabs(sc - s_loggedScale) >= 0.05f) {
+                                        LOG_INFO("Render scale: %.2f (quality %s, view %ux%u)", sc,
+                                                 gsRenderQualityLabel(g_gsRenderer.renderQuality()),
+                                                 renderW, renderH);
+                                        s_loggedScale = sc;
+                                        s_loggedQuality = qv;
+                                    }
+                                }
+
                                 // Ghost hands over every view's tile: one graphics pass
                                 // on the same queue, after the splats (both renderers
                                 // leave the image in COLOR_ATTACHMENT_OPTIMAL).
