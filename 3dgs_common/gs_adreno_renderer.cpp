@@ -329,9 +329,13 @@ bool GsAdrenoRenderer::init(VkInstance instance, VkPhysicalDevice physicalDevice
     // One line, once per session: which perf levers are live. Anything that
     // reports a non-default here changes the pixels or the timings, so a
     // benchmark log that does not carry it cannot be reproduced.
-    GS_LOGI("GsAdreno: knobs scale=%.2f keep=%.2f cullAlpha=%.3f extent=%s "
+    GS_LOGI("GsAdreno: knobs scale=%.2f%s keep=%.2f cullAlpha=%.3f extent=%s "
             "invCull=%s compact=%s maxRadiusFrac=%.3f presentPass=%s",
-            renderScale_, keepFrac_, knobs_.cullAlpha,
+            renderScale_,
+            knobs_.renderScaleSet ? " (DXR_GS_SCALE, wins over the render quality)"
+                                  : (std::string(" (unset: render quality ") +
+                                     gsRenderQualityLabel(quality_) + ")").c_str(),
+            keepFrac_, knobs_.cullAlpha,
             knobs_.opacityExtent ? "opacity" : "3sigma",
             knobs_.invisibleCull ? "on" : "off",
             knobs_.compactDraw ? "on" : "off", knobs_.maxRadiusFrac,
@@ -1239,7 +1243,7 @@ bool GsAdrenoRenderer::beginFrame() {
             GS_LOGI("GS_TS[adreno] N=%u drawn=%u render=%ux%u(scale=%.2f keep=%.2f fif=%u) | preproc=%.2f "
                     "keygen=%.2f radix=%.2f draw=%.2f blit=%.2f | TOTAL=%.2f ms (view 0)",
                     numGaussians_, knobs_.compactDraw ? lastDrawnInstances_ : numGaussians_,
-                    tsRw_[slot], tsRh_[slot], renderScale_, keepFrac_, ringN_,
+                    tsRw_[slot], tsRh_[slot], lastScale_, keepFrac_, ringN_,
                     ms(0,1), ms(1,2), ms(2,3), ms(3,4), ms(4,5), ms(0,5));
         }
     }
@@ -1282,6 +1286,27 @@ void GsAdrenoRenderer::endFrame() {
 
 // ═══════════════════════════════ renderEye ══════════════════════════════════
 
+float GsAdrenoRenderer::resolveRenderScale(uint32_t viewW, uint32_t viewH) {
+    // DXR_GS_SCALE when set; under Full renderScale_ (1 unless DXR_GS_SCALE);
+    // else the quality level's scale for this view size.
+    float s = renderScale_;
+    if (!knobs_.renderScaleSet && quality_ != GsRenderQuality::Full)
+        s = std::max(0.2f, gsRenderQualityScale(quality_, viewW, viewH));
+    // One line when the scale really moves (a level change, a resize across a
+    // step, a full-screen toggle) — never per frame, and a drag-resize that
+    // crawls the scale by 0.01 a frame logs at most every 0.05.
+    if (quality_ != loggedQuality_ || loggedScale_ < 0.0f || std::fabs(s - loggedScale_) >= 0.05f ||
+        (s == 1.0f) != (loggedScale_ == 1.0f)) {
+        GS_LOGI("GsAdreno: render scale %.2f (%s, view %ux%u -> %ux%u)", s,
+                knobs_.renderScaleSet ? "DXR_GS_SCALE" : gsRenderQualityLabel(quality_), viewW, viewH,
+                (unsigned)std::lround(viewW * s), (unsigned)std::lround(viewH * s));
+        loggedScale_ = s;
+        loggedQuality_ = quality_;
+    }
+    lastScale_ = s;
+    return s;
+}
+
 void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainFormat,
                                  uint32_t imageWidth, uint32_t imageHeight,
                                  uint32_t viewportX, uint32_t viewportY,
@@ -1292,9 +1317,11 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
     if (!sceneLoaded_) return;
     const uint32_t N = numGaussians_;
 
-    // Scaled internal render dims.
-    uint32_t rw = (uint32_t)std::lround(viewportWidth * renderScale_);
-    uint32_t rh = (uint32_t)std::lround(viewportHeight * renderScale_);
+    // Scaled internal render dims (the quality level's scale for this view
+    // size, or DXR_GS_SCALE when set).
+    const float scale = resolveRenderScale(viewportWidth, viewportHeight);
+    uint32_t rw = (uint32_t)std::lround(viewportWidth * scale);
+    uint32_t rh = (uint32_t)std::lround(viewportHeight * scale);
     if (rw < 1) rw = 1; if (rh < 1) rh = 1;
     if (rw > width_) rw = width_; if (rh > height_) rh = height_;
 

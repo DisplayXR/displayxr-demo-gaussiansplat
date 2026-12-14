@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <vector>
 #include "gs_perf_knobs.h"
+#include "gs_render_quality.h"
 #include "gs_vulkan_utils.h"
 #include "gs_scene_loader.h"
 #include "gs_camera_rig.h"  // GsSceneMeasurements
@@ -249,6 +250,16 @@ struct GsRenderer {
     void setRenderScale(float s) { renderScale_ = (s > 0.05f && s <= 1.0f) ? s : 1.0f; }
     float renderScale() const { return renderScale_; }
 
+    //! Render quality (gs_render_quality.h): under Balanced / Performance the
+    //! scale comes from each view's size instead of renderScale_. Read per
+    //! renderEye; nothing is re-created (renderImage_ and the tile grid are
+    //! sized to the full view). DXR_GS_SCALE, when set, wins. Default Full,
+    //! which keeps renderScale_ (1 unless DXR_GS_SCALE / setRenderScale).
+    void setRenderQuality(GsRenderQuality q) { quality_ = q; }
+    GsRenderQuality renderQuality() const { return quality_; }
+    //! The scale the last renderEye() rendered at (1 before the first).
+    float lastRenderScale() const { return lastScale_; }
+
     // Load-time opacity cull: drop gaussians whose (already sigmoid'd) opacity is
     // below this before upload. Near-transparent splats still expand into
     // (gaussian,tile) fragments that get sorted + composited every eye but
@@ -285,6 +296,11 @@ private:
     uint32_t height_ = 0;
     uint32_t subgroupSize_ = 32;
     float renderScale_ = 1.0f;      // see setRenderScale()
+    GsRenderQuality quality_ = GsRenderQuality::Full;  // see setRenderQuality()
+    float lastScale_ = 1.0f;
+    float loggedScale_ = -1.0f;
+    GsRenderQuality loggedQuality_ = GsRenderQuality::Full;
+    float resolveRenderScale(uint32_t viewW, uint32_t viewH);
     float cullMinOpacity_ = 0.0f;   // see setCullMinOpacity()
     float cullKeepFrac_ = 1.0f;     // see setKeepFraction()
 

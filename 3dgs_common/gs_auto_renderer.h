@@ -15,12 +15,18 @@
  * native ARM64 exe is not the way out: the (x64) runtime loads in-process.
  *
  * GsAutoRenderer owns exactly one of GsRenderer / GsAdrenoRenderer and forwards
- * the API the desktop legs use. The choice is made once, in init():
+ * the API the desktop legs use. The choice is made once, in init(), by
+ * gsChooseRendererKindFor() (gs_renderer_choice.h):
  *
  *   1. DXR_GS_RENDERER=compute|graphics   (environment; A/B and escape hatch)
- *   2. tile-based GPU vendor -> graphics  (Qualcomm 0x5143, Apple 0x106B,
- *                                          ARM Mali 0x13B5, Imagination 0x1010)
- *   3. anything else         -> compute
+ *   2. the GPU lacks something the graphics renderer needs -> compute
+ *      (gsGraphicsRendererMissing below names it in the log line)
+ *   3. anything else -> graphics          (desktop GPUs included, since the
+ *                                          measurement in gs_renderer_choice.h)
+ *
+ * If the graphics renderer's init() still fails, init() logs it and brings
+ * the compute renderer up instead, so a device the capability check let
+ * through never ends with no renderer at all.
  *
  * A compile-time pin (GS_RENDERER_GRAPHICS / GS_RENDERER_COMPUTE, i.e. CMake
  * -DGS_RENDERER=GRAPHICS|COMPUTE) bypasses this type altogether (see
@@ -39,19 +45,22 @@
 
 #include "gs_renderer.h"
 #include "gs_adreno_renderer.h"
+#include "gs_render_quality.h"
+#include "gs_renderer_choice.h"
 
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
-enum class GsRendererKind { Compute, Graphics };
-
-//! "compute" / "graphics".
-const char* gsRendererKindName(GsRendererKind kind);
-
-//! True for the GPU vendors whose hardware is tile-based (deferred) rendering.
-bool gsIsTileBasedGpuVendor(uint32_t vendorID);
+//! The first thing `physicalDevice` lacks that the graphics renderer needs, or
+//! nullptr when it has all of it. The graphics renderer needs, beyond what the
+//! compute one does: R8G8B8A8_UNORM as a BLENDABLE colour attachment (the
+//! splats are composited by the blend unit), sampled with LINEAR filtering and
+//! as a blit source (the upscale onto the swapchain), and push constants big
+//! enough for its draws. All of these are required by the Vulkan spec for that
+//! format, so a conformant driver passes; the check is for the one that is not.
+const char* gsGraphicsRendererMissing(VkPhysicalDevice physicalDevice);
 
 //! Pick the renderer for this device. `envOverride` is the value of
 //! DXR_GS_RENDERER (nullptr / empty / unrecognised = no override). `outWhy`
@@ -129,6 +138,13 @@ struct GsAutoRenderer {
     void setBackdropStrength(float s);
     const float* backdropTint() const;
     bool silhouetteCoverage() const { return silhouetteOn_; }
+    //! Render quality (gs_render_quality.h): how many pixels a view renders
+    //! at. Takes effect on the next renderEye(), on either renderer; kept
+    //! across init(). DXR_GS_SCALE, when set, wins.
+    void setRenderQuality(GsRenderQuality q);
+    GsRenderQuality renderQuality() const { return quality_; }
+    //! The scale the last renderEye() rendered at (1 before the first).
+    float lastRenderScale() const;
     //! On by default here (see the file comment); a no-op on compute, which
     //! always honours the flag.
     void setHonorTransparentBg(bool on);
@@ -153,4 +169,5 @@ private:
     float backdropStrength_ = 1.0f;
     bool honorTransparentBg_ = true;
     bool swapchainMutable_ = false;
+    GsRenderQuality quality_ = GsRenderQuality::Full;
 };

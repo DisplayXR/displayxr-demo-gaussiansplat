@@ -165,6 +165,10 @@
 
 static volatile bool g_running = true;
 static GsActiveRenderer g_gsRenderer;
+// Render quality (gs_render_quality.h): R cycles it, the frame loop hands it to
+// the renderer. Remembered per user. Same thread here (the pump runs in-loop).
+static GsRenderQuality g_renderQuality = GsRenderQuality::Full;
+static GsRenderQualityCycler g_qualityCycler;  // DXR_GS_QUALITY_CYCLE_S (A/B aid)
 
 // Tile basis for a handle app: the app window (window × viewScale, #729-style).
 // Falls back to the display size on the hosted-NULL path.
@@ -2068,6 +2072,16 @@ static void HandleWindowEvent(AppXrSession& xr, const DxrWindowEvent& ev) {
                 // Ctrl+T = transparent background. Strict: bare T does nothing.
                 if (ctrl) ToggleTransparentBackground();
                 break;
+            case XK_r: case XK_R:
+                if (!ctrl) {
+                    // Render quality: Full -> Balanced -> Performance. Live, remembered.
+                    g_renderQuality = gsNextRenderQuality(g_renderQuality);
+                    const std::string path = gsViewerSettingsPath();
+                    const bool saved = gsSaveRenderQuality(path, g_renderQuality);
+                    LOG_INFO("Render quality: %s (R)%s%s", gsRenderQualityLabel(g_renderQuality),
+                             saved ? ", saved to " : ", NOT saved", saved ? path.c_str() : "");
+                }
+                break;
             case XK_m: case XK_M:
                 ToggleTurntable();
                 break;
@@ -2553,6 +2567,16 @@ int main(int argc, char** argv) {
       xrEnumerateSwapchainImages(xr.swapchain.swapchain, count, &count,
           (XrSwapchainImageBaseHeader*)swapchainImages.data()); }
 
+    {
+        std::string qSource;
+        g_renderQuality = gsStartupRenderQuality(qSource);
+        g_gsRenderer.setRenderQuality(g_renderQuality);
+        LOG_INFO("Render quality: %s (from %s; R cycles it)", gsRenderQualityLabel(g_renderQuality),
+                 qSource.c_str());
+        if (g_qualityCycler.initFromEnv())
+            LOG_INFO("DXR_GS_QUALITY_CYCLE_S=%.1f: stepping the render quality on a timer",
+                     g_qualityCycler.periodS);
+    }
     if (!g_gsRenderer.init(vkInstance, physDevice, vkDevice, graphicsQueue, queueFamilyIndex,
                            xr.swapchain.width, xr.swapchain.height))
         LOG_WARN("3DGS renderer init failed");
@@ -2699,6 +2723,12 @@ int main(int argc, char** argv) {
         }
 
         auto now = std::chrono::high_resolution_clock::now();
+        {
+            std::string line;
+            if (g_qualityCycler.tick(std::chrono::duration<double>(now.time_since_epoch()).count(),
+                                     g_renderQuality, line))
+                LOG_INFO("%s", line.c_str());
+        }
         float dt = std::chrono::duration<float>(now - lastTime).count();
         lastTime = now;
         // The move between viewpoints: a camera-rig move unwinds the scene orbit
@@ -3253,6 +3283,7 @@ int main(int argc, char** argv) {
                     // clipped alpha, or the rear clip oscillates (runtime#1470).
                     const bool hasContentMaskV3 = xr.hasDepthBudgetExt && xr.depthBudgetExtVersion >= 3;
                     g_gsRenderer.setSilhouetteCoverage(hasContentMaskV3 && g_transparentBg && xr.hasAppWindow);
+                    g_gsRenderer.setRenderQuality(g_renderQuality);  // R, read by the next renderEye
 
                     // The Library's 3D grid, when it is on, fills the atlas instead
                     // of the splats (browser_hud.h); the views and the layer are

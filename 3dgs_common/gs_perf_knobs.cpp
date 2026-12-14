@@ -111,8 +111,9 @@ bool equals(const char *envName, const char *androidProp, const char *match)
 Knobs load(float defaultRenderScale, float defaultKeepFrac)
 {
     Knobs k;
-    k.renderScale = getFloat("DXR_GS_SCALE", "debug.dxr.gs.scale", defaultRenderScale);
-    if (!(k.renderScale > 0.05f && k.renderScale <= 1.0f)) k.renderScale = defaultRenderScale;
+    k.renderScale = getFloat("DXR_GS_SCALE", "debug.dxr.gs.scale", -1.0f);
+    k.renderScaleSet = (k.renderScale > 0.05f && k.renderScale <= 1.0f);
+    if (!k.renderScaleSet) k.renderScale = defaultRenderScale;
     k.keepFrac = getFloat("DXR_GS_KEEP", "debug.dxr.gs.keep", defaultKeepFrac);
     if (!(k.keepFrac > 0.01f && k.keepFrac <= 1.0f)) k.keepFrac = defaultKeepFrac;
     k.cullAlpha = getFloat("DXR_GS_CULL_ALPHA", "debug.dxr.gs.cullalpha", 0.0f);

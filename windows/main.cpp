@@ -144,6 +144,10 @@ static HWND g_appWindow = nullptr;
 
 // 3DGS state
 static GsActiveRenderer g_gsRenderer;
+// Render quality (gs_render_quality.h): R cycles it on the message thread, the
+// render thread hands it to the renderer every frame. Remembered per user.
+static std::atomic<int> g_renderQuality{(int)GsRenderQuality::Full};
+static GsRenderQualityCycler g_qualityCycler;  // DXR_GS_QUALITY_CYCLE_S (A/B aid), render thread
 // Cross-thread scene-load queue: the file dialog runs on the main (message-pump)
 // thread, but the actual GsRenderer::loadScene() submits Vulkan work on the
 // graphics queue and so MUST run on the same thread that drives per-frame
@@ -2364,6 +2368,19 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             else if (wParam == VK_HOME) g_viewStepRequest.store(3);
             else if (wParam == 'P') g_viewStepRequest.store(4);
         }
+        // R = cycle the render quality (Full -> Balanced -> Performance):
+        // how many pixels each view renders at on a big window. Live, and
+        // remembered for the next launch (gs_render_quality.h).
+        if (wParam == 'R' && !(GetKeyState(VK_CONTROL) & 0x8000)) {
+            const GsRenderQuality q = gsNextRenderQuality((GsRenderQuality)g_renderQuality.load());
+            g_renderQuality.store((int)q);
+            const std::string path = gsViewerSettingsPath();
+            const bool saved = gsSaveRenderQuality(path, q);
+            ToastF("Render quality: %s", gsRenderQualityLabel(q));
+            LOG_INFO("Render quality: %s (R)%s%s", gsRenderQualityLabel(q),
+                     saved ? ", saved to " : ", NOT saved", saved ? path.c_str() : "");
+            return 0;
+        }
         // H = show / hide the ghost hands (gestures keep working either way).
         if (wParam == 'H' && g_handOverlay.ready()) {
             const bool on = !g_handsDraw.load();
@@ -3140,6 +3157,16 @@ static void RenderThreadFunc(
         XrSessionUpdateModeSwitch(*xr, inputSnapshot, perfStats.deltaTime);
 
         UpdatePerformanceStats(perfStats);
+        {
+            GsRenderQuality q = (GsRenderQuality)g_renderQuality.load();
+            std::string line;
+            if (g_qualityCycler.tick(std::chrono::duration<double>(
+                                         std::chrono::steady_clock::now().time_since_epoch()).count(),
+                                     q, line)) {
+                g_renderQuality.store((int)q);
+                LOG_INFO("%s", line.c_str());
+            }
+        }
         g_currentFps.store(perfStats.fps, std::memory_order_relaxed);
 
         // Auto-orbit gate (see AutoOrbitSuppressed). Drop the turntable for this
@@ -4439,6 +4466,8 @@ static void RenderThreadFunc(
                             // changed shape when the clip engaged would jitter on its own.
                             g_gsRenderer.setSilhouetteCoverage(
                                 hasContentMaskV3 && g_transparentBg.load() && g_borderless.load());
+                            // Render quality (R): a plain field the next renderEye reads.
+                            g_gsRenderer.setRenderQuality((GsRenderQuality)g_renderQuality.load());
 
                             // The Library's 3D grid, when it is on, fills the atlas instead
                             // of the splats (browser_hud.h). The scene's ROI is not the
@@ -4754,6 +4783,13 @@ static void RenderThreadFunc(
                                 if (dispRenderH == 0) dispRenderH = 1;
                                 std::wstring perfText = FormatPerformanceInfo(perfStats.fps, perfStats.frameTimeMs,
                                     dispRenderW, dispRenderH, windowW, windowH);
+                                {
+                                    wchar_t rqBuf[96];
+                                    swprintf(rqBuf, 96, L"\nRender quality: %hs, scale %.2f (R)",
+                                        gsRenderQualityLabel(g_gsRenderer.renderQuality()),
+                                        g_gsRenderer.lastRenderScale());
+                                    perfText += rqBuf;
+                                }
                                 std::wstring dispText = FormatDisplayInfo(xr->displayWidthM, xr->displayHeightM,
                                     xr->nominalViewerX, xr->nominalViewerY, xr->nominalViewerZ);
                                 dispText += L"\n" + FormatScaleInfo(xr->recommendedViewScaleX, xr->recommendedViewScaleY);
@@ -5465,6 +5501,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     {
         uint32_t renderW = xr.swapchain.width;   // Full width — mono uses entire swapchain
         uint32_t renderH = xr.swapchain.height;
+        {
+            std::string qSource;
+            const GsRenderQuality q = gsStartupRenderQuality(qSource);
+            g_renderQuality.store((int)q);
+            g_gsRenderer.setRenderQuality(q);
+            LOG_INFO("Render quality: %s (from %s; R cycles it)", gsRenderQualityLabel(q), qSource.c_str());
+            if (g_qualityCycler.initFromEnv())
+                LOG_INFO("DXR_GS_QUALITY_CYCLE_S=%.1f: stepping the render quality on a timer",
+                         g_qualityCycler.periodS);
+        }
         const bool gsInitOk = g_gsRenderer.init(vkInstance, physDevice, vkDevice, graphicsQueue,
                                                 queueFamilyIndex, renderW, renderH);
 #if defined(GS_RENDERER_RUNTIME)

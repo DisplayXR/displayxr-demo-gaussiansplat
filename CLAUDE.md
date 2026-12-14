@@ -63,9 +63,10 @@ The Linux leg (`linux/main.cpp`) is a **hosted-NULL harness**: it passes no
 window binding, so the runtime self-creates a window. Faithful app-owned
 windowing/input and on-screen validation (needs the Linux runtime + a GPU + an
 X server) is a later pass — see the `TODO(Phase 3)` in `linux/main.cpp` for
-wiring `XR_DXR_xlib_window_binding` (runtime Phase 3a). The generic **COMPUTE**
-splat renderer (`GsRenderer`) is used on Linux desktop; the Adreno/TBDR
-graphics path (`gs_adreno_renderer`) is Android/Apple-Silicon only. Recipe:
+wiring `XR_DXR_xlib_window_binding` (runtime Phase 3a). The Linux leg uses the
+**graphics** splat renderer (`GsAdrenoRenderer`): `GS_RENDERER` defaults to
+`GRAPHICS` in `linux/CMakeLists.txt` and `scripts/build_linux.sh`, a compile-time
+pin (see the table below). Recipe:
 the runtime repo's `docs/guides/linux-demo-port.md`.
 
 ### Linux packaging (`.deb`) — one package for 22.04, 24.04 and 26.04
@@ -98,7 +99,7 @@ GPUs). `gs_renderer_select.h` names the one a leg uses as `GsActiveRenderer`:
 
 | Leg | `GS_RENDERER` default | `GsActiveRenderer` |
 |---|---|---|
-| Windows | `AUTO` | `GsAutoRenderer` (`gs_auto_renderer.h`): picks at `init()` from `VkPhysicalDeviceProperties::vendorID`. Graphics for Qualcomm `0x5143`, Apple `0x106B`, ARM Mali `0x13B5`, Imagination `0x1010`; compute otherwise. `DXR_GS_RENDERER=compute\|graphics` overrides. |
+| Windows | `AUTO` | `GsAutoRenderer` (`gs_auto_renderer.h`, rules in `gs_renderer_choice.h`): **graphics on every GPU** (desktop vendors too, since the desktop measurement), compute only when the device lacks a format feature the graphics renderer needs (`gsGraphicsRendererMissing`) or when graphics `init()` fails (logged fallback). `DXR_GS_RENDERER=compute\|graphics` overrides; a `graphics` override is refused, with a log line, on a device missing such a feature. |
 | macOS | `AUTO` | `GsAdrenoRenderer` (compile time) |
 | Linux | `GRAPHICS` | `GsAdrenoRenderer` (compile time) |
 | Android | n/a | `GsAdrenoRenderer`, included directly |
@@ -120,6 +121,20 @@ on graphics, equal to `fitBounds()` on compute), `loadDebugScene` (compute
 only), `readSilhouetteCoverage` (on graphics it waits for every in-flight frame),
 and the Windows swapchain is not created `MUTABLE_FORMAT`, so the graphics
 renderer takes the blit + scratch + copy transfer there, not the present pass.
+Memory: the graphics renderer keeps per-frame buffers per (frame in flight x
+view), about 580 B per gaussian against the compute renderer's ~470 B plus a
+fragment-sized sort that grows with the view, so expect a few hundred MB more
+at 2 M gaussians, plus four full-size render targets (frames in flight x views) where compute has one.
+
+**Render quality** (`gs_render_quality.{h,cpp}`, key `R`, README § Render
+quality): Full / Balanced / Performance pick each view's render scale from its
+size (`gsRenderQualityScale`). Both renderers resolve it per `renderEye`
+(`resolveRenderScale`), so it is live and follows resizes; `DXR_GS_SCALE` wins
+when set; Full keeps the historical path exactly. Remembered in
+`<settings dir>/viewer.txt`; `DXR_GS_QUALITY` overrides one launch;
+`DXR_GS_QUALITY_CYCLE_S=N` steps the levels on a timer and logs the fps of each
+(unattended A/B). Unit tests: `gs_render_quality_test`, `gs_renderer_choice_test`
+(run in CI's Linux job).
 
 ## Input handling
 

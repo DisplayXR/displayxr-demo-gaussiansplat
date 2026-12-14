@@ -7,41 +7,25 @@
 
 #include "gs_auto_renderer.h"
 
-#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 
-const char* gsRendererKindName(GsRendererKind kind)
+const char* gsGraphicsRendererMissing(VkPhysicalDevice physicalDevice)
 {
-    return kind == GsRendererKind::Graphics ? "graphics" : "compute";
-}
-
-namespace {
-
-const char* TileBasedVendorName(uint32_t vendorID)
-{
-    switch (vendorID) {
-    case 0x5143: return "Qualcomm";
-    case 0x106B: return "Apple";
-    case 0x13B5: return "ARM";
-    case 0x1010: return "Imagination";
-    default:     return nullptr;
-    }
-}
-
-bool EqualsNoCase(const char* a, const char* b)
-{
-    for (; *a && *b; ++a, ++b) {
-        if (std::tolower((unsigned char)*a) != std::tolower((unsigned char)*b)) return false;
-    }
-    return *a == *b;
-}
-
-} // namespace
-
-bool gsIsTileBasedGpuVendor(uint32_t vendorID)
-{
-    return TileBasedVendorName(vendorID) != nullptr;
+    if (physicalDevice == VK_NULL_HANDLE) return nullptr;  // nothing to ask
+    VkFormatProperties fp = {};
+    vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_R8G8B8A8_UNORM, &fp);
+    const VkFormatFeatureFlags f = fp.optimalTilingFeatures;
+    if (!(f & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return "R8G8B8A8_UNORM colour attachments";
+    if (!(f & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)) return "blending into R8G8B8A8_UNORM";
+    if (!(f & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) return "linear filtering of R8G8B8A8_UNORM";
+    if (!(f & VK_FORMAT_FEATURE_BLIT_SRC_BIT)) return "R8G8B8A8_UNORM as a blit source";
+    VkPhysicalDeviceProperties props = {};
+    vkGetPhysicalDeviceProperties(physicalDevice, &props);
+    // The largest push-constant block the graphics renderer uses is well under
+    // the spec minimum of 128 bytes; a device reporting less is not conformant.
+    if (props.limits.maxPushConstantsSize < 128) return "128 bytes of push constants";
+    return nullptr;
 }
 
 GsRendererKind gsChooseRendererKind(VkPhysicalDevice physicalDevice,
@@ -50,30 +34,10 @@ GsRendererKind gsChooseRendererKind(VkPhysicalDevice physicalDevice,
 {
     VkPhysicalDeviceProperties props = {};
     if (physicalDevice != VK_NULL_HANDLE) vkGetPhysicalDeviceProperties(physicalDevice, &props);
-    const char* tbVendor = TileBasedVendorName(props.vendorID);
-
-    char gpu[384];
-    snprintf(gpu, sizeof(gpu), "GPU '%s', vendor 0x%04X%s%s", props.deviceName, props.vendorID,
-             tbVendor ? " " : "", tbVendor ? tbVendor : "");
-
-    outWhy.clear();
-    if (envOverride && *envOverride) {
-        const bool wantGraphics = EqualsNoCase(envOverride, "graphics");
-        if (wantGraphics || EqualsNoCase(envOverride, "compute")) {
-            outWhy = std::string("DXR_GS_RENDERER=") + envOverride + " override; " + gpu;
-            return wantGraphics ? GsRendererKind::Graphics : GsRendererKind::Compute;
-        }
-        // Unrecognised: fall through to the GPU rule, and say so.
-        outWhy = std::string("DXR_GS_RENDERER='") + envOverride +
-                 "' not recognised (compute|graphics), ignored; ";
-    }
-
-    if (tbVendor) {
-        outWhy += std::string("tile-based ") + gpu;
-        return GsRendererKind::Graphics;
-    }
-    outWhy += std::string("not a tile-based vendor: ") + gpu;
-    return GsRendererKind::Compute;
+    char gpu[320];
+    snprintf(gpu, sizeof(gpu), "GPU '%s', vendor 0x%04X", props.deviceName, props.vendorID);
+    return gsChooseRendererKindFor(props.vendorID, gpu, envOverride,
+                                   gsGraphicsRendererMissing(physicalDevice), outWhy);
 }
 
 // Forward to whichever renderer exists; `fallback` before init().
@@ -114,14 +78,25 @@ bool GsAutoRenderer::init(VkInstance instance,
         graphics_->setBackdropStrength(backdropStrength_);
         graphics_->setHonorTransparentBg(honorTransparentBg_);
         graphics_->setSwapchainMutableFormat(swapchainMutable_);
-        return graphics_->init(instance, physicalDevice, device, queue, queueFamilyIndex,
-                               renderWidth, renderHeight);
+        graphics_->setRenderQuality(quality_);
+        if (graphics_->init(instance, physicalDevice, device, queue, queueFamilyIndex,
+                            renderWidth, renderHeight)) {
+            return true;
+        }
+        // The capability check let this device through and init still failed:
+        // bring the compute renderer up rather than leave the app with none.
+        graphics_->cleanup();
+        graphics_.reset();
+        kind_ = GsRendererKind::Compute;
+        summary_ += "; graphics renderer init FAILED, falling back to compute";
+        printf("Splat renderer: graphics renderer init failed, falling back to compute\n");
     }
     compute_ = std::make_unique<GsRenderer>();
     compute_->setCursorRayCast(cursorRayCast_);
     compute_->setSilhouetteCoverage(silhouetteOn_);
     compute_->setBackdrop(backdropOn_);
     compute_->setBackdropStrength(backdropStrength_);
+    compute_->setRenderQuality(quality_);
     return compute_->init(instance, physicalDevice, device, queue, queueFamilyIndex,
                           renderWidth, renderHeight);
 }
@@ -245,6 +220,14 @@ void GsAutoRenderer::setSilhouetteCoverage(bool on)
     silhouetteOn_ = on;
     GS_AUTO_FWD_VOID(setSilhouetteCoverage(on));
 }
+
+void GsAutoRenderer::setRenderQuality(GsRenderQuality q)
+{
+    quality_ = q;
+    GS_AUTO_FWD_VOID(setRenderQuality(q));
+}
+
+float GsAutoRenderer::lastRenderScale() const { GS_AUTO_FWD(lastRenderScale(), 1.0f); }
 
 void GsAutoRenderer::setHonorTransparentBg(bool on)
 {

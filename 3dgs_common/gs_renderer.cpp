@@ -351,9 +351,13 @@ bool GsRenderer::init(VkInstance instance,
     initialized_ = true;
     GS_LOGI("GsRenderer: initialized (%ux%u, subgroup=%u, tiles=%ux%u, ts_period=%.2fns valid_bits=%u)",
             width_, height_, subgroupSize_, tileX_, tileY_, timestampPeriod_, tsValidBits_);
-    GS_LOGI("GsRenderer: knobs scale=%.2f keep=%.2f cullAlpha=%.3f extent=%s "
+    GS_LOGI("GsRenderer: knobs scale=%.2f%s keep=%.2f cullAlpha=%.3f extent=%s "
             "invCull=%s maxRadiusFrac=%.3f",
-            renderScale_, cullKeepFrac_, cullMinOpacity_,
+            renderScale_,
+            knobs_.renderScaleSet ? " (DXR_GS_SCALE, wins over the render quality)"
+                                  : (std::string(" (unset: render quality ") +
+                                     gsRenderQualityLabel(quality_) + ")").c_str(),
+            cullKeepFrac_, cullMinOpacity_,
             knobs_.opacityExtent ? "opacity" : "3sigma",
             knobs_.invisibleCull ? "on" : "off", knobs_.maxRadiusFrac);
     return true;
@@ -1412,6 +1416,25 @@ void GsRenderer::updateUniforms(const float viewMatrix[16], const float projMatr
     vkUnmapMemory(device_, uniformBuffer_.memory);
 }
 
+// The scale a view of this size renders at: DXR_GS_SCALE when set; under Full
+// renderScale_ (1 unless setRenderScale); else the quality level's. One log
+// line when it really moves, never per frame.
+float GsRenderer::resolveRenderScale(uint32_t viewW, uint32_t viewH)
+{
+    float s = renderScale_;
+    if (!knobs_.renderScaleSet && quality_ != GsRenderQuality::Full)
+        s = gsRenderQualityScale(quality_, viewW, viewH);
+    if (quality_ != loggedQuality_ || loggedScale_ < 0.0f || std::fabs(s - loggedScale_) >= 0.05f ||
+        (s == 1.0f) != (loggedScale_ == 1.0f)) {
+        GS_LOGI("GsRenderer: render scale %.2f (%s, view %ux%u)", s,
+                knobs_.renderScaleSet ? "DXR_GS_SCALE" : gsRenderQualityLabel(quality_), viewW, viewH);
+        loggedScale_ = s;
+        loggedQuality_ = quality_;
+    }
+    lastScale_ = s;
+    return s;
+}
+
 // ═════════════════════════════════════════════════════════════════════════
 // renderEye — full per-frame compute dispatch sequence
 // ═════════════════════════════════════════════════════════════════════════
@@ -1446,9 +1469,10 @@ void GsRenderer::renderEye(VkImage swapchainImage,
     // multiple of the 16px tile so the grid stays whole. renderImage_ is full-
     // viewport-sized, so the scaled region [0,0]-[rw,rh] always fits.
     uint32_t rw = viewportWidth, rh = viewportHeight;
-    if (renderScale_ < 0.999f) {
-        uint32_t sw = (uint32_t)(viewportWidth  * renderScale_);
-        uint32_t sh = (uint32_t)(viewportHeight * renderScale_);
+    const float scale = resolveRenderScale(viewportWidth, viewportHeight);
+    if (scale < 0.999f) {
+        uint32_t sw = (uint32_t)(viewportWidth  * scale);
+        uint32_t sh = (uint32_t)(viewportHeight * scale);
         rw = (sw < 16u) ? 16u : (sw & ~15u);
         rh = (sh < 16u) ? 16u : (sh & ~15u);
     }
@@ -1959,7 +1983,7 @@ void GsRenderer::renderEye(VkImage swapchainImage,
                         "preproc=%.2f prefix=%.2f preSort=%.2f radix=%.2f "
                         "tileBnd=%.2f render=%.2f blit=%.2f | TOTAL=%.2f ms",
                         viewportX, numInstances, viewportWidth, viewportHeight,
-                        rw, rh, renderScale_,
+                        rw, rh, lastScale_,
                         ms(0, 1), ms(1, 2), ms(2, 3), ms(3, 4),
                         ms(4, 5), ms(5, 6), ms(6, 7), ms(0, 7));
             }

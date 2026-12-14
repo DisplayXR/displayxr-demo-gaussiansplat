@@ -45,6 +45,7 @@
 #include <cstdint>
 #include <vector>
 #include "gs_perf_knobs.h"
+#include "gs_render_quality.h"
 #include "gs_vulkan_utils.h"
 #include "vk_frame_ring.h"  // displayxr-common (displayxr::rules) >= v2.28.0
 
@@ -208,6 +209,16 @@ struct GsAdrenoRenderer {
     //! needs no reinterpretation and always takes the present pass. Call it
     //! before the first renderEye; DXR_GS_PRESENT_PASS=0 overrides it.
     void setSwapchainMutableFormat(bool on) { swapchainMutable_ = on; }
+
+    //! Render quality (gs_render_quality.h): the scale each view renders at,
+    //! from its size. Read per renderEye, so a change shows on the next frame
+    //! and re-creates nothing (renderImage_ is allocated at the full view size
+    //! and the scaled corner of it is used). DXR_GS_SCALE / debug.dxr.gs.scale,
+    //! when set, wins. Default Full; Android never calls it.
+    void setRenderQuality(GsRenderQuality q) { quality_ = q; }
+    GsRenderQuality renderQuality() const { return quality_; }
+    //! The scale the last renderEye() rendered at (1 before the first).
+    float lastRenderScale() const { return lastScale_; }
     uint32_t silhouetteCoverageWidth() const { return coverageW_; }
     uint32_t silhouetteCoverageHeight() const { return coverageH_; }
 
@@ -253,6 +264,13 @@ private:
     // pipeline runs at scale×eye dims then linear-upscales the blit.
     float renderScale_ = 1.0f;
     float keepFrac_ = 1.0f;     // load-time decimation (1.0 = keep all)
+    GsRenderQuality quality_ = GsRenderQuality::Full;  // see setRenderQuality
+    float lastScale_ = 1.0f;    // the scale the last view rendered at
+    float loggedScale_ = -1.0f; // the scale last logged (a line per real change)
+    GsRenderQuality loggedQuality_ = GsRenderQuality::Full;
+    //! The scale a view of this size renders at: DXR_GS_SCALE when set, else
+    //! the quality level's. Logs one line when it moves.
+    float resolveRenderScale(uint32_t viewW, uint32_t viewH);
 
     // Resolved DXR_GS_* levers (gs_perf_knobs.h). Read once in init(); the
     // per-frame path only reads the already-resolved fields, never the
