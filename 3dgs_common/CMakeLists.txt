@@ -250,6 +250,9 @@ add_library(gs_renderer STATIC
     gs_auto_renderer.cpp
     gs_perf_knobs.h
     gs_perf_knobs.cpp
+    gs_render_quality.h
+    gs_render_quality.cpp
+    gs_renderer_choice.h
     gs_scene_loader.h
     gs_scene_loader.cpp
     gs_spz_loader.h
@@ -431,6 +434,22 @@ if(NOT ANDROID)
             MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
         )
     endif()
+
+    # gs_renderer_choice_test + gs_render_quality_test: which splat renderer a
+    # GPU gets (vendor, DXR_GS_RENDERER, a missing capability) and the render
+    # quality's scale rule + its settings text. Pure C++; exit 0 = pass.
+    add_executable(gs_renderer_choice_test gs_renderer_choice_test.cpp)
+    target_include_directories(gs_renderer_choice_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_executable(gs_render_quality_test gs_render_quality_test.cpp gs_render_quality.cpp)
+    target_include_directories(gs_render_quality_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    foreach(_t gs_renderer_choice_test gs_render_quality_test)
+        set_target_properties(${_t} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+        if(MSVC)
+            set_target_properties(${_t} PROPERTIES
+                MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+            )
+        endif()
+    endforeach()
 
     # gs_raycast_probe: build + per-frame cost of the cursor ray cast
     # (gs_raycast.h) on real assets, checked against a brute-force composite.

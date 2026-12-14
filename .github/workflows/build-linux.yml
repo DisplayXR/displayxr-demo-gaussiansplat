@@ -219,6 +219,16 @@ jobs:
         if: needs.DetectChanges.outputs.docs_only != 'true'
         run: ./build/3dgs_common/gs_orbit_motion_test
 
+      # Which splat renderer a GPU gets, and the render-quality scale rule +
+      # its settings file (3dgs_common/gs_renderer_choice_test.cpp,
+      # gs_render_quality_test.cpp). CPU-only.
+      - name: Renderer choice unit test
+        if: needs.DetectChanges.outputs.docs_only != 'true'
+        run: ./build/3dgs_common/gs_renderer_choice_test
+      - name: Render quality unit test
+        if: needs.DetectChanges.outputs.docs_only != 'true'
+        run: ./build/3dgs_common/gs_render_quality_test
+
   # Aggregate context. The main-protection ruleset requires the check "Build
   # Linux"; the matrix legs report as "Build (Ubuntu <lts>)", so this job keeps
   # the required context reporting and green only when EVERY leg passed. (The

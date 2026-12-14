@@ -14,18 +14,23 @@
  *     Windows-on-ARM), where the compute path's global sort + storage-image
  *     scatter are exactly wrong.
  *
- * Pick the graphics renderer where the GPU is TBDR, the compute one otherwise.
+ * The graphics renderer was written for TBDR GPUs; measured on an
+ * immediate-mode desktop GPU it also wins (its sort covers N gaussians, not N x
+ * fragments), so it is the default everywhere now and the compute renderer is
+ * the A/B and fallback path (gs_renderer_choice.h).
  *
  * Three ways to get there, in order of precedence:
  *   - GS_RENDERER_GRAPHICS / GS_RENDERER_COMPUTE predefined (CMake
  *     -DGS_RENDERER=GRAPHICS|COMPUTE): a hard compile-time pin.
  *   - GS_RENDERER_RUNTIME (the Windows default): GsAutoRenderer chooses at
- *     startup from the VkPhysicalDevice's vendor, with DXR_GS_RENDERER=
- *     compute|graphics as the override (gs_auto_renderer.h). The CPU
+ *     startup from the VkPhysicalDevice (graphics unless it lacks a feature
+ *     the graphics renderer needs), with DXR_GS_RENDERER=compute|graphics as
+ *     the override (gs_auto_renderer.h, gs_renderer_choice.h). The CPU
  *     architecture is the wrong key on Windows: the shipped exe is x64 and runs
  *     emulated on Windows-on-ARM, on an Adreno.
  *   - otherwise a compile-time default from the platform (macOS: graphics;
- *     Linux: compute, though linux/CMakeLists.txt pins GRAPHICS).
+ *     Linux: compute here, but linux/CMakeLists.txt and build_linux.sh pass
+ *     GS_RENDERER=GRAPHICS, so the shipped Linux build uses graphics).
  *
  * NOTE: the Android leg includes gs_adreno_renderer.h directly (its NativeAct
  * harness predates this header); this selector drives the desktop legs.

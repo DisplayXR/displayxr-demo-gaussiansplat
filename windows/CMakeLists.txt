@@ -175,14 +175,12 @@ target_link_libraries(gaussian_splatting_handle_vk_win PRIVATE
 )
 
 # Splat-renderer selection (see gs_renderer_select.h). AUTO = chosen at RUN
-# time from the GPU the session actually runs on (gs_auto_renderer.h): graphics
-# on a tile-based GPU (Qualcomm Adreno, i.e. Snapdragon-X / Windows-on-ARM, where
-# this x64 exe runs emulated and a compile-time _M_ARM64 test never fires),
-# compute otherwise; DXR_GS_RENDERER=compute|graphics overrides it per launch.
-# GRAPHICS / COMPUTE are hard compile-time pins that ignore the env var — force
-# GRAPHICS to benchmark the TBDR path on an immediate-mode desktop GPU (the gate
-# the desktop-eval plan requires before flipping any default on Windows), or
-# COMPUTE to pin the legacy path.
+# time from the GPU the session actually runs on (gs_auto_renderer.h, rules in
+# gs_renderer_choice.h): graphics on every GPU, desktop ones included, compute
+# only when the device lacks a format feature the graphics renderer needs or its
+# init fails; DXR_GS_RENDERER=compute|graphics overrides it per launch (never
+# keyed on _M_ARM64: this x64 exe runs emulated on Windows-on-ARM).
+# GRAPHICS / COMPUTE are hard compile-time pins that ignore the env var.
 set(GS_RENDERER "AUTO" CACHE STRING "Splat renderer: AUTO | COMPUTE | GRAPHICS")
 set_property(CACHE GS_RENDERER PROPERTY STRINGS AUTO COMPUTE GRAPHICS)
 if(GS_RENDERER STREQUAL "GRAPHICS")

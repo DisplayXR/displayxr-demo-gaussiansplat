@@ -36,6 +36,7 @@
 #include "dxr_worst_case.h"    // XrDisplayRenderingWorstCaseDXR sizing + v27 table-changed event (ADR-066)
 #include "dxr_view_config.h"   // DxrSelectViewConfigType + DxrAliasInactiveViews (displayxr::rules; runtime#1486, ADR-041)
 
+#include <atomic>
 #include <cctype>
 #include <cstdarg>
 #include <memory>
@@ -351,6 +352,10 @@ static bool g_forceOpaque = false;
 // 3DGS state
 static GsActiveRenderer g_gsRenderer;
 static std::string g_loadedFileName;
+// Render quality (gs_render_quality.h): R cycles it, the render loop hands it
+// to the renderer every frame. Remembered per user.
+static std::atomic<int> g_renderQuality{(int)GsRenderQuality::Full};
+static GsRenderQualityCycler g_qualityCycler;  // DXR_GS_QUALITY_CYCLE_S (A/B aid)
 
 static double g_avgFrameTime = 0.0;
 static uint64_t g_frameCount = 0;
@@ -1060,6 +1065,16 @@ static bool BrowserKeyFromCode(unsigned short code, gsbrowser::Key &k) {
             if (g_input.renderingModeCount > 4) g_input.currentRenderingMode = 4;
             g_input.renderingModeChangeRequested = true;
             break;
+        case 'r': case 'R': {
+            // Render quality: Full -> Balanced -> Performance. Live, remembered.
+            const GsRenderQuality q = gsNextRenderQuality((GsRenderQuality)g_renderQuality.load());
+            g_renderQuality.store((int)q);
+            const std::string path = gsViewerSettingsPath();
+            const bool saved = gsSaveRenderQuality(path, q);
+            LOG_INFO("Render quality: %s (R)%s%s", gsRenderQualityLabel(q),
+                     saved ? ", saved to " : ", NOT saved", saved ? path.c_str() : "");
+            break;
+        }
         case '\t':
             g_input.hudVisible = !g_input.hudVisible;
             break;
@@ -3113,6 +3128,16 @@ int main(int argc, char** argv) {
     // Initialize 3DGS renderer
     { uint32_t rw = xr.swapchain.width;   // Full width — mono uses entire swapchain
       uint32_t rh = xr.swapchain.height;
+      {
+          std::string qSource;
+          const GsRenderQuality q = gsStartupRenderQuality(qSource);
+          g_renderQuality.store((int)q);
+          g_gsRenderer.setRenderQuality(q);
+          LOG_INFO("Render quality: %s (from %s; R cycles it)", gsRenderQualityLabel(q), qSource.c_str());
+          if (g_qualityCycler.initFromEnv())
+              LOG_INFO("DXR_GS_QUALITY_CYCLE_S=%.1f: stepping the render quality on a timer",
+                       g_qualityCycler.periodS);
+      }
       if (!g_gsRenderer.init(vkInstance, physDevice, vkDevice, graphicsQueue, queueFamilyIndex, rw, rh))
           LOG_WARN("3DGS renderer init failed");
       // Depth-aware cursor: every load from here on also builds the splat ray
@@ -3371,6 +3396,14 @@ int main(int argc, char** argv) {
                      -g_focusTarget[2]);
         }
         g_avgFrameTime = g_avgFrameTime * 0.95 + deltaTime * 0.05;
+        {
+            GsRenderQuality q = (GsRenderQuality)g_renderQuality.load();
+            std::string line;
+            if (g_qualityCycler.tick(std::chrono::duration<double>(now.time_since_epoch()).count(), q, line)) {
+                g_renderQuality.store((int)q);
+                LOG_INFO("%s", line.c_str());
+            }
+        }
 
         // System Settings > Accessibility > Reduce motion: the setting chip shows and
         // hides without fading (read about once a second).
@@ -4354,6 +4387,8 @@ int main(int argc, char** argv) {
                             if (gridDrawn) {
                                 // Drawn.
                             } else if (g_gsRenderer.hasScene()) {
+                                // Render quality (R): read by the next renderEye.
+                                g_gsRenderer.setRenderQuality((GsRenderQuality)g_renderQuality.load());
                                 // INV-4.10: every view into ONE command buffer,
                                 // ONE submit, never waited (GsAdrenoRenderer's
                                 // per-frame ring) — endFrame() before the
@@ -4582,6 +4617,7 @@ int main(int argc, char** argv) {
                         "Transparent: %s\n"
                         "FPS: %.0f (%.1f ms)\n"
                         "Render: %ux%u  Window: %ux%u\n"
+                        "Render quality: %s, scale %.2f (R)\n"
                         "Display: %.3f x %.3f m\n"
                         "%@"
                         "Vdisplay: (%.2f, %.2f, %.2f)\n",
@@ -4595,6 +4631,7 @@ int main(int argc, char** argv) {
                         g_transparentBg ? "ON" : "OFF",
                         fps, g_avgFrameTime * 1000.0,
                         g_renderW, g_renderH, g_windowW, g_windowH,
+                        gsRenderQualityLabel(g_gsRenderer.renderQuality()), g_gsRenderer.lastRenderScale(),
                         xr.displayWidthM, xr.displayHeightM,
                         eyesStr,
                         g_input.cameraPosX, g_input.cameraPosY, g_input.cameraPosZ];

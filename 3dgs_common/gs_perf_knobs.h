@@ -60,6 +60,10 @@ constexpr uint32_t kFlagInvisibleCull = 2u;
 //! One resolved set of `DXR_GS_*` levers. Read once per renderer `init()`.
 struct Knobs {
     float renderScale = 1.0f;       //!< DXR_GS_SCALE        / debug.dxr.gs.scale
+    //! True when DXR_GS_SCALE / debug.dxr.gs.scale was SET to a valid value.
+    //! Then it wins over the render-quality level (gs_render_quality.h): it is
+    //! the A/B lever, and a run that sets it must get exactly that scale.
+    bool renderScaleSet = false;
     float keepFrac = 1.0f;          //!< DXR_GS_KEEP         / debug.dxr.gs.keep
     float cullAlpha = 0.0f;         //!< DXR_GS_CULL_ALPHA   (lossy, default off)
     bool opacityExtent = true;      //!< DXR_GS_EXTENT=3sigma disables

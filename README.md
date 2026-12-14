@@ -33,6 +33,7 @@ A test scene, `butterfly.spz`, is bundled and auto-loads at startup.
 | Drag-and-drop (Windows, macOS) | Load a `.ply` / `.spz` / `.sog` dropped onto the window |
 | Space | Reset pose, zoom, depth, auto-orbit, flip (glides back; any drag, pinch or wheel takes over) |
 | PageDown or `]` / PageUp or `[` / Home | Next / previous / opening stored viewpoint, when the file carries two or more (`extras.displayxr.views`); also **Viewpoint** in the dock's Menu. Not while the Library or a text field has focus. Space then resets to the current viewpoint |
+| `R` | Render quality: Full → Balanced → Performance (live; remembered for the next launch, see [Render quality](#render-quality)) |
 | Tab | Info panel (also in **More**) |
 | F1 or `?` | Keyboard shortcuts sheet |
 | One-finger drag (Android) | Orbit the splat |
@@ -664,20 +665,24 @@ file path, the Open dialog, drag-and-drop) loads normally.
 
 Every renderer-side performance lever is an **environment variable**, read once
 when the renderer initialises, on all four platforms and on both splat
-renderers (`GsRenderer`, the compute compositor used on Windows with an
-immediate-mode GPU, and `GsAdrenoRenderer`, the graphics/TBDR path used on
-Linux, Android, Apple Silicon and Windows-on-ARM). They are environment
+renderers (`GsRenderer`, the compute compositor, and `GsAdrenoRenderer`, the
+graphics renderer every leg uses by default). They are environment
 variables and not command-line flags so they can never collide with the
 viewer's scene/URL argument parsing.
 
-> **Which renderer on Windows.** Chosen at **run time from the GPU**, not from
-> the CPU architecture the exe was built for: the graphics renderer on a
-> tile-based GPU (Vulkan `vendorID` Qualcomm `0x5143`, Apple `0x106B`, ARM Mali
-> `0x13B5`, Imagination `0x1010`), the compute renderer otherwise. The shipped
-> exe is x64 and runs emulated on a Snapdragon (Windows-on-ARM) machine, where a
-> compile-time choice gave the Adreno the compute path: its dispatches held the
-> GPU, the runtime's 60 Hz re-weave queued behind them, and head tracking and
-> the transparent-window silhouette lagged the content. Override per launch with
+> **Which renderer on Windows.** Chosen at **run time from the GPU**
+> (`GsAutoRenderer`, `gs_renderer_choice.h`): the **graphics** renderer on every
+> GPU, desktop ones included, unless the device lacks something it needs
+> (blendable, linearly filtered `R8G8B8A8_UNORM`; all required by the Vulkan
+> spec), in which case the compute renderer is used and the log says what was
+> missing. If the graphics renderer still fails to initialise, the app brings
+> the compute one up instead. Until this change only tile-based GPUs (Vulkan
+> `vendorID` Qualcomm `0x5143`, Apple `0x106B`, ARM Mali `0x13B5`, Imagination
+> `0x1010`) got the graphics renderer; measured on a desktop GPU the graphics
+> renderer also holds the frame cap in a window and is at least as fast full
+> screen on large scenes, with the same pictures. The choice is never keyed on
+> the CPU architecture: the shipped exe is x64 and runs emulated on
+> Windows-on-ARM, where the GPU is an Adreno. Override per launch with
 > `DXR_GS_RENDERER=compute|graphics`; pin at configure time with
 > `-DGS_RENDERER=COMPUTE|GRAPHICS` (a pinned build ignores the variable). The
 > app log has one `Splat renderer: graphics|compute (...)` line per session
@@ -693,6 +698,32 @@ viewer's scene/URL argument parsing.
 > The `GsAdreno: knobs ...` vs `GsRenderer: knobs ...` startup log line tells
 > you which one a given build actually linked.
 
+### Render quality
+
+On a large window the splat cost is per pixel, so the lever that moves the
+frame rate there is how many pixels each view is rendered at. `R` cycles three
+levels (also in the HUD as `Render quality: <level>, scale <s>`):
+
+| Level | Scale of each view |
+|---|---|
+| **Full** (default) | 1.0: every pixel |
+| **Balanced** | 1.0 until a view exceeds ~0.75 Mpx, then scaled so it renders about that many, never below 0.6. One view of a full-screen 3840x2160 panel in a 2-view 3D mode (1920x1080) renders at 0.60; an ordinary window is not scaled. |
+| **Performance** | the same rule with ~0.45 Mpx and a 0.5 floor |
+
+The scale follows the view size, so a window resize, a full-screen toggle or a
+rendering-mode change re-evaluates it with the chosen level kept. Both
+renderers render into a target already sized for the full view and use a
+corner of it, so a change takes effect on the next frame and re-creates
+nothing. The choice is remembered per user in `viewer.txt`
+(`render_quality=balanced`) in `%APPDATA%\DisplayXR\GaussianSplat`,
+`~/Library/Application Support/DisplayXR/GaussianSplat` or
+`$XDG_CONFIG_HOME/displayxr/gaussiansplat`. `DXR_GS_QUALITY=full|balanced|performance`
+overrides it for one launch, and `DXR_GS_SCALE` (below), when set, wins over
+the level. The renderer logs `render scale <s> (<level>, view WxH -> wxh)`
+whenever the scale actually changes. Logic and persistence:
+`3dgs_common/gs_render_quality.{h,cpp}` (Android does not use it and keeps its
+own default).
+
 On **Android** each one also falls back to its historical `debug.dxr.gs.*`
 system property when the environment variable is unset, so
 `adb shell setprop debug.dxr.gs.scale 0.6` keeps working exactly as before.
@@ -706,7 +737,9 @@ change the image are off until you ask for them.
 |---|---|---|---|
 | `DXR_GS_EXTENT` | `opacity` | no | Quad/tile extent is `sqrt(2·λ·ln(255·opacity))`, clamped to the historical 3σ — the radius beyond which the fragment shader's own `alpha < 1/255` test discards everything. Set to `3sigma` to restore the old formula. Bites on faint splats (`opacity < 0.353`); a dense opaque scene clamps to 3σ and is unaffected. |
 | `DXR_GS_INVISIBLE_CULL` | `1` | no | Drop gaussians whose effective opacity is below `1/255`. `alpha ≤ opacity` at every pixel, so these can never pass the fragment test. `0` disables. |
-| `DXR_GS_SCALE` | `1.0` | **yes** | Render the whole pipeline at `scale ×` the eye viewport, then upscale-blit. Range `(0.05, 1.0]`. Measured a *regression* on macOS/MoltenVK (the render pass still clears and stores the full-size attachment) — measure before trusting it on a new backend. |
+| `DXR_GS_QUALITY` | remembered level, else `full` | **yes** | The [render quality](#render-quality) for this launch (`full`, `balanced`, `performance`); not remembered. |
+| `DXR_GS_QUALITY_CYCLE_S` | unset | **yes** | Measurement aid: step to the next render quality every N seconds and log `Render quality cycle: <level> averaged <fps> fps ...` for the level it leaves, so one run measures all three without a key press. |
+| `DXR_GS_SCALE` | `1.0` | **yes** | Render the whole pipeline at `scale ×` the eye viewport, then upscale-blit. Range `(0.05, 1.0]`. When set it wins over the render quality. Measured a *regression* on macOS/MoltenVK (the render pass still clears and stores the full-size attachment) — measure before trusting it on a new backend. |
 | `DXR_GS_KEEP` | `1.0` | **yes** | Load-time decimation: keep this fraction of gaussians, hash-selected so the thinning is spatially uniform regardless of file order. |
 | `DXR_GS_CULL_ALPHA` | `0` | **yes** | Load-time cull of gaussians below this opacity. Unlike `DXR_GS_INVISIBLE_CULL` this removes splats that *are* visible. |
 | `DXR_GS_MAX_RADIUS_FRAC` | `0` (off) | **yes** | Cap the on-screen splat radius at this fraction of the render height, to bound the overdraw of sky-sized mega-splats. |

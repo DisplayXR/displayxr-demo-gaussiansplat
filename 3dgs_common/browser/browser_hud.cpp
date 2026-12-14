@@ -619,6 +619,7 @@ std::vector<dxr::ui::HelpRow> HelpRows(const ViewerState &v)
 	if (v.mac_keys) r.push_back({"0-4", "Pick a display mode"});
 	r.push_back({ctrl + "+T", "See-through background"});
 	r.push_back({"F11", "Full screen"});
+	r.push_back({"R", "Render quality: Full / Balanced / Performance"});
 	r.push_back({"Tab", "Info"});
 	if (v.hands_available) r.push_back({"H", "Show / hide the hands"});
 	r.push_back({"", "Files"});
