@@ -123,6 +123,9 @@ static GsPhotoLiftSignature g_lastPhotoSig;  //!< the loaded scene's, for the vi
 // A display rig placed on a stored viewpoint (GsDisplayRigPlacement): its size is
 // the pose's, so a refit (resize, the chrome) leaves it alone.
 static std::atomic<bool> g_viewPlaced{false};
+//! The framing block's dxr.ipd_factor as the display rig takes it (GsDisplayRigFileIpd):
+//! multiplied onto the depth setting in the display-rig descriptor.
+static std::atomic<float> g_displayFileIpd{1.0f};
 //! The scene bounds' centre from the load fit: where a display-rig view with no
 //! focus looks (GsDisplayRigPlacement).
 static float g_boundsCenter[3] = {0.0f, 0.0f, 0.0f};
@@ -916,6 +919,7 @@ static void ApplyRigForCamera_locked(const GsSceneCamera& cam, bool isDefaultVie
     }
     g_cameraRigActive.store(false, std::memory_order_relaxed);
     g_viewPlaced.store(false, std::memory_order_relaxed);
+    g_displayFileIpd.store(GsDisplayRigFileIpd(cam), std::memory_order_relaxed);
     ApplyAutoFitForLoadedScene_locked();
 
     // A view that names its viewpoint (a viewpoint entry, or a `camera` with rig
@@ -3092,6 +3096,17 @@ static void RenderThreadFunc(
             ApplyRigForLoadedScene_locked();
         }
 
+        // A load or re-frame above queued its framing as a reset AFTER this frame's
+        // reset flag was read (top of the loop): take it now, so the scene's first
+        // frame is drawn at its opening view, not at the pose from before the load.
+        {
+            std::lock_guard<std::mutex> lock(g_inputMutex);
+            if (g_inputState.resetViewRequested) {
+                g_inputState.resetViewRequested = false;
+                resetRequested = true;
+            }
+        }
+
         // The Library: service what the user did on it, and the mode borrow (it
         // shows flat, or in 3D with its grid switch on; the old mode is handed back).
         {
@@ -3651,7 +3666,8 @@ static void RenderThreadFunc(
                         } else if (useRig) {
                             displayRig.pose = cameraPose;
                             displayRig.virtualDisplayHeight = rigVH;
-                            displayRig.ipdFactor = inputSnapshot.viewParams.ipdFactor;
+                            displayRig.ipdFactor = inputSnapshot.viewParams.ipdFactor *
+                                                   g_displayFileIpd.load(std::memory_order_relaxed);
                             displayRig.parallaxFactor = inputSnapshot.viewParams.parallaxFactor;
                             displayRig.perspectiveFactor = inputSnapshot.viewParams.perspectiveFactor;
                             locateInfo.next = &displayRig;

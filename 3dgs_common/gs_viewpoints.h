@@ -174,6 +174,16 @@ bool GsDisplayRigPlacement(const GsSceneCamera& cam, bool isDefaultView, float d
                            float nominalDistanceM, GsDisplayViewPose& out,
                            const float* sceneCenter = nullptr);
 
+//! The display rig's share of the block's `dxr.ipd_factor`, for the view the block
+//! frames: the factor clamped to [0, 1], 1 when the block carries none. On the
+//! display rig the depth follows the panel, so a file can only calm it, never
+//! deepen it; the leg multiplies it onto the user's own depth setting. (The camera
+//! rig applies the factor unclamped, as an absolute scale of the capture baseline.)
+inline float GsDisplayRigFileIpd(const GsSceneCamera& cam) {
+    if (!cam.present || !cam.hasDxrIpd) return 1.0f;
+    return std::fmin(1.0f, std::fmax(0.0f, cam.dxrIpdFactor));
+}
+
 //! A block's focus point in app space (RUB): rest pose * focus.point (the point
 //! is in the rest camera's OpenCV frame, so the rest ROTATION applies too).
 void GsBlockFocusWorldRub(const GsSceneCamera& cam, float out[3]);
