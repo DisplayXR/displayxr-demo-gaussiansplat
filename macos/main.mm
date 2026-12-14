@@ -2538,6 +2538,9 @@ static void ApplyAutoFitForLoadedScene() {
 static float g_displayHeightM = 0.0f;
 static float g_nominalViewerZ = 0.0f;
 static GsPhotoLiftSignature g_lastPhotoSig;  // the loaded scene's, for the views' rig labels
+//! The framing block's dxr.ipd_factor as the display rig takes it (GsDisplayRigFileIpd):
+//! multiplied onto the user's depth setting in the display-rig descriptor.
+static float g_displayFileIpd = 1.0f;
 
 // `cam` is the block that frames the view: the file's `camera` for the opening
 // (default) view, or a viewpoint's (gs_viewpoints.h GsViewCamera).
@@ -2640,6 +2643,9 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
     }
 
     g_cameraRigActive = false;
+    g_displayFileIpd = GsDisplayRigFileIpd(cam);
+    if (g_displayFileIpd < 1.0f)
+        LOG_INFO("Display rig: depth scaled by the block's dxr.ipd_factor %.2f", g_displayFileIpd);
     ApplyAutoFitForLoadedScene();
 
     // The display rig gets the block's focus too, when there is one: the orbit
@@ -3299,7 +3305,9 @@ int main(int argc, char** argv) {
         // DXR_GS_VIEW_PROBE="<frame>:<action>,...": step the viewpoints on a script
         // (next, prev, home, <index>, print, info, seethrough, cap = an atlas capture
         // named after the frame, rects = log the chrome's rects, click@X/Y = a click on
-        // the chrome in HUD pixels). A test aid: the harness cannot press keys here.
+        // the chrome in HUD pixels, load=<path> = open a scene the way a Library pick
+        // does, orbit@<deg> / tilt@<deg> = a drag's turn, zoom@<factor> = the wheel's
+        // zoom). A test aid: the harness cannot press keys here.
         {
             static std::vector<std::pair<long, std::string>> s_viewProbe;
             static bool s_viewProbeRead = false;
@@ -3331,6 +3339,17 @@ int main(int argc, char** argv) {
                 else if (a == "seethrough") ToggleTransparentBg();
                 else if (a == "info") { g_input.hudVisible = !g_input.hudVisible; g_hudUpdateTimer = 1.0f; }
                 else if (a == "cap") g_viewProbeCapture = true;
+                else if (a.rfind("load=", 0) == 0) g_input.pendingLoadPath = a.substr(5);  // the Library's pick path
+                else if (a.rfind("orbit@", 0) == 0) {  // a drag's turn, degrees
+                    g_input.yaw += (float)atof(a.c_str() + 6) * 0.0174532925f;
+                    MarkUserInput(g_input);
+                } else if (a.rfind("tilt@", 0) == 0) {
+                    g_input.pitch += (float)atof(a.c_str() + 5) * 0.0174532925f;
+                    MarkUserInput(g_input);
+                } else if (a.rfind("zoom@", 0) == 0) {  // the wheel's zoom, as a factor
+                    g_input.viewParams.scaleFactor *= (float)atof(a.c_str() + 5);
+                    MarkUserInput(g_input);
+                }
                 else if (a == "rects") {
                     for (const auto& r : gsbrowser::chrome_rects())
                         LOG_INFO("chrome rect: %.0f %.0f %.0f x %.0f", r[0], r[1], r[2], r[3]);
@@ -3656,7 +3675,7 @@ int main(int argc, char** argv) {
                     } else if (useRig) {
                         displayRig.pose = cameraPose;
                         displayRig.virtualDisplayHeight = rigVH;
-                        displayRig.ipdFactor = g_input.viewParams.ipdFactor;
+                        displayRig.ipdFactor = g_input.viewParams.ipdFactor * g_displayFileIpd;
                         displayRig.parallaxFactor = g_input.viewParams.parallaxFactor;
                         displayRig.perspectiveFactor = g_input.viewParams.perspectiveFactor;
                         locateInfo.next = &displayRig;

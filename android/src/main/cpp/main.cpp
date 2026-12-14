@@ -248,6 +248,9 @@ GsRigFlags  g_rig_flags;        //!< all-unset: "take it from the file"; the chr
                                 //!< load resets it
 GsCameraRig g_cam_rig;          //!< resolved camera rig, valid while active
 bool        g_camera_rig_active = false;
+//! The framing block's dxr.ipd_factor as the display rig takes it (GsDisplayRigFileIpd):
+//! multiplied onto the depth setting in the display-rig descriptor.
+float       g_display_file_ipd = 1.0f;
 //! Eye spread the runtime last reported (the raw channel's rawEyes[]). The
 //! camera rig's ipdFactor is an ABSOLUTE multiplier on THAT, so measuring it is
 //! what makes the rendered pair exactly the capture baseline rather than
@@ -1292,6 +1295,8 @@ apply_rig_for_camera(const GsSceneCamera &view_cam)
 	// the auto-fit (fit_loaded_scene). A camera rig that cannot be resolved falls
 	// back to the display rig with a WARN rather than inventing intrinsics.
 	g_camera_rig_active = false;
+	// The view's dxr.ipd_factor as the display rig takes it (read on that rig only).
+	g_display_file_ipd = GsDisplayRigFileIpd(view_cam);
 	{
 		const GsSceneCamera &cam = view_cam;
 		// The last step of the waterfall: when nothing has declared a rig,
@@ -2098,7 +2103,9 @@ render_frame()
 		} else if (g_has_view_rig) {
 			display_rig.pose = rig_pose;
 			display_rig.virtualDisplayHeight = rig_vh;
-			display_rig.ipdFactor = g_ms_ipd;           // dxr::ModeSwitch this frame:
+			display_rig.ipdFactor = g_ms_ipd * g_display_file_ipd; // dxr::ModeSwitch this frame
+			                                                       // (g_depth when idle in 3D),
+			                                                       // times the view's file factor
 			display_rig.parallaxFactor = g_ms_parallax; // g_depth when idle in 3D
 			display_rig.perspectiveFactor = 1.0f;
 			locate_info.next = &display_rig;
