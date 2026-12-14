@@ -380,9 +380,10 @@ if(NOT ANDROID)
         )
     endif()
 
-    # gs_viewpoints_test: stored viewpoints (gs_viewpoints.h): the choice of move,
-    # the interpolated move between views (exact ends, spread eased mid-flight,
-    # duration by size, latest step wins, display <-> camera), the display-rig
+    # gs_viewpoints_test: stored viewpoints (gs_viewpoints.h): the move between
+    # views about the focus (shared path vectors, exact ends, spread eased
+    # mid-flight, duration by size, latest step wins, display <-> camera, a rig
+    # that cannot be interpolated placed at once), the display-rig
     # placement, stepping. Links gs_renderer for gs_viewpoints.cpp and the shared
     # rig math; calls no Vulkan entry point. CI runs it on Linux; exit 0 = pass.
     add_executable(gs_viewpoints_test gs_viewpoints_test.cpp)

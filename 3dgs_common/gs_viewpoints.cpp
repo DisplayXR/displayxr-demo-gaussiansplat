@@ -275,33 +275,146 @@ std::string GsViewNav::Detail() const {
 
 // ── The move ─────────────────────────────────────────────────────────────────
 
-GsViewTransitionKind GsChooseViewTransition(GsViewTransitionHint hint, bool rigChanges,
-                                            float turnDeg) {
-    (void)rigChanges;
-    (void)turnDeg;
-    if (hint == GsViewTransitionHint::Cut) return GsViewTransitionKind::Cut;
-    if (hint == GsViewTransitionHint::Fade) return GsViewTransitionKind::Fade;
-    return GsViewTransitionKind::Move;
+namespace {
+
+bool Finite3(const dxr_vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+
+bool RigFinite(const dxr_rig& r) {
+    const dxr_pose& p = r.type == DXR_RIG_DISPLAY ? r.u.display.pose : r.u.camera.pose;
+    if (!Finite3(p.position)) return false;
+    if (!(std::isfinite(p.orientation.x) && std::isfinite(p.orientation.y) && std::isfinite(p.orientation.z) &&
+          std::isfinite(p.orientation.w)))
+        return false;
+    if (r.type == DXR_RIG_DISPLAY)
+        return std::isfinite(r.u.display.virtual_display_height) && std::isfinite(r.u.display.ipd_factor) &&
+               std::isfinite(r.u.display.parallax_factor) && std::isfinite(r.u.display.perspective_factor);
+    return std::isfinite(r.u.camera.inv_convergence_distance) && std::isfinite(r.u.camera.half_tan_vfov) &&
+           std::isfinite(r.u.camera.m2v) && std::isfinite(r.u.camera.ipd_factor) &&
+           std::isfinite(r.u.camera.parallax_factor);
 }
 
-const char* GsViewTransitionName(GsViewTransitionKind k) {
-    switch (k) {
-        case GsViewTransitionKind::Move: return "move";
-        case GsViewTransitionKind::Fade: return "fade";
-        default: return "cut";
+constexpr float kPi = 3.14159265358979f;
+
+// The angle b - a wrapped to (-pi, pi]: the short way. Opposite (within 1e-3 rad,
+// so float noise in reading the two angles cannot pick the side) goes the
+// POSITIVE way: +yaw, counter-clockwise seen from above (RUB, +y up).
+constexpr float kOppositeTieRad = 1.0e-3f;
+float ShortArc(float a, float b) {
+    float d = std::fmod(b - a, 2.0f * kPi);
+    if (d > kPi) d -= 2.0f * kPi;
+    if (d <= -kPi) d += 2.0f * kPi;
+    if (d < -kPi + kOppositeTieRad) d += 2.0f * kPi;
+    return d;
+}
+
+// q (xyzw, RUB, looking down -z) = Ry(yaw) * Rx(pitch) * Rz(roll). Looking
+// straight up or down, the yaw is read from the right vector and the roll is 0.
+void YawPitchRoll(const float qin[4], float& yaw, float& pitch, float& roll) {
+    float n = std::sqrt(qin[0] * qin[0] + qin[1] * qin[1] + qin[2] * qin[2] + qin[3] * qin[3]);
+    if (!(n > 0.0f)) n = 1.0f;
+    const float q[4] = {qin[0] / n, qin[1] / n, qin[2] / n, qin[3] / n};
+    const float fz[3] = {0.0f, 0.0f, -1.0f}, rx[3] = {1.0f, 0.0f, 0.0f};
+    float f[3], r[3];
+    QuatRotate(q, fz, f);
+    QuatRotate(q, rx, r);
+    pitch = std::asin(std::fmax(-1.0f, std::fmin(1.0f, f[1])));
+    const float c = std::sqrt(f[0] * f[0] + f[2] * f[2]);
+    if (c < 1.0e-4f) {
+        yaw = std::atan2(-r[2], r[0]);
+        roll = 0.0f;
+        return;
     }
+    yaw = std::atan2(-f[0], -f[2]);
+    // The right vector in the yaw*pitch frame is (cos roll, sin roll, 0).
+    const float sy = std::sin(yaw), cy = std::cos(yaw), sp = std::sin(pitch), cp = std::cos(pitch);
+    // R0^T * r with R0 = Ry(yaw) Rx(pitch).
+    const float x1 = cy * r[0] - sy * r[2];               // Ry^T
+    const float z1 = sy * r[0] + cy * r[2];
+    const float y2 = cp * r[1] - sp * z1;                 // Rx^T (y component)
+    roll = std::atan2(y2, x1);
+}
+
+void QuatFromYawPitchRoll(float yaw, float pitch, float roll, float out[4]) {
+    const float qy[4] = {0.0f, std::sin(0.5f * yaw), 0.0f, std::cos(0.5f * yaw)};
+    const float qx[4] = {std::sin(0.5f * pitch), 0.0f, 0.0f, std::cos(0.5f * pitch)};
+    const float qz[4] = {0.0f, 0.0f, std::sin(0.5f * roll), std::cos(0.5f * roll)};
+    float t[4];
+    QuatMul(qy, qx, t);
+    QuatMul(t, qz, out);
+}
+
+}  // namespace
+
+bool GsRigFocusFrame(const dxr_rig& r, const dxr_rig_display_info& info, float focus[3], float rot[4],
+                     float* dist) {
+    const dxr_pose& p = r.type == DXR_RIG_DISPLAY ? r.u.display.pose : r.u.camera.pose;
+    rot[0] = p.orientation.x; rot[1] = p.orientation.y; rot[2] = p.orientation.z; rot[3] = p.orientation.w;
+    const float pos[3] = {p.position.x, p.position.y, p.position.z};
+    float d = 0.0f;
+    if (r.type == DXR_RIG_DISPLAY) {
+        const float H = info.physical_height_m, N = info.nominal_distance_m;
+        if (!(H > 0.0f) || !(N > 0.0f)) return false;
+        d = r.u.display.perspective_factor * r.u.display.virtual_display_height * N / H;
+        if (!(d > 0.0f) || !std::isfinite(d)) return false;
+        for (int k = 0; k < 3; k++) focus[k] = pos[k];
+    } else {
+        const float inv = r.u.camera.inv_convergence_distance;
+        if (!(inv > 0.0f) || !std::isfinite(inv)) return false;
+        d = 1.0f / inv;
+        if (!std::isfinite(d)) return false;
+        const float ahead[3] = {0.0f, 0.0f, -d};
+        float w[3];
+        QuatRotate(rot, ahead, w);
+        for (int k = 0; k < 3; k++) focus[k] = pos[k] + w[k];
+    }
+    *dist = d;
+    return true;
+}
+
+bool GsViewRigPath(const dxr_rig& from, const dxr_rig& to, const dxr_rig_display_info& info, float t,
+                   dxr_rig* out) {
+    *out = to;
+    if (!RigFinite(from) || !RigFinite(to)) return false;
+    // `from` in to's type (the exact conversion, no comfort clamp), and every
+    // non-pose parameter on the shared lerp.
+    dxr_rig a = from, base;
+    if (from.type != to.type) dxr_rig_toggle(&from, &info, &a);
+    float fa[3], qa[4], da = 0.0f, fb[3], qb[4], db = 0.0f;
+    if (!RigFinite(a) || !GsRigFocusFrame(a, info, fa, qa, &da) || !GsRigFocusFrame(to, info, fb, qb, &db))
+        return false;
+    if (t >= 1.0f) return true;
+    if (t <= 0.0f) { *out = a; return true; }
+    dxr_rig_transition(&from, &to, &info, t, 0.0f, &base);
+    *out = base;
+
+    float ya, pa, ra, yb, pb, rb;
+    YawPitchRoll(qa, ya, pa, ra);
+    YawPitchRoll(qb, yb, pb, rb);
+    float q[4];
+    QuatFromYawPitchRoll(ya + ShortArc(ya, yb) * t, Lerp(pa, pb, t), ra + ShortArc(ra, rb) * t, q);
+    const float d = std::exp(Lerp(std::log(da), std::log(db), t));
+    float f[3];
+    for (int k = 0; k < 3; k++) f[k] = Lerp(fa[k], fb[k], t);
+
+    dxr_pose& p = out->type == DXR_RIG_DISPLAY ? out->u.display.pose : out->u.camera.pose;
+    p.orientation = {q[0], q[1], q[2], q[3]};
+    if (out->type == DXR_RIG_DISPLAY) {
+        p.position = {f[0], f[1], f[2]};
+        const float persp = out->u.display.perspective_factor > 0.0f ? out->u.display.perspective_factor : 1.0f;
+        out->u.display.virtual_display_height = d * info.physical_height_m / (persp * info.nominal_distance_m);
+    } else {
+        const float back[3] = {0.0f, 0.0f, d};
+        float w[3];
+        QuatRotate(q, back, w);
+        p.position = {f[0] + w[0], f[1] + w[1], f[2] + w[2]};
+        out->u.camera.inv_convergence_distance = 1.0f / d;
+    }
+    return RigFinite(*out);
 }
 
 void GsViewTransition::StartMove(const dxr_rig& from, const dxr_rig_display_info& info, int target) {
-    if (phase_ == Phase::FadeOut || phase_ == Phase::FadeIn) {
-        // A fade is already dipping or lifting: a hop now would pop the dip. Latest
-        // wins, as a fade.
-        StartFade(from, target);
-        return;
-    }
-    ipdStart_ = IpdScaleAt();
-    dipStart_ = 0.0f;
-    phase_ = Phase::Move;
+    ipdStart_ = IpdScale();
+    moving_ = true;
     t_ = 0.0f;
     dur_ = kGsViewHopSeconds;
     dip_ = kGsViewHopIpdDip;
@@ -309,12 +422,23 @@ void GsViewTransition::StartMove(const dxr_rig& from, const dxr_rig_display_info
     from_ = from;
     info_ = info;
     target_ = target;
-    cutPending_ = false;
 }
 
 void GsViewTransition::Prime(const dxr_rig& live) {
-    if (phase_ != Phase::Move || primed_) return;
+    if (!moving_ || primed_) return;
     primed_ = true;
+    dxr_rig probe;
+    if (!GsViewRigPath(from_, live, info_, 0.5f, &probe)) {
+        // Nothing to interpolate: land at once. Said once a session.
+        static bool s_said = false;
+        if (!s_said) {
+            s_said = true;
+            std::printf("[WARN]  Viewpoint move: the rig cannot be interpolated (non-finite or no "
+                        "distance to the focus); placing the view at once\n");
+        }
+        Cancel();
+        return;
+    }
     const float m = GsViewMoveSize(from_, live, info_);
     const float extra = std::max(0.0f, m - 1.0f);
     dur_ = std::min(kGsViewMoveMaxSeconds, kGsViewHopSeconds + kGsViewMoveSecondsPerUnit * extra);
@@ -327,112 +451,48 @@ void GsViewTransition::Prime(const dxr_rig& live) {
                 m, dur_, dip_ * 100.0f);
 }
 
-void GsViewTransition::StartFade(const dxr_rig& from, int target) {
-    target_ = target;
-    if (phase_ == Phase::FadeOut) {  // still dipping: the cut takes the newest target
-        cutPending_ = true;
-        return;
-    }
-    // Read where the dip and spread are BEFORE flagging the cut: while a cut is
-    // pending both report "fully dipped", which would pop a lift (a new step
-    // during a fade's second half) straight to the full tint in one frame.
-    ipdStart_ = IpdScaleAt();
-    dipStart_ = DipAlpha();
-    cutPending_ = true;
-    phase_ = Phase::FadeOut;
-    t_ = 0.0f;
-    from_ = from;
-}
-
 void GsViewTransition::Cancel() {
-    phase_ = Phase::Idle;
+    moving_ = false;
     t_ = 0.0f;
-    cutPending_ = false;
     target_ = -1;
 }
 
 void GsViewTransition::Update(float dt) {
-    if (phase_ == Phase::Idle) return;
+    if (!moving_) return;
     t_ += std::max(0.0f, dt);
-    switch (phase_) {
-        case Phase::Move:
-            if (t_ >= dur_) phase_ = Phase::Idle;
-            break;
-        case Phase::FadeOut:
-            if (t_ >= kGsViewFadeHalfSeconds) {
-                phase_ = Phase::FadeIn;
-                t_ = 0.0f;
-            }
-            break;
-        case Phase::FadeIn:
-            if (t_ >= kGsViewFadeHalfSeconds && !cutPending_) phase_ = Phase::Idle;
-            break;
-        default: break;
-    }
-}
-
-int GsViewTransition::TakeCut() {
-    if (!cutPending_ || phase_ != Phase::FadeIn) return -1;
-    cutPending_ = false;
-    t_ = 0.0f;  // the lift starts on the frame the cut lands
-    return target_;
+    if (t_ >= dur_) moving_ = false;
 }
 
 float GsViewTransition::MoveProgress() const {
-    return phase_ == Phase::Move ? SmoothStep(t_ / dur_) : 1.0f;
+    return moving_ ? SmoothStep(t_ / dur_) : 1.0f;
 }
 
-float GsViewTransition::DipAlpha() const {
-    switch (phase_) {
-        case Phase::FadeOut: return Lerp(dipStart_, 1.0f, SmoothStep(t_ / kGsViewFadeHalfSeconds));
-        case Phase::FadeIn: return cutPending_ ? 1.0f : 1.0f - SmoothStep(t_ / kGsViewFadeHalfSeconds);
-        default: return 0.0f;
-    }
+float GsViewTransition::IpdScale() const {
+    if (!moving_) return 1.0f;
+    const float u = t_ / dur_;
+    if (u < 0.5f) return Lerp(ipdStart_, dip_, SmoothStep(2.0f * u));
+    return Lerp(dip_, 1.0f, SmoothStep(2.0f * u - 1.0f));
 }
-
-float GsViewTransition::IpdScaleAt() const {
-    switch (phase_) {
-        case Phase::Move: {
-            const float u = t_ / dur_;
-            if (u < 0.5f) return Lerp(ipdStart_, dip_, SmoothStep(2.0f * u));
-            return Lerp(dip_, 1.0f, SmoothStep(2.0f * u - 1.0f));
-        }
-        case Phase::FadeOut: return Lerp(ipdStart_, 0.0f, SmoothStep(t_ / kGsViewFadeHalfSeconds));
-        case Phase::FadeIn: return cutPending_ ? 0.0f : SmoothStep(t_ / kGsViewFadeHalfSeconds);
-        default: return 1.0f;
-    }
-}
-
-float GsViewTransition::IpdScale() const { return IpdScaleAt(); }
 
 bool GsViewTransition::Apply(const dxr_rig& live, dxr_rig* out, dxr_rig* pre) const {
     *out = live;
     if (pre) *pre = live;
-    if (phase_ == Phase::Idle) return false;
-    if (phase_ == Phase::Move) {
-        const float e = SmoothStep(t_ / dur_);
-        dxr_rig_transition(&from_, &live, &info_, e, 0.0f, out);
-        if (out->type == DXR_RIG_CAMERA) {
-            // dxr_rig_transition clamps a camera rig's convergence for comfort on
-            // the whole path, the ends included; the leg's own descriptor is not
-            // clamped that way, so the clamp is faded in and out (full mid-flight,
-            // none at either end): comfort inside the lerp, no pop at its ends.
-            float a = from_.type == DXR_RIG_CAMERA ? from_.u.camera.inv_convergence_distance : 0.0f;
-            if (from_.type != DXR_RIG_CAMERA) {
-                dxr_camera_rig c;
-                dxr_view_rig_display_to_camera(&from_.u.display, &info_, &c);
-                a = c.inv_convergence_distance;
-            }
-            const float raw = Lerp(a, live.u.camera.inv_convergence_distance, e);
-            const float w = std::sin(3.14159265f * std::min(1.0f, std::max(0.0f, t_ / dur_)));
-            out->u.camera.inv_convergence_distance =
-                Lerp(raw, out->u.camera.inv_convergence_distance, w);
-        }
-    } else if (phase_ == Phase::FadeOut && from_.type == live.type) {
-        *out = from_;  // the scene holds still while it flattens and dips
+    if (!moving_) return false;
+    const float e = SmoothStep(t_ / dur_);
+    if (!GsViewRigPath(from_, live, info_, e, out)) *out = live;
+    else if (out->type == DXR_RIG_CAMERA) {
+        // Comfort inside the move: the path's convergence (1 / the interpolated
+        // distance) is held under the shared comfort ceiling, the clamp faded in
+        // and out (full mid-flight, none at either end) because the leg's own
+        // descriptor at either end is not clamped: no pop at the ends.
+        const float w = std::sin(3.14159265f * std::min(1.0f, std::max(0.0f, t_ / dur_)));
+        const float raw = out->u.camera.inv_convergence_distance;
+        const float lim = dxr_rig_max_convergence(&out->u.camera, &info_, 0.0f);
+        const float held = (lim > 0.0f && std::isfinite(lim)) ? std::min(raw, lim) : raw;
+        out->u.camera.inv_convergence_distance = Lerp(raw, held, w);
     }
     if (pre) *pre = *out;
-    const float s = IpdScaleAt();
+    const float s = IpdScale();
     if (out->type == DXR_RIG_DISPLAY) out->u.display.ipd_factor *= s;
     else out->u.camera.ipd_factor *= s;
     return true;
@@ -542,47 +602,37 @@ bool GsViewpoints::Begin(int target, const GsSceneCamera& scene, const GsRigFlag
         GsQuatFromYawPitch(y, p, toQ);
     }
     const float turn = GsQuatAngleDeg(curRotRub, toQ);
-    GsViewTransitionKind kind =
-        GsChooseViewTransition(scene.views[(size_t)target].transition, cur != to, turn);
-    if (!lastRigValid && kind != GsViewTransitionKind::Cut) {
-        // The fallback: no descriptor submitted yet (or no XR_DXR_view_rig), so
-        // there is nothing to interpolate from. Said once.
+    const bool move = lastRigValid;
+    if (!move) {
+        // Nothing submitted yet to move from (or no XR_DXR_view_rig): the view is
+        // placed at once. Said once.
         static bool s_said = false;
         if (!s_said) {
             s_said = true;
-            std::printf("[INFO]  Viewpoint: no rig descriptor to move from yet; cutting\n");
+            std::printf("[INFO]  Viewpoint: no rig descriptor to move from yet; placing at once\n");
         }
-        kind = GsViewTransitionKind::Cut;
     }
-    std::printf("[INFO]  Viewpoint -> %d of %d '%s' (%s, %s; turn %.1fdeg) [%s]\n", target + 1,
-                nav.Count(), nav.Name(target).c_str(), GsRigLabel(to),
-                GsViewTransitionName(kind), turn, why ? why : "");
+    std::printf("[INFO]  Viewpoint -> %d of %d '%s' (%s%s, %s; turn %.1fdeg) [%s]\n", target + 1,
+                nav.Count(), nav.Name(target).c_str(), GsRigLabel(to), cur != to ? " from the other rig" : "",
+                move ? "move" : "placed", turn, why ? why : "");
     nav.SetCurrent(target);  // the dock and the chip name the target at once
-    switch (kind) {
-    case GsViewTransitionKind::Cut:
+    if (!move) {
         trans.Cancel();
         return true;
-    case GsViewTransitionKind::Move:
-        orbit0_[0] = cameraRigActive ? orbitYaw : 0.0f;
-        orbit0_[1] = cameraRigActive ? orbitPitch : 0.0f;
-        trans.StartMove(lastRig, info, target);
-        return trans.Moving();  // else it became a fade: framed at the cut
-    case GsViewTransitionKind::Fade:
-        trans.StartFade(lastRig, target);
-        return false;
     }
-    return false;
+    orbit0_[0] = cameraRigActive ? orbitYaw : 0.0f;
+    orbit0_[1] = cameraRigActive ? orbitPitch : 0.0f;
+    trans.StartMove(lastRig, info, target);
+    return true;
 }
 
-int GsViewpoints::Tick(float dt, bool cameraRigActive, float& orbitYaw, float& orbitPitch) {
+void GsViewpoints::Tick(float dt, bool cameraRigActive, float& orbitYaw, float& orbitPitch) {
     trans.Update(dt);
-    const int cut = trans.TakeCut();
     if (trans.Moving() && cameraRigActive) {
         const float e = trans.MoveProgress();
         orbitYaw = orbit0_[0] * (1.0f - e);
         orbitPitch = orbit0_[1] * (1.0f - e);
     }
-    return cut;
 }
 
 bool GsViewpoints::DisplayClip(dxr_pose* pose, float* vHeight) const {

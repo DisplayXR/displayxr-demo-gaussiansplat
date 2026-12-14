@@ -76,7 +76,7 @@
  *     { "id": "home", "name": "Courtyard", "ref": "camera" },
  *     { "id": "door", "name": "Doorway", "convention": "opencv", "rig": "display",
  *       "rest": { "position": [-0.4, 0, 0.5], "rotation": [0, 0.131, 0, 0.991] },
- *       "focus": { "point": [-0.1, 0.0, 3.1] }, "transition": "fade" } ]
+ *       "focus": { "point": [-0.1, 0.0, 3.1] } } ]
  *
  * An entry is either a reference to the opening view (`"ref": "camera"`, not a
  * copy, so a writer that rewrites `camera` cannot leave the list stale) or a
@@ -91,7 +91,8 @@
  *    estimate); absent `stereo`: the default view's baseline; absent
  *    `focus.point`: straight ahead of the entry's rest at the default view's
  *    convergence distance (the viewer resolves these, gs_viewpoints.h);
- *  - optional `transition`: "move" | "fade" | "cut"; optional `thumbnail`;
+ *  - optional `thumbnail`; a `transition` (an early draft's "move" / "fade" /
+ *    "cut") is accepted and ignored: every step is the rig interpolation;
  *  - `device` belongs to `camera` only.
  * With no `ref` entry the default view is put first. A file without `views`, or
  * whose list keeps nothing, behaves exactly as before.

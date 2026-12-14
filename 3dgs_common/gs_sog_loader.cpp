@@ -818,6 +818,7 @@ void ReadViews(const JsonValue& meta, GsSceneCamera& out) {
 
     std::vector<GsSceneViewpoint> views;
     bool haveRef = false;
+    bool saidTransition = false;
     for (size_t i = 0; i < list->arr.size(); i++) {
         const std::string what = "views[" + std::to_string(i) + "]";
         if (views.size() >= kMaxViews) {
@@ -845,13 +846,12 @@ void ReadViews(const JsonValue& meta, GsSceneCamera& out) {
                             "dropping it\n", what.c_str(), vp.id.c_str());
             continue;
         }
-        if (const JsonValue* t = e.Find("transition")) {
-            const std::string s = t->kind == JsonValue::Kind::String ? t->str : std::string();
-            if (s == "move") vp.transition = GsViewTransitionHint::Move;
-            else if (s == "fade") vp.transition = GsViewTransitionHint::Fade;
-            else if (s == "cut") vp.transition = GsViewTransitionHint::Cut;
-            else fprintf(stderr, "ParseSogFile: %s.transition '%s' is not move, fade or cut "
-                                 "— choosing one by itself\n", what.c_str(), s.c_str());
+        if (e.Find("transition") && !saidTransition) {
+            // An early draft's per-entry hint: accepted, ignored (every step is the
+            // rig interpolation, gs_viewpoints.h). Said once a file.
+            saidTransition = true;
+            fprintf(stderr, "ParseSogFile: views[].transition is not part of the format; "
+                            "ignored (every step is a rig move)\n");
         }
         vp.thumbnail = ViewLabel(e.Find("thumbnail"));
 

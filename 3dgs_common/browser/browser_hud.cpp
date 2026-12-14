@@ -848,8 +848,7 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 	}
 	const bool show = g_show_request.exchange(false, std::memory_order_relaxed);
 	const bool page = g_showing.load(std::memory_order_relaxed) || show;
-	const bool dip = !page && viewer != nullptr && viewer->dip_alpha > 0.001f && !viewer->see_through;
-	if (!page && (viewer == nullptr || (!viewer->visible && !dip))) {
+	if (!page && (viewer == nullptr || !viewer->visible)) {
 		// Nothing to draw: drop what arrived, so an old click cannot fire on the next show.
 		std::lock_guard<std::mutex> lock(g_mutex);
 		g_input.clear();
@@ -936,21 +935,11 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 			if (s_sheetEnv != nullptr && std::strcmp(s_sheetEnv, "more") == 0) hud->chrome.ShowMore(true);
 		}
 		UpdateChip(*hud, *viewer);
-		if (dip) {
-			// The viewpoint fade's dip: under the chrome, over the scene, at the screen
-			// plane (zero disparity), in the scene's own tint.
-			const float a = viewer->dip_alpha > 1.0f ? 1.0f : viewer->dip_alpha;
-			auto ch = [](float c) { return (int)(c <= 0.0f ? 0 : (c >= 1.0f ? 255 : c * 255.0f + 0.5f)); };
-			ImGui::GetBackgroundDrawList()->AddRectFilled(
-			    ImVec2(0.0f, 0.0f), ImVec2((float)hud->w, (float)hud->h),
-			    IM_COL32(ch(viewer->dip_rgb[0]), ch(viewer->dip_rgb[1]), ch(viewer->dip_rgb[2]), ch(a)));
-		}
-		dxr::ui::ChromeFrame frame = ViewerFrame(*viewer, (float)hud->w, (float)hud->h, hud->pxPerDp, now_s(), have3D);
-		if (!viewer->visible) frame.visible = false;  // only the dip this frame
+		const dxr::ui::ChromeFrame frame = ViewerFrame(*viewer, (float)hud->w, (float)hud->h, hud->pxPerDp, now_s(), have3D);
 		const dxr::ui::ChromeResult res = hud->chrome.Build(frame);
 		if (presses != nullptr) MapPresses(res.presses, *presses);
 		g_chrome_live.store(true, std::memory_order_relaxed);
-		drew = res.drew || dip;
+		drew = res.drew;
 	}
 
 	VkCommandBuffer cmd = hud->cmd[f];

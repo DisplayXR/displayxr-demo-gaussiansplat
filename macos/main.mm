@@ -2868,11 +2868,6 @@ static gsbrowser::ViewerState BuildViewerState(const AppXrSession& xr) {
     v.view_current = g_views.nav.Current();
     v.view_detail = g_views.nav.Detail();
     v.view_rig_now = GsRigLabel(camRig ? GsRigKind::Camera : GsRigKind::Display);
-    v.dip_alpha = g_views.DipAlpha();
-    {
-        const float* tint = g_gsRenderer.backdropTint();
-        for (int k = 0; k < 3; k++) v.dip_rgb[k] = tint ? tint[k] : 0.5f;
-    }
     v.toast = g_toastText;
     v.toast_alpha = ToastAlpha();
     return v;
@@ -3459,16 +3454,13 @@ int main(int argc, char** argv) {
             g_input.lastInputTimeSec = NowSec(); // don't snap-start
         }
 
-        // The move between viewpoints: a fade frames its target at the midpoint,
-        // and a camera-rig hop unwinds the scene orbit it started from.
+        // The move between viewpoints: a camera-rig move unwinds the scene orbit it
+        // started from.
         // Under DXR_GS_VIEW_PROBE a capture stalls the loop for a few hundred ms;
         // step the move at a fixed 1/30 s so a captured frame is mid-move.
         static const bool s_viewProbeClock = getenv("DXR_GS_VIEW_PROBE") != nullptr;
-        {
-            const int cut = g_views.Tick(s_viewProbeClock ? std::min(deltaTime, 1.0f / 30.0f) : deltaTime,
-                                         g_cameraRigActive && g_camRig.valid, g_input.yaw, g_input.pitch);
-            if (cut >= 0) ApplyView(cut);
-        }
+        g_views.Tick(s_viewProbeClock ? std::min(deltaTime, 1.0f / 30.0f) : deltaTime,
+                     g_cameraRigActive && g_camRig.valid, g_input.yaw, g_input.pitch);
 
         // UpdateCameraMovement consumes resetViewRequested, so sample it first.
         const bool resetThisFrame = g_input.resetViewRequested;
@@ -3696,7 +3688,7 @@ int main(int argc, char** argv) {
                         if (s_viewProbeLog && g_views.trans.Active() && (g_frameCount % 3) == 0) {
                             const dxr_pose& p = out.type == DXR_RIG_DISPLAY ? out.u.display.pose : out.u.camera.pose;
                             LOG_INFO("viewpoint move: frame %llu %s pos (%.2f %.2f %.2f) q (%.3f %.3f %.3f %.3f) "
-                                     "%s %.4f ipd %.3f dip %.2f",
+                                     "%s %.4f ipd %.3f spread %.2f",
                                      (unsigned long long)g_frameCount, out.type == DXR_RIG_DISPLAY ? "display" : "camera",
                                      p.position.x, p.position.y, p.position.z, p.orientation.x, p.orientation.y,
                                      p.orientation.z, p.orientation.w,
@@ -3704,7 +3696,7 @@ int main(int argc, char** argv) {
                                      out.type == DXR_RIG_DISPLAY ? out.u.display.virtual_display_height
                                                                  : out.u.camera.inv_convergence_distance,
                                      out.type == DXR_RIG_DISPLAY ? out.u.display.ipd_factor : out.u.camera.ipd_factor,
-                                     g_views.DipAlpha());
+                                     g_views.trans.IpdScale());
                             if (out.type == DXR_RIG_CAMERA)
                                 LOG_INFO("viewpoint move:   htan %.4f m2v %.3f parallax %.3f | live pos (%.2f %.2f %.2f) "
                                          "q (%.3f %.3f %.3f %.3f) dpt %.4f yaw %.3f pitch %.3f",

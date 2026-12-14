@@ -2802,9 +2802,6 @@ static gsbrowser::ViewerState BuildViewerState(const XrSessionManager* xr, const
         v.view_rigs = g_views.rigLabels;
         v.view_current = g_views.nav.Current();
         v.view_detail = g_views.nav.Detail();
-        v.dip_alpha = g_views.DipAlpha();
-        const float* tint = g_gsRenderer.backdropTint();
-        for (int k = 0; k < 3; k++) v.dip_rgb[k] = tint ? tint[k] : 0.5f;
     }
     v.view_rig_now = GsRigLabel(camRig ? GsRigKind::Camera : GsRigKind::Display);
     if (chromeToast) {
@@ -2919,9 +2916,9 @@ static void RenderThreadFunc(
     }
 
     while (g_running.load() && !xr->exitRequested) {
-        // Stored viewpoints: serve a key's step, then advance the move (a fade
-        // frames its target at the midpoint; a camera-rig hop unwinds the scene
-        // orbit it started from). Before the input snapshot, so this frame sees it.
+        // Stored viewpoints: serve a key's step, then advance the move (a camera-rig
+        // move unwinds the scene orbit it started from). Before the input snapshot,
+        // so this frame sees it.
         {
             static double s_viewLast = 0.0;
             const double vnow = GsSteadyNowSec();
@@ -2942,13 +2939,12 @@ static void RenderThreadFunc(
                 oy = g_inputState.yaw;
                 op = g_inputState.pitch;
             }
-            const int cut = g_views.Tick(vdt, camRigNow, oy, op);
+            g_views.Tick(vdt, camRigNow, oy, op);
             if (g_views.trans.Moving() && camRigNow) {
                 std::lock_guard<std::mutex> lock(g_inputMutex);
                 g_inputState.yaw = oy;
                 g_inputState.pitch = op;
             }
-            if (cut >= 0) ApplyView_locked(cut);
         }
         InputState inputSnapshot;
         bool resetRequested = false;

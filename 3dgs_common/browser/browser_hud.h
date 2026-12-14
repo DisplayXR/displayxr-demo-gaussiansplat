@@ -181,11 +181,6 @@ struct ViewerState {
 	int view_current = -1;               // the view in force (or being moved to)
 	std::string view_detail;             // "2 of 3"
 	std::string view_rig_now;            // the rig in force, for the Info panel
-	// A fade between viewpoints dips the scene into its own tint (never black): a
-	// full-window wash at the screen plane, rgb display-referred 0..1. Not drawn in
-	// see-through.
-	float dip_alpha = 0.0f;
-	float dip_rgb[3] = {0.5f, 0.5f, 0.5f};
 	// Info (Tab)
 	bool info = false;
 	std::vector<std::string> info_lines;

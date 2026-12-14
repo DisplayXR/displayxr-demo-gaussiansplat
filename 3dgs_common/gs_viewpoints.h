@@ -36,24 +36,28 @@
  *
  * ## The move
  *
- * GsViewTransition drives the shared interpolator (displayxr-common's
- * dxr_rig_transition: pose slerp + linear position, convergence in diopters,
- * vHeight / perspective log-lerp, FOV in angle, ipd / parallax linear), never a
- * second one. Three kinds (GsChooseViewTransition):
- *   Move  THE DEFAULT, between any two views: same rig or not (convert-then-
- *         lerp), small or large. The descriptor glides with smoothstep timing
- *         over a duration that grows with the size of the move
- *         (kGsViewHopSeconds for a short hop, up to kGsViewMoveMaxSeconds), and
- *         the view spread eases down mid-flight and back (to kGsViewHopIpdDip for
- *         a short hop, down to kGsViewBigMoveIpdDip for a big one);
- *   Fade  only when the entry asks (`"fade"`): the spread eases to flat and the
- *         scene dips into its own tint over kGsViewFadeHalfSeconds, the leg cuts
- *         to the target (TakeCut), then the dip lifts and the depth comes back
- *         over the same time. Never black, never the display's 2D mode;
- *   Cut   when the entry asks (`"cut"`), or as the fallback when there is no
- *         descriptor to move from (nothing submitted yet, no XR_DXR_view_rig).
- * A new step during a move retargets from the CURRENT interpolated descriptor
- * and spread (latest wins, no jump).
+ * ONE behaviour: every step between views is a rig interpolation
+ * (GsViewTransition, GsViewRigPath). The shared dxr_rig_transition converts the
+ * start into the target's rig type and lerps the parameters (FOV in angle,
+ * ipd / parallax linear, perspective in log); on top of it the POSE moves about
+ * the focus: the focus point is lerped, the viewing direction is interpolated as
+ * yaw / pitch / roll (yaw and roll the short way), and the distance to the focus
+ * in log space; the eye is focus + distance along the view axis. So the subject
+ * stays framed and the camera swings around it, and when the two focus points
+ * are far apart the path degrades towards a straight line. Smoothstep timing
+ * over a duration that grows with the size of the move (kGsViewHopSeconds for a
+ * short hop, up to kGsViewMoveMaxSeconds); the view spread eases down
+ * mid-flight and back (to kGsViewHopIpdDip for a short hop, down to
+ * kGsViewBigMoveIpdDip for a big one). A new step during a move continues from
+ * the CURRENT interpolated descriptor (latest wins, no jump).
+ *
+ * Not a move, an instant placement: the first view at load, a scene switch,
+ * nothing submitted yet to move from (no XR_DXR_view_rig), and a descriptor
+ * that cannot be interpolated (non-finite numbers, no distance to the focus:
+ * one WARN). A file's per-entry `transition` is read and ignored.
+ *
+ * TODO(displayxr-common): the about-the-focus pose path belongs in the shared
+ * dxr_rig_transition; it lives here until that routine takes it.
  */
 #pragma once
 
@@ -84,8 +88,6 @@ constexpr float kGsViewHopIpdDip = 0.4f;
 //! ...and the dip of a big move (reached at kGsViewBigMoveSize).
 constexpr float kGsViewBigMoveIpdDip = 0.15f;
 constexpr float kGsViewBigMoveSize = 4.0f;
-//! Each half of a fade (flatten + dip in, then lift + restore), seconds.
-constexpr float kGsViewFadeHalfSeconds = 0.25f;
 //! What one unit of move size is: this turn, degrees...
 constexpr float kGsViewHopMaxAngleDeg = 20.0f;
 //! ...or this travel, as a fraction of the scene scale (vHeight / convergence)...
@@ -239,69 +241,68 @@ private:
 
 // ── The move ─────────────────────────────────────────────────────────────────
 
-enum class GsViewTransitionKind { Move, Fade, Cut };
+//! The descriptor `t` (0..1, already eased) of the way from `from` to `to`, about
+//! the focus (see "The move" above); out->type == to.type. `from` is first
+//! converted into to's type by the shared routine, which also gives every
+//! parameter that is not the pose. t <= 0 is the converted `from`, t >= 1 is `to`
+//! exactly. False (and *out = to) when either end cannot be interpolated:
+//! non-finite numbers, or no positive distance to the focus.
+bool GsViewRigPath(const dxr_rig& from, const dxr_rig& to, const dxr_rig_display_info& info,
+                   float t, dxr_rig* out);
 
-//! The move to a view: the entry's `"fade"` / `"cut"`, else Move (any rig, any
-//! size: `rigChanges` and `turnDeg` are for the log only).
-GsViewTransitionKind GsChooseViewTransition(GsViewTransitionHint hint, bool rigChanges,
-                                            float turnDeg);
-const char* GsViewTransitionName(GsViewTransitionKind k);
+//! The focus, the viewing rotation (xyzw) and the eye-to-focus distance a
+//! descriptor stands for. Display rig: the focus is the virtual display's centre
+//! (pose.position), the distance perspective * vHeight * N / H. Camera rig: the
+//! eye is pose.position, the distance 1 / inv_convergence_distance, the focus that
+//! far along the view axis (-z). False when the distance is not positive/finite.
+bool GsRigFocusFrame(const dxr_rig& r, const dxr_rig_display_info& info, float focus[3],
+                     float rot[4], float* dist);
 
 class GsViewTransition {
 public:
-    //! A hop from the descriptor submitted last (`from`); the leg frames the
+    //! A move from the descriptor submitted last (`from`); the leg frames the
     //! target view at once and keeps building its descriptor as usual, and
-    //! Apply() glides from `from` to it. Started mid-fade it becomes a fade.
+    //! Apply() moves from `from` to it.
     void StartMove(const dxr_rig& from, const dxr_rig_display_info& info, int target);
-    //! A fade from the descriptor submitted last; the leg frames `target` when
-    //! TakeCut() returns it. A new step mid-fade only moves the target.
-    void StartFade(const dxr_rig& from, int target);
     void Cancel();
 
-    //! A hop's first descriptor in: size the move (duration, dip) from where it
-    //! starts to where it goes. Called by GsViewpoints::Filter.
+    //! A move's first descriptor in: size the move (duration, dip) from where it
+    //! starts to where it goes, and check that it can be interpolated (else the
+    //! move ends here: an instant placement, one WARN). Called by
+    //! GsViewpoints::Filter.
     void Prime(const dxr_rig& live);
 
-    //! Advance the clock. Call once a frame, before TakeCut.
+    //! Advance the clock. Call once a frame.
     void Update(float dt);
-    //! A fade's midpoint: returns the view to frame now (once), else -1.
-    int TakeCut();
 
-    bool Active() const { return phase_ != Phase::Idle; }
-    bool Moving() const { return phase_ == Phase::Move; }
+    bool Active() const { return moving_; }
+    bool Moving() const { return moving_; }
     //! The move started from a display-type descriptor.
     bool FromDisplay() const { return from_.type == DXR_RIG_DISPLAY; }
-    //! The hop's eased progress 0..1 (1 when not hopping): the leg unwinds a
+    //! The move's eased progress 0..1 (1 when not moving): the leg unwinds a
     //! camera-rig scene orbit with it.
     float MoveProgress() const;
-    //! The scene's dip into its tint, 0..1 (fade only).
-    float DipAlpha() const;
     //! The view-spread multiplier in force, 0..1.
     float IpdScale() const;
 
     //! The descriptor to submit this frame, from the one the leg built (`live`):
-    //! the hop's glide, a fade's frozen first half, the spread scale. `pre` (when
-    //! given) gets the same before the spread scale: what a retarget starts from.
-    //! Returns false (and copies `live`) when nothing is in flight.
+    //! the move's path and the spread scale. `pre` (when given) gets the same
+    //! before the spread scale: what a retarget starts from. Returns false (and
+    //! copies `live`) when nothing is in flight.
     bool Apply(const dxr_rig& live, dxr_rig* out, dxr_rig* pre = nullptr) const;
     //! The move's duration, seconds (after Prime).
     float MoveSeconds() const { return dur_; }
 
 private:
-    enum class Phase { Idle, Move, FadeOut, FadeIn };
-    float IpdScaleAt() const;
-
-    Phase phase_ = Phase::Idle;
-    float t_ = 0.0f;           //!< seconds into the phase
-    float ipdStart_ = 1.0f;    //!< spread when the phase began (continuity on retarget)
-    float dipStart_ = 0.0f;    //!< dip when the phase began
+    bool moving_ = false;
+    float t_ = 0.0f;           //!< seconds into the move
+    float ipdStart_ = 1.0f;    //!< spread when the move began (continuity on retarget)
     float dur_ = kGsViewHopSeconds;  //!< this move's duration
     float dip_ = kGsViewHopIpdDip;   //!< this move's mid-flight spread
     bool primed_ = false;
     dxr_rig from_{};
     dxr_rig_display_info info_{};
     int target_ = -1;
-    bool cutPending_ = false;
 };
 
 // ── One controller per leg ───────────────────────────────────────────────────
@@ -349,25 +350,21 @@ public:
 
     //! Begin the step to `target`. `curRotRub` is the rotation in force (the camera
     //! rig's rest, or the display rig's yaw/pitch as a quaternion), `orbitYaw/Pitch`
-    //! the camera rig's scene orbit (a hop unwinds it). Returns true when the leg
-    //! must frame `target` NOW (a cut, or a hop: the glide runs from the last
-    //! descriptor); a fade frames it later, from Tick(). False for a bad index.
+    //! the camera rig's scene orbit (a move unwinds it). Returns true when the leg
+    //! must frame `target` now (always, for a valid index: the move runs from the
+    //! last descriptor, or there is none and the placement is instant).
     bool Begin(int target, const GsSceneCamera& scene, const GsRigFlags& cliFlags,
                bool cameraRigActive, const float curRotRub[4],
                const dxr_rig_display_info& info, float orbitYaw, float orbitPitch,
                const char* why);
 
-    //! Once a frame, before the leg reads its pose: advance the move. Returns the
-    //! view to frame now (a fade's midpoint) or -1. While hopping on the camera rig
-    //! it writes the unwound scene orbit to `orbitYaw/Pitch`.
-    int Tick(float dt, bool cameraRigActive, float& orbitYaw, float& orbitPitch);
+    //! Once a frame, before the leg reads its pose: advance the move. While moving
+    //! on the camera rig it writes the unwound scene orbit to `orbitYaw/Pitch`.
+    void Tick(float dt, bool cameraRigActive, float& orbitYaw, float& orbitPitch);
 
     //! The descriptor to submit, from the leg's (`live`); remembers it for the next
     //! move. Returns true when it changed it.
     bool Filter(const dxr_rig& live, dxr_rig* out);
-
-    //! The dip the HUD draws (0 when none).
-    float DipAlpha() const { return trans.DipAlpha(); }
 
     // ── Clip planes in flight ──
     // A leg derives its near / far planes from its OWN rig state, which during a
