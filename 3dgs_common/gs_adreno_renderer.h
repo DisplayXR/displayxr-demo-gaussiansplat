@@ -185,6 +185,7 @@ struct GsAdrenoRenderer {
     //! The backdrop wall behind an object scene (gs_backdrop.h), drawn before the
     //! splats in opaque mode while on; see GsRenderer::setBackdrop.
     void setBackdrop(bool on) { backdropOn_ = on; }
+    void setBackdropStrength(float s) { backdropStrength_ = s; }
     const float* backdropTint() const { return backdropTint_; }
     bool silhouetteCoverage() const { return silhouetteOn_; }
 
@@ -400,6 +401,7 @@ private:
     VkPipelineLayout layoutSplat_ = VK_NULL_HANDLE;
     VkPipelineLayout layoutBackdrop_ = VK_NULL_HANDLE;
     bool backdropOn_ = false;
+    float backdropStrength_ = 1.0f;
     float backdropTint_[3] = {0.5f, 0.5f, 0.5f};
 
     VkDescriptorSetLayout dslCov3d_ = VK_NULL_HANDLE;

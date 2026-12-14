@@ -523,6 +523,28 @@ float DecodeOpacityByteV3(uint8_t b) {
 //! Highest `extras.displayxr.version` this build understands.
 constexpr int kDxrExtrasVersionMax = 1;
 
+//! The `extras.displayxr` namespace object, or null: absent, not an object, or
+//! a `version` this build does not read (see FindCameraBlock). `warn` says so
+//! once when the version is refused.
+const JsonValue* FindDxrNamespace(const JsonValue& meta, bool warn) {
+    const JsonValue* extras = meta.Find("extras");
+    if (!extras || extras->kind != JsonValue::Kind::Object) return nullptr;
+    const JsonValue* ns = extras->Find("displayxr");
+    if (!ns || ns->kind != JsonValue::Kind::Object) return nullptr;
+    if (const JsonValue* ver = ns->Find("version")) {
+        const double v = ver->IsNum() ? ver->num : -1.0;
+        const bool known = v >= 1.0 && v <= (double)kDxrExtrasVersionMax && v == std::floor(v);
+        if (!known) {
+            if (warn)
+                fprintf(stderr, "ParseSogFile: extras.displayxr.version is not one this "
+                                "build reads (1-%d) — ignoring that namespace\n",
+                        kDxrExtrasVersionMax);
+            return nullptr;
+        }
+    }
+    return ns;
+}
+
 //! Where the camera block lives. SOG v3 bundles written by the DisplayXR
 //! gallery carry it at `extras.displayxr.camera` (the format's own extension
 //! point; `extras.displayxr = {version, camera, collision}`); v2 bundles carry
@@ -533,41 +555,31 @@ constexpr int kDxrExtrasVersionMax = 1;
 //! 1..kDxrExtrasVersionMax is not read at all, since its fields may mean
 //! something else.
 const JsonValue* FindCameraBlock(const JsonValue& meta) {
-    if (const JsonValue* extras = meta.Find("extras")) {
-        const JsonValue* ns = extras->kind == JsonValue::Kind::Object
-                                  ? extras->Find("displayxr") : nullptr;
-        if (ns && ns->kind == JsonValue::Kind::Object) {
-            const JsonValue* ver = ns->Find("version");
-            bool known = true;
-            if (ver) {
-                const double v = ver->IsNum() ? ver->num : -1.0;
-                known = v >= 1.0 && v <= (double)kDxrExtrasVersionMax && v == std::floor(v);
-            }
-            if (!known) {
-                fprintf(stderr, "ParseSogFile: extras.displayxr.version is not one this "
-                                "build reads (1-%d) — ignoring that namespace\n",
-                        kDxrExtrasVersionMax);
-            } else if (const JsonValue* cam = ns->Find("camera")) {
-                if (cam->kind == JsonValue::Kind::Object) return cam;
-            }
+    if (const JsonValue* ns = FindDxrNamespace(meta, true)) {
+        if (const JsonValue* cam = ns->Find("camera")) {
+            if (cam->kind == JsonValue::Kind::Object) return cam;
         }
     }
     return meta.Find("camera");
 }
 
-//! Fill `out` from meta.json's optional camera block (see FindCameraBlock).
+//! Read one camera block — the opening `camera`, or a full `views` entry —
+//! into `out`. THE validator: both go through it, so a view can never accept
+//! what the camera refuses. `what` names the block in the log ("camera",
+//! "views[2]"); `entry` is true for a views entry, whose absent intrinsics are
+//! inherited from the default view rather than recovered from the cloud.
 //!
-//! Absent -> leaves `out.present == false` and returns true: a bundle without
-//! the block is the overwhelming majority and is NOT an error. Present but
-//! malformed -> also leaves it false, with a WARN, because a half-read camera
-//! would frame the scene through a camera that never existed; falling back to
-//! the display rig is the safe failure.
-bool ReadCameraBlock(const JsonValue& meta, GsSceneCamera& out) {
-    const JsonValue* cam = FindCameraBlock(meta);
-    if (!cam) return true;
-    if (cam->kind != JsonValue::Kind::Object) {
-        fprintf(stderr, "ParseSogFile: 'camera' is not an object — ignoring it\n");
-        return true;
+//! Returns false (out untouched) when the block is refused: not an object, or
+//! a `convention` other than "opencv". Every field below that is malformed is
+//! dropped on its own with a WARN; the block survives it.
+bool ParseCameraObject(const JsonValue* cam, const std::string& what, bool entry,
+                       GsSceneCamera& out) {
+    const char* w = what.c_str();
+    const char* lensFallback = entry ? "the view inherits the default view's lens"
+                                     : "recovering them from the cloud";
+    if (!cam || cam->kind != JsonValue::Kind::Object) {
+        fprintf(stderr, "ParseSogFile: '%s' is not an object — ignoring it\n", w);
+        return false;
     }
 
     const JsonValue* conv = cam->Find("convention");
@@ -575,10 +587,11 @@ bool ReadCameraBlock(const JsonValue& meta, GsSceneCamera& out) {
         (conv && conv->kind == JsonValue::Kind::String) ? conv->str : std::string();
     if (convention != "opencv") {
         fprintf(stderr,
-                "ParseSogFile: camera.convention '%s' is not understood "
-                "(only 'opencv') — ignoring the camera block\n",
-                convention.empty() ? "(missing)" : convention.c_str());
-        return true;
+                "ParseSogFile: %s.convention '%s' is not understood "
+                "(only 'opencv') — ignoring the %s\n",
+                w, convention.empty() ? "(missing)" : convention.c_str(),
+                entry ? "entry, dropping it" : "camera block");
+        return false;
     }
 
     GsSceneCamera c;
@@ -610,28 +623,31 @@ bool ReadCameraBlock(const JsonValue& meta, GsSceneCamera& out) {
                 c.cx = (cx && cx->IsNum()) ? (float)cx->num : (float)pw * 0.5f;
                 c.cy = (cy && cy->IsNum()) ? (float)cy->num : (float)ph * 0.5f;
             } else {
-                fprintf(stderr, "ParseSogFile: camera.intrinsics are degenerate "
-                                "(fx=%.3f fy=%.3f %dx%d) — recovering them from the cloud\n",
-                        (double)pfx, (double)pfy, pw, ph);
+                fprintf(stderr, "ParseSogFile: %s.intrinsics are degenerate "
+                                "(fx=%.3f fy=%.3f %dx%d) — %s\n",
+                        w, (double)pfx, (double)pfy, pw, ph, lensFallback);
             }
         } else {
-            fprintf(stderr, "ParseSogFile: camera.intrinsics is missing fx/fy/width/height "
-                            "— recovering them from the cloud\n");
+            fprintf(stderr, "ParseSogFile: %s.intrinsics is missing fx/fy/width/height "
+                            "— %s\n", w, lensFallback);
         }
     } else if (intr) {
-        fprintf(stderr, "ParseSogFile: camera.intrinsics is not an object "
-                        "— recovering them from the cloud\n");
+        fprintf(stderr, "ParseSogFile: %s.intrinsics is not an object — %s\n", w, lensFallback);
     }
 
     if (const JsonValue* rest = cam->Find("rest")) {
         std::vector<float> v;
-        if (JsonFloatArray(rest->Find("position"), 3, v))
+        if (JsonFloatArray(rest->Find("position"), 3, v)) {
             for (int i = 0; i < 3; i++) c.restPosition[i] = v[i];
+            c.hasRest = true;
+        }
         if (JsonFloatArray(rest->Find("rotation"), 4, v)) {
             // xyzw, camera->world.
             const float len = std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2] + v[3]*v[3]);
-            if (len > 1.0e-8f)
+            if (len > 1.0e-8f) {
                 for (int i = 0; i < 4; i++) c.restRotation[i] = v[i] / len;
+                c.hasRest = true;
+            }
         }
     }
 
@@ -645,8 +661,9 @@ bool ReadCameraBlock(const JsonValue& meta, GsSceneCamera& out) {
 
     // `camera.device` — which device took the photograph: {make, model}, both
     // optional strings. Informational only (the Info panel), so a malformed or
-    // over-long value is dropped rather than refusing the block.
-    if (const JsonValue* dev = cam->Find("device")) {
+    // over-long value is dropped rather than refusing the block. On the opening
+    // camera only: a viewpoint is not a capture.
+    if (const JsonValue* dev = entry ? nullptr : cam->Find("device")) {
         auto str = [dev](const char* key) -> std::string {
             const JsonValue* v = dev->Find(key);
             if (!v || v->kind != JsonValue::Kind::String || v->str.size() > 64) return std::string();
@@ -667,10 +684,11 @@ bool ReadCameraBlock(const JsonValue& meta, GsSceneCamera& out) {
         if (k->kind == JsonValue::Kind::String) {
             if (k->str == "authored") c.authored = true;
             else if (k->str != "capture")
-                fprintf(stderr, "ParseSogFile: camera.kind '%s' is not 'capture' or "
-                                "'authored' — treating it as a capture\n", k->str.c_str());
+                fprintf(stderr, "ParseSogFile: %s.kind '%s' is not 'capture' or "
+                                "'authored' — treating it as a capture\n", w, k->str.c_str());
         }
     }
+    if (entry) c.authored = true;  // a viewpoint is chosen, never captured
 
     // ── v2 fields. Every one is optional and independently ignorable, so a
     //    v1 block (or a v2 block from a producer that fills only some of it)
@@ -679,8 +697,8 @@ bool ReadCameraBlock(const JsonValue& meta, GsSceneCamera& out) {
         if (r->kind == JsonValue::Kind::String) {
             if (r->str == "camera") { c.hasRigHint = true; c.rigHint = GsRigKind::Camera; }
             else if (r->str == "display") { c.hasRigHint = true; c.rigHint = GsRigKind::Display; }
-            else fprintf(stderr, "ParseSogFile: camera.rig '%s' is not 'camera' or "
-                                 "'display' — ignoring the hint\n", r->str.c_str());
+            else fprintf(stderr, "ParseSogFile: %s.rig '%s' is not 'camera' or "
+                                 "'display' — ignoring the hint\n", w, r->str.c_str());
         }
     }
 
@@ -693,8 +711,8 @@ bool ReadCameraBlock(const JsonValue& meta, GsSceneCamera& out) {
                 c.hasFocus = true;
                 for (int i = 0; i < 3; i++) c.focusPoint[i] = v[i];
             } else {
-                fprintf(stderr, "ParseSogFile: camera.focus.point is not in front of "
-                                "the camera (z=%.4f) — ignoring it\n", (double)v[2]);
+                fprintf(stderr, "ParseSogFile: %s.focus.point is not in front of "
+                                "the camera (z=%.4f) — ignoring it\n", w, (double)v[2]);
             }
         }
         if (const JsonValue* s = f->Find("source"))
@@ -721,6 +739,22 @@ bool ReadCameraBlock(const JsonValue& meta, GsSceneCamera& out) {
     }
 
     c.present = true;
+    out = c;
+    return true;
+}
+
+//! Fill `out` from meta.json's optional camera block (see FindCameraBlock).
+//!
+//! Absent -> leaves `out.present == false` and returns true: a bundle without
+//! the block is the overwhelming majority and is NOT an error. Present but
+//! malformed -> also leaves it false, with a WARN, because a half-read camera
+//! would frame the scene through a camera that never existed; falling back to
+//! the display rig is the safe failure.
+bool ReadCameraBlock(const JsonValue& meta, GsSceneCamera& out) {
+    const JsonValue* cam = FindCameraBlock(meta);
+    if (!cam) return true;
+    GsSceneCamera c;
+    if (!ParseCameraObject(cam, "camera", false, c)) return true;
     out = c;
     if (c.fx > 0.0f) {
         printf("ParseSogFile: camera block (%s): convention=%s fx=%.3f fy=%.3f cx=%.1f cy=%.1f "
@@ -749,6 +783,135 @@ bool ReadCameraBlock(const JsonValue& meta, GsSceneCamera& out) {
         printf("ParseSogFile: camera device: make=\"%s\" model=\"%s\"\n", c.deviceMake.c_str(), c.deviceModel.c_str());
     fflush(stdout);
     return true;
+}
+
+//! Most entries a `views` list may hold; the rest are dropped with one WARN.
+constexpr size_t kMaxViews = 64;
+
+//! A UI string from a views entry: a non-empty string of at most 128 bytes and
+//! no control characters, else empty.
+std::string ViewLabel(const JsonValue* v) {
+    if (!v || v->kind != JsonValue::Kind::String || v->str.empty() || v->str.size() > 128)
+        return std::string();
+    for (unsigned char ch : v->str)
+        if (ch < 0x20) return std::string();
+    return v->str;
+}
+
+//! Fill `out.views` from `extras.displayxr.views` (gs_sog_loader.h). `out` is
+//! the camera block as ReadCameraBlock left it (present or not): a `ref` entry
+//! needs it. Leaves `out.views` empty when the file has no list, the list is not
+//! an array, or nothing in it survives — the file then behaves exactly as one
+//! without a list. Never fails the load.
+void ReadViews(const JsonValue& meta, GsSceneCamera& out) {
+    out.views.clear();
+    // Where the list lives: FindCameraBlock's rule. `extras.displayxr.views` wins
+    // (SOG v3); else a top-level `views` (a v2 bundle carries its blocks there).
+    const JsonValue* ns = FindDxrNamespace(meta, false);
+    const JsonValue* list = ns ? ns->Find("views") : nullptr;
+    if (!list || list->kind == JsonValue::Kind::Null) list = meta.Find("views");
+    if (!list) return;
+    if (list->kind != JsonValue::Kind::Array) {
+        fprintf(stderr, "ParseSogFile: extras.displayxr.views is not an array — ignoring it\n");
+        return;
+    }
+
+    std::vector<GsSceneViewpoint> views;
+    bool haveRef = false;
+    for (size_t i = 0; i < list->arr.size(); i++) {
+        const std::string what = "views[" + std::to_string(i) + "]";
+        if (views.size() >= kMaxViews) {
+            fprintf(stderr, "ParseSogFile: extras.displayxr.views holds %zu entries; "
+                            "keeping the first %zu\n", list->arr.size(), kMaxViews);
+            break;
+        }
+        const JsonValue& e = list->arr[i];
+        if (e.kind != JsonValue::Kind::Object) {
+            fprintf(stderr, "ParseSogFile: %s is not an object — dropping it\n", what.c_str());
+            continue;
+        }
+        GsSceneViewpoint vp;
+        vp.id = ViewLabel(e.Find("id"));
+        vp.name = ViewLabel(e.Find("name"));
+        if (vp.id.empty() || vp.name.empty()) {
+            fprintf(stderr, "ParseSogFile: %s needs a non-empty string 'id' and 'name' — "
+                            "dropping it\n", what.c_str());
+            continue;
+        }
+        bool dup = false;
+        for (const GsSceneViewpoint& prev : views) dup = dup || prev.id == vp.id;
+        if (dup) {
+            fprintf(stderr, "ParseSogFile: %s ('%s') repeats an id — the first one wins, "
+                            "dropping it\n", what.c_str(), vp.id.c_str());
+            continue;
+        }
+        if (const JsonValue* t = e.Find("transition")) {
+            const std::string s = t->kind == JsonValue::Kind::String ? t->str : std::string();
+            if (s == "move") vp.transition = GsViewTransitionHint::Move;
+            else if (s == "fade") vp.transition = GsViewTransitionHint::Fade;
+            else if (s == "cut") vp.transition = GsViewTransitionHint::Cut;
+            else fprintf(stderr, "ParseSogFile: %s.transition '%s' is not move, fade or cut "
+                                 "— choosing one by itself\n", what.c_str(), s.c_str());
+        }
+        vp.thumbnail = ViewLabel(e.Find("thumbnail"));
+
+        if (const JsonValue* ref = e.Find("ref")) {
+            if (ref->kind != JsonValue::Kind::String || ref->str != "camera") {
+                fprintf(stderr, "ParseSogFile: %s.ref must be \"camera\" — dropping it\n",
+                        what.c_str());
+                continue;
+            }
+            if (haveRef) {
+                fprintf(stderr, "ParseSogFile: %s ('%s') is a second ref:\"camera\" entry — "
+                                "the first one wins, dropping it\n", what.c_str(), vp.id.c_str());
+                continue;
+            }
+            if (!out.present) {
+                fprintf(stderr, "ParseSogFile: %s ('%s') refers to the camera block, and the "
+                                "file has no usable one — dropping it\n",
+                        what.c_str(), vp.id.c_str());
+                continue;
+            }
+            haveRef = true;
+            vp.isDefault = true;
+            views.push_back(vp);
+            continue;
+        }
+
+        if (!ParseCameraObject(&e, what, true, vp.block)) continue;  // it said why
+        if (!vp.block.hasRest) {
+            // A viewpoint IS a pose; one without a rest has nothing to go to.
+            fprintf(stderr, "ParseSogFile: %s ('%s') has no rest pose — dropping it\n",
+                    what.c_str(), vp.id.c_str());
+            continue;
+        }
+        views.push_back(vp);
+    }
+
+    if (views.empty()) return;
+    if (!haveRef) {
+        // The opening view is always in the list (Home goes there), first when the
+        // file did not place it.
+        GsSceneViewpoint def;
+        def.id = "default";
+        for (const GsSceneViewpoint& v : views)
+            if (v.id == def.id) def.id = "default-view";
+        def.name = "Opening view";
+        def.isDefault = true;
+        def.implicitDefault = true;
+        views.insert(views.begin(), def);
+    }
+    out.views = std::move(views);
+    printf("ParseSogFile: %zu viewpoint(s):", out.views.size());
+    for (const GsSceneViewpoint& v : out.views)
+        printf(" [%s%s \"%s\" rig=%s]", v.isDefault ? "*" : "", v.id.c_str(), v.name.c_str(),
+               v.isDefault ? (out.hasRigHint ? (out.rigHint == GsRigKind::Camera ? "camera" : "display")
+                                             : "(file default)")
+                           : (v.block.hasRigHint ? (v.block.rigHint == GsRigKind::Camera ? "camera"
+                                                                                       : "display")
+                                                 : "(unset)"));
+    printf("\n");
+    fflush(stdout);
 }
 
 //! SH coefficients per channel, indexed by band count. Mirrors the reference
@@ -839,6 +1002,7 @@ bool ParseSogFile(const std::string& path,
     if (camera) {
         GsSceneCamera parsed;
         ReadCameraBlock(meta, parsed);
+        ReadViews(meta, parsed);
         *camera = parsed;
     }
 

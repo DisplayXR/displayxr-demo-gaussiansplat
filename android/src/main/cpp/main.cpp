@@ -55,6 +55,7 @@
 
 // XR_DXR_view_rig (#396 W7): vendored DisplayXR extension header.
 #include <openxr/XR_DXR_view_rig.h>
+#include "gs_viewpoints.h"   // extras.displayxr.views (after XR_DXR_view_rig.h: its descriptor converters)
 // XR_DXR_display_info: the panel pixel size, so the load-time auto-fit
 // can use the real viewport instead of reconstructing one.
 #include <openxr/XR_DXR_display_info.h>
@@ -450,6 +451,10 @@ refit_update(float dt_s)
 	g_rig_vh.store(a + (b - a) * refit_curve(t), std::memory_order_relaxed);
 }
 
+//! A display rig placed on a stored viewpoint (GsDisplayRigPlacement): its size is
+//! the pose's, so the rotation refit leaves it alone.
+bool g_view_placed = false;
+
 //! Re-derive the base vHeight for a new viewport and start the transition.
 //! Retargets in flight rather than restarting, so a rotation that settles in
 //! two steps does not snap back to the old value mid-lerp. `vp_w` x `vp_h` is
@@ -460,6 +465,9 @@ refit_for_viewport(float vp_w, float vp_h, const gsdemo::SafeArea &safe, const c
 {
 	if (!(g_fit_ext_w > 0.0f) || !(g_fit_ext_h > 0.0f)) {
 		return; // nothing fitted yet
+	}
+	if (g_view_placed) {
+		return; // a stored viewpoint's size is the pose's
 	}
 	if (!(vp_w > 0.0f) || !(vp_h > 0.0f)) {
 		return;
@@ -509,6 +517,20 @@ float g_pivot_from[3] = {0, 0, 0};
 float g_pivot_to[3] = {0, 0, 0};
 float g_pivot_t = 0.0f;
 float g_scene_center_orig[3] = {0, 0, 0}; // framed centroid (set at load) — reset target
+
+// ── Stored viewpoints (extras.displayxr.views; 3dgs_common/gs_viewpoints.h) ──
+// Render thread only (the dock's presses are served there too). (`g_views` is
+// this leg's swapchain views, hence the longer name.)
+GsViewpoints g_viewpoints;
+GsPhotoLiftSignature g_last_photo_sig;  //!< the loaded scene's, for the views' rig labels
+float g_display_h_m = 0.0f;             //!< XR_DXR_display_info: panel height, metres
+float g_nominal_z = 0.0f;               //!< ... and the nominal viewing distance
+std::atomic<float> g_open_pitch{0.0f};  //!< the view's pitch; reset returns here
+// The load-time display fit, so stepping back to an opening view that names no
+// viewpoint restores it.
+float g_load_center[3] = {0.0f, 0.0f, 0.0f};
+float g_load_vh = 1.0f;
+float g_load_yaw = 0.0f;
 
 // Build a quaternion from yaw (about +Y) then pitch (about +X), verbatim from
 // common/view_rig_math.h quat_from_yaw_pitch (inlined to avoid an extra include
@@ -810,6 +832,8 @@ query_system_and_graphics_reqs()
 				g_panel_px_w = 0; // filled in create_swapchains once views exist
 				g_panel_px_h = 0;
 			}
+			g_display_h_m = di.displaySizeMeters.height;
+			g_nominal_z = di.nominalViewerPositionInDisplaySpace.z;
 			LOGI("display_info: panel=%ux%u view_scale=(%.3f,%.3f)",
 			     di.displayPixelWidth, di.displayPixelHeight,
 			     di.recommendedViewScaleX, di.recommendedViewScaleY);
@@ -1260,7 +1284,7 @@ stage_asset(struct android_app *app, const char *name, std::string &out_path)
 // camera rig, otherwise the display rig and the auto-fit. The chrome's Object |
 // Scene switch re-runs this with the rig named (switch_rig).
 void
-apply_rig_for_loaded_scene()
+apply_rig_for_camera(const GsSceneCamera &view_cam)
 {
 	// Which rig frames this scene? The file decides (there are no CLI overrides
 	// on this arm; only the chrome's Object | Scene switch names a rig) — a
@@ -1269,7 +1293,7 @@ apply_rig_for_loaded_scene()
 	// back to the display rig with a WARN rather than inventing intrinsics.
 	g_camera_rig_active = false;
 	{
-		const GsSceneCamera &cam = g_gs.sceneCamera();
+		const GsSceneCamera &cam = view_cam;
 		// The last step of the waterfall: when nothing has declared a rig,
 		// ask the cloud whether it looks like a photograph. This arm has no
 		// command line at all, so on Android it is the ONLY way a block-less
@@ -1284,6 +1308,7 @@ apply_rig_for_loaded_scene()
 		     sig.isPhotoLift ? "PHOTO LIFT" : "object scan",
 		     sig.failedTerm ? " (" : "",
 		     sig.failedTerm ? (std::string(sig.failedTerm) + ")").c_str() : "");
+		g_last_photo_sig = sig;
 		if (GsSelectRigKind(cam, g_rig_flags, nullptr, &sig) == GsRigKind::Camera) {
 			float bounds_depth = 0.0f;
 			float bc[3], be[3];
@@ -1469,6 +1494,82 @@ fit_loaded_scene()
 	}
 }
 
+void apply_rig_for_loaded_scene() { apply_rig_for_camera(g_gs.sceneCamera()); }
+
+// The display rig's framing for a view: the load-time fit, then (when the view
+// names its viewpoint) the shared placement (gs_viewpoints.h), the same on every leg.
+void
+place_display_view(const GsSceneCamera &cam, bool is_default)
+{
+	for (int i = 0; i < 3; i++) g_scene_center[i] = g_scene_center_orig[i] = g_load_center[i];
+	g_rig_vh.store(g_load_vh, std::memory_order_relaxed);
+	g_vh_t.store(1.0f, std::memory_order_relaxed);
+	g_open_yaw.store(g_load_yaw, std::memory_order_relaxed);
+	g_open_pitch.store(0.0f, std::memory_order_relaxed);
+	g_view_placed = false;
+	GsDisplayViewPose dv;
+	if (GsDisplayRigPlacement(cam, is_default, g_display_h_m, g_nominal_z, dv, g_load_center)) {
+		for (int i = 0; i < 3; i++) g_scene_center[i] = g_scene_center_orig[i] = dv.center[i];
+		g_open_yaw.store(dv.yaw, std::memory_order_relaxed);
+		g_open_pitch.store(dv.pitch, std::memory_order_relaxed);
+		if (dv.vHeight > 1e-4f) {
+			g_rig_vh.store(dv.vHeight, std::memory_order_relaxed);
+			g_view_placed = true;
+		}
+		LOGI("Display rig: placed on the %s: centre (%.3f, %.3f, %.3f) yaw %.1fdeg pitch %.1fdeg "
+		     "vHeight %.3f", is_default ? "opening viewpoint" : "viewpoint", dv.center[0],
+		     dv.center[1], dv.center[2], dv.yaw * 57.2957795f, dv.pitch * 57.2957795f, dv.vHeight);
+	}
+	g_orbit_yaw.store(g_open_yaw.load(std::memory_order_relaxed), std::memory_order_relaxed);
+	g_orbit_pitch.store(g_open_pitch.load(std::memory_order_relaxed), std::memory_order_relaxed);
+	g_zoom.store(1.0f, std::memory_order_relaxed);
+	g_spin_angle = 0.0f;
+	g_pivot_transitioning = false;
+}
+
+dxr_rig_display_info
+view_rig_info()
+{
+	dxr_rig_display_info info = {};
+	info.physical_height_m = g_display_h_m > 0.0f ? g_display_h_m : 0.2f;
+	info.nominal_distance_m = g_nominal_z > 0.0f ? g_nominal_z : 0.5f;
+	const float w = (float)g_win_px_w.load(std::memory_order_relaxed);
+	const float h = (float)g_win_px_h.load(std::memory_order_relaxed);
+	info.aspect = (w > 0.0f && h > 0.0f) ? w / h : 1.6f;
+	return info;
+}
+
+// Frame view `i` now, with no move (the transition, if any, is already running).
+void
+apply_view(int i)
+{
+	const GsSceneCamera &scene = g_gs.sceneCamera();
+	g_rig_flags = g_viewpoints.Flags(scene, i, GsRigFlags());
+	const GsSceneCamera cam = g_viewpoints.Camera(scene, i);
+	apply_rig_for_camera(cam);
+	if (!g_camera_rig_active) place_display_view(cam, GsViewpoints::IsDefault(scene, i));
+	else {
+		g_orbit_yaw.store(0.0f, std::memory_order_relaxed);  // the scene orbit's rest
+		g_orbit_pitch.store(0.0f, std::memory_order_relaxed);
+	}
+	g_scene_rig_available = g_camera_rig_active;
+	g_viewpoints.nav.SetCurrent(i);
+}
+
+// Step to view `target` with the move the two views call for (gs_viewpoints.h).
+void
+go_to_view(int target, const char *why)
+{
+	const float yaw = g_orbit_yaw.load(std::memory_order_relaxed);
+	const float pitch = g_orbit_pitch.load(std::memory_order_relaxed);
+	float cur_q[4];
+	if (g_camera_rig_active) for (int k = 0; k < 4; k++) cur_q[k] = g_cam_rig.restRotation[k];
+	else GsQuatFromYawPitch(yaw, pitch, cur_q);
+	if (g_viewpoints.Begin(target, g_gs.sceneCamera(), GsRigFlags(), g_camera_rig_active, cur_q,
+	                       view_rig_info(), yaw, pitch, why))
+		apply_view(target);
+}
+
 // Load a scene from a filesystem path (a staged sample, or a document the
 // system picker handed over) and frame it. A new scene starts from the default
 // view: no orbit, no zoom, no spin, the file's own rig. A failed load leaves no
@@ -1511,6 +1612,20 @@ load_scene_path(const std::string &path, const std::string &title)
 		g_capture_chip_until_ms = g_capture_chip.empty() ? 0 : now_ms() + 4000;
 	}
 	fit_loaded_scene();
+	// The load's display fit, kept for stepping back to an unplaced opening view;
+	// then the opening view itself (a `camera` with rig "display" and a rest pose
+	// is placed on it) and the scene's viewpoints.
+	for (int i = 0; i < 3; i++) g_load_center[i] = g_scene_center[i];
+	g_load_vh = g_rig_vh.load(std::memory_order_relaxed);
+	g_load_yaw = g_open_yaw.load(std::memory_order_relaxed);
+	if (!g_camera_rig_active) place_display_view(g_gs.sceneCamera(), true);
+	{
+		GsRigResolveInput in;
+		in.measurements = &g_gs.sceneMeasurements();
+		g_viewpoints.OnLoad(g_gs.sceneCamera(), GsRigFlags(), g_last_photo_sig, g_camera_rig_active,
+		                    g_cam_rig, g_rig_vh.load(std::memory_order_relaxed), g_display_h_m,
+		                    g_nominal_z, in);
+	}
 	g_scene_loaded.store(true, std::memory_order_relaxed);
 	return true;
 }
@@ -1541,7 +1656,13 @@ switch_rig(bool scene_rig)
 	g_rig_flags = GsRigFlags();
 	g_rig_flags.hasRig = true;
 	g_rig_flags.rig = scene_rig ? GsRigKind::Camera : GsRigKind::Display;
-	apply_rig_for_loaded_scene();
+	// The current viewpoint's block, re-framed with the other rig.
+	g_viewpoints.trans.Cancel();
+	const int cv = g_viewpoints.nav.Current();
+	const GsSceneCamera &scene = g_gs.sceneCamera();
+	const GsSceneCamera cam = g_viewpoints.Camera(scene, cv);
+	apply_rig_for_camera(cam);
+	if (!g_camera_rig_active) place_display_view(cam, GsViewpoints::IsDefault(scene, cv));
 	LOGI("Rig switched to %s from the chrome", g_camera_rig_active ? "camera (Scene)" : "display (Object)");
 }
 
@@ -1699,6 +1820,16 @@ build_viewer_state(float hud_w, float hud_h)
 			v.toast_alpha = left < 250 ? (float)left / 250.0f : 1.0f;
 		}
 	}
+	v.views = g_viewpoints.nav.Names();
+	v.view_rigs = g_viewpoints.rigLabels;
+	v.view_current = g_viewpoints.nav.Current();
+	v.view_detail = g_viewpoints.nav.Detail();
+	v.view_rig_now = GsRigLabel(cam_rig ? GsRigKind::Camera : GsRigKind::Display);
+	v.dip_alpha = g_viewpoints.DipAlpha();
+	{
+		const float *tint = g_gs.backdropTint();
+		for (int k = 0; k < 3; k++) v.dip_rgb[k] = tint ? tint[k] : 0.5f;
+	}
 	// Insets: the system bars and the cutout (fractions from MainActivity) in HUD px.
 	v.insets[0] = g_inset_frac[0].load(std::memory_order_relaxed) * hud_w;
 	v.insets[1] = g_inset_frac[1].load(std::memory_order_relaxed) * hud_h;
@@ -1741,6 +1872,7 @@ handle_viewer_press(const gsbrowser::ViewerPress &p)
 		gsbrowser::chrome_note_reset();  // the kit's "View reset" chip
 		break;
 	case gsbrowser::ViewerAction::Rig: switch_rig(p.option == 1); break;
+	case gsbrowser::ViewerAction::Viewpoint: go_to_view(p.option, "dock"); break;
 	case gsbrowser::ViewerAction::SeeThrough: break;  // not offered here
 	case gsbrowser::ViewerAction::DepthDown: adjust_depth(-0.1f); break;
 	case gsbrowser::ViewerAction::DepthUp: adjust_depth(+0.1f); break;
@@ -1847,6 +1979,19 @@ render_frame()
 		// 2x across a rotation instead of the subject changing size.
 		const float refit_dt = frame_dt_s();
 		refit_update(refit_dt);
+		// The move between viewpoints: a fade frames its target at the midpoint,
+		// and a camera-rig hop unwinds the scene orbit it started from.
+		{
+			float oy = g_orbit_yaw.load(std::memory_order_relaxed);
+			float op = g_orbit_pitch.load(std::memory_order_relaxed);
+			const bool cam_now = g_camera_rig_active && g_cam_rig.valid;
+			const int cut = g_viewpoints.Tick(refit_dt, cam_now, oy, op);
+			if (g_viewpoints.trans.Moving() && cam_now) {
+				g_orbit_yaw.store(oy, std::memory_order_relaxed);
+				g_orbit_pitch.store(op, std::memory_order_relaxed);
+			}
+			if (cut >= 0) apply_view(cut);
+		}
 		const float rig_vh = g_rig_vh.load(std::memory_order_relaxed) /
 		                     g_zoom.load(std::memory_order_relaxed);
 		const bool cam_rig = g_camera_rig_active && g_cam_rig.valid;
@@ -1959,6 +2104,64 @@ render_frame()
 			locate_info.next = &display_rig;
 			view_state.next = &view_raw;
 		}
+		// A move between viewpoints (gs_viewpoints.h): the descriptor glides from
+		// the one submitted last, through the shared interpolator.
+		//
+		// The interpolation runs in SCENE coordinates, where the camera rig lives
+		// (its splat model is the raw scene). This leg's display rig lives in a
+		// recentred, spun frame instead (build_splat_model: RotY(spin) * T(-centre)),
+		// so its pose goes out to the scene before the filter and comes back after,
+		// with whatever centre and spin are current: a step that moves the pivot or
+		// stops the turntable then glides instead of jumping, and a display <-> camera
+		// move compares like with like.
+		float clip_vh = rig_vh;
+		if (g_has_view_rig) {
+			const float c0 = g_scene_center[0], c1 = g_scene_center[1], c2 = g_scene_center[2];
+			const float ha = 0.5f * g_spin_angle;
+			// Rotation of the model about +Y by the spin: q_spin. Scene = c + q_spin^-1 * local.
+			const XrQuaternionf q_spin = {0.0f, std::sin(-ha), 0.0f, std::cos(-ha)};
+			auto qmul = [](const XrQuaternionf &a, const XrQuaternionf &b) {
+				return XrQuaternionf{a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+				                     a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+				                     a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+				                     a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+			};
+			auto rot = [](const XrQuaternionf &q, float x, float y, float z, float o[3]) {
+				const float tx = 2.0f * (q.y * z - q.z * y), ty = 2.0f * (q.z * x - q.x * z),
+				            tz = 2.0f * (q.x * y - q.y * x);
+				o[0] = x + q.w * tx + (q.y * tz - q.z * ty);
+				o[1] = y + q.w * ty + (q.z * tx - q.x * tz);
+				o[2] = z + q.w * tz + (q.x * ty - q.y * tx);
+			};
+			const XrQuaternionf q_inv = {-q_spin.x, -q_spin.y, -q_spin.z, q_spin.w};
+			XrDisplayRigDXR display_scene = display_rig;
+			if (!cam_rig) {
+				// local -> scene: rotate by the inverse spin (the model's RotY(spin)
+				// undone), then add the centre.
+				float p[3];
+				rot(q_spin, rig_pose.position.x, rig_pose.position.y, rig_pose.position.z, p);
+				display_scene.pose.position = {p[0] + c0, p[1] + c1, p[2] + c2};
+				display_scene.pose.orientation = qmul(q_spin, rig_pose.orientation);
+			}
+			const dxr_rig live = cam_rig ? GsDxrRigFromCamera(camera_rig) : GsDxrRigFromDisplay(display_scene);
+			dxr_rig out;
+			if (g_viewpoints.Filter(live, &out)) {
+				if (out.type == DXR_RIG_CAMERA) {
+					GsDxrRigToCamera(out, camera_rig);
+				} else {
+					GsDxrRigToDisplay(out, display_rig);
+					// scene -> local, with the current centre and spin.
+					float p[3];
+					rot(q_inv, display_rig.pose.position.x - c0, display_rig.pose.position.y - c1,
+					    display_rig.pose.position.z - c2, p);
+					display_rig.pose.position = {p[0], p[1], p[2]};
+					display_rig.pose.orientation = qmul(q_inv, display_rig.pose.orientation);
+					// ...and the clip planes below follow what is submitted.
+					rig_pose = display_rig.pose;
+					clip_vh = display_rig.virtualDisplayHeight;
+				}
+			}
+		}
 
 		XrView views[kViewCount] = {};
 		for (uint32_t i = 0; i < kViewCount; ++i) {
@@ -2007,8 +2210,10 @@ render_frame()
 				// Sample the rest anchor once, on an UNTRACKED frame only:
 				// sampling a tracked frame would bake a real head position in
 				// as if it were the photograph's viewpoint.
+				// Not during a viewpoint move either: the locate then answers the
+				// interpolated descriptor, not this rig.
 				if (!g_cam_rig_rest_sampled && g_has_view_rig &&
-				    view_raw.isTracking != XR_TRUE) {
+				    view_raw.isTracking != XR_TRUE && !g_viewpoints.trans.Active()) {
 					float sx = 0.0f, sy = 0.0f;
 					uint32_t n = 0;
 					for (uint32_t e = 0; e < view_raw.eyeCountOutput &&
@@ -2208,7 +2413,11 @@ render_frame()
 					// The backdrop wall behind an object scene (gs_backdrop.h): the display rig only; a
 					// photo-lifted scene the camera rig frames fills the frame itself. Off in see-through
 					// mode (renderEye's transparentBg).
-					g_gs.setBackdrop(!g_camera_rig_active);
+					{
+						const float bw = g_viewpoints.BackdropWeight(!g_camera_rig_active);
+						g_gs.setBackdrop(bw > 0.0f);
+						g_gs.setBackdropStrength(bw);
+					}
 					if (splats) g_gs.beginFrame();
 					for (uint32_t i = 0; i < kViewCount; ++i) {
 						const uint32_t tile_x = i * g_views[0].width;
@@ -2236,12 +2445,12 @@ render_frame()
 							// sorts rather than depth-tests, so the huge near:far ratio
 							// costs no precision. This arm never renders transparent, so
 							// there is no ZDP-clipped variant to choose.
-							near_z = kGsCameraRigNearM;
+							near_z = g_viewpoints.CameraNear(kGsCameraRigNearM);
 							far_z = kGsCameraRigFarM;
 						} else {
 							const float ez = rig_local_eye_z(rig_pose, views[i].pose.position);
-							near_z = (ez - rig_vh > 1.0e-4f) ? (ez - rig_vh) : 1.0e-4f;
-							far_z = ez + 1000.0f * rig_vh;
+							near_z = (ez - clip_vh > 1.0e-4f) ? (ez - clip_vh) : 1.0e-4f;
+							far_z = ez + 1000.0f * clip_vh;
 						}
 						if (far_z < near_z + 1.0e-4f) {
 							far_z = near_z + 1.0e-4f;
@@ -2590,7 +2799,7 @@ reset_view(void)
 {
 	mark_user_input();
 	g_orbit_yaw.store(g_open_yaw.load(std::memory_order_relaxed), std::memory_order_relaxed);
-	g_orbit_pitch.store(0.0f, std::memory_order_relaxed);
+	g_orbit_pitch.store(g_open_pitch.load(std::memory_order_relaxed), std::memory_order_relaxed);
 	g_zoom.store(1.0f, std::memory_order_relaxed);
 	g_reset_pending.store(true, std::memory_order_release);
 	/* pivot reset runs on the render thread */

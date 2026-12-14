@@ -290,6 +290,176 @@ void TestCameraLocation(const std::vector<std::pair<std::string, std::vector<uin
     CHECK(present && std::fabs(b - 0.022f) < 1e-6f);
 }
 
+// ── extras.displayxr.views ──────────────────────────────────────────────────
+
+const char* kViewCam =
+    R"({"convention":"opencv","rig":"camera","rest":{"position":[0,0,0],"rotation":[0,0,0,1]},)"
+    R"("intrinsics":{"fx":1000,"fy":1000,"width":2000,"height":1000},"stereo":{"baseline_m":0.05},)"
+    R"("focus":{"point":[0,0,2]}})";
+
+//! `extras.displayxr = {version:1, camera?, views}` added at the top level.
+std::string WithViews(std::string s, bool camera, const std::string& views) {
+    std::string ns = "\"version\":1";
+    if (camera) ns += std::string(",\"camera\":") + kViewCam;
+    ns += ",\"views\":" + views;
+    return AddTopLevel(s, "\"extras\":{\"displayxr\":{" + ns + "}}");
+}
+
+const char* kViewsGood =
+    R"([{"id":"home","name":"Courtyard","ref":"camera"},)"
+    R"({"id":"door","name":"Doorway","convention":"opencv","rig":"display",)"
+    R"("rest":{"position":[-0.4,0,0.5],"rotation":[0,0.131,0,0.991]},)"
+    R"("focus":{"point":[-0.1,0.0,3.1]},"dxr":{"ipd_factor":0.8},"transition":"fade"},)"
+    R"({"id":"tower","name":"Tower","convention":"opencv",)"
+    R"("rest":{"position":[1,0,0]},"transition":"cut"}])";
+
+// One of each fault, between good entries: a missing convention, a duplicate id, a
+// second ref, an entry with no rest, a non-object, an empty name, a bad ref value.
+const char* kViewsBad =
+    R"([{"id":"a","name":"A","convention":"opencv","rest":{"position":[0,0,1]}},)"
+    R"({"id":"b","name":"No convention","rest":{"position":[0,0,2]}},)"
+    R"({"id":"a","name":"Duplicate","convention":"opencv","rest":{"position":[0,0,3]}},)"
+    R"({"id":"home","name":"Home","ref":"camera"},)"
+    R"({"id":"home2","name":"Second ref","ref":"camera"},)"
+    R"({"id":"c","name":"No rest","convention":"opencv","rig":"display"},)"
+    R"(42,)"
+    R"({"id":"d","name":"","convention":"opencv","rest":{"position":[0,0,4]}},)"
+    R"({"id":"e","name":"Bad ref","ref":"photo"},)"
+    R"({"id":"f","name":"F","convention":"opencv","rig":"sideways","rest":{"position":[0,0,5]},)"
+    R"("transition":"wipe"}])";
+
+GsSceneCamera LoadCam(const std::vector<std::pair<std::string, std::vector<uint8_t>>>& base,
+                      const char* tag, std::string (*edit)(std::string)) {
+    std::vector<GsVertex> v;
+    GsSceneCamera cam;
+    CHECK(ParseSogFile(RewriteMeta(base, tag, edit), v, nullptr, &cam));
+    CHECK(v.size() == 1500);  // a views list never costs the cloud
+    return cam;
+}
+
+void TestViews(const std::vector<std::pair<std::string, std::vector<uint8_t>>>& base) {
+    std::printf("[extras.displayxr.views]\n");
+
+    // No list: nothing changes (and no list means no default view is invented).
+    {
+        GsSceneCamera c = LoadCam(base, "views_none", EditBothCameras);
+        CHECK(c.present && c.views.empty());
+    }
+
+    // The good list: order kept, the ref is the default, entries are full blocks.
+    {
+        GsSceneCamera c = LoadCam(base, "views_good",
+                                  [](std::string s) { return WithViews(s, true, kViewsGood); });
+        CHECK(c.present && std::fabs(c.baselineM - 0.05f) < 1e-6f);  // camera untouched
+        CHECK(c.views.size() == 3);
+        if (c.views.size() == 3) {
+            CHECK(c.views[0].id == "home" && c.views[0].name == "Courtyard");
+            CHECK(c.views[0].isDefault && !c.views[0].implicitDefault);
+            CHECK(c.views[0].transition == GsViewTransitionHint::Auto);
+            const GsSceneViewpoint& d = c.views[1];
+            CHECK(d.id == "door" && !d.isDefault && d.block.present);
+            CHECK(d.block.hasRigHint && d.block.rigHint == GsRigKind::Display);
+            CHECK(d.block.hasRest && std::fabs(d.block.restPosition[0] + 0.4f) < 1e-6f);
+            CHECK(d.block.hasFocus && std::fabs(d.block.focusPoint[2] - 3.1f) < 1e-6f);
+            CHECK(d.block.hasDxrIpd && std::fabs(d.block.dxrIpdFactor - 0.8f) < 1e-6f);
+            CHECK(d.block.fx == 0.0f);        // no intrinsics: the viewer inherits them
+            CHECK(!d.block.hasStereo);        // ... and the baseline
+            CHECK(d.block.authored);          // a viewpoint is never a capture
+            CHECK(d.transition == GsViewTransitionHint::Fade);
+            const GsSceneViewpoint& t = c.views[2];
+            CHECK(t.id == "tower" && !t.block.hasRigHint && !t.block.hasFocus);
+            CHECK(t.transition == GsViewTransitionHint::Cut);
+        }
+    }
+
+    // The malformed list: each bad entry goes alone, the rest load in order.
+    {
+        GsSceneCamera c = LoadCam(base, "views_bad",
+                                  [](std::string s) { return WithViews(s, true, kViewsBad); });
+        CHECK(c.views.size() == 3);
+        if (c.views.size() == 3) {
+            CHECK(c.views[0].id == "a" && c.views[0].name == "A");  // the FIRST "a"
+            CHECK(std::fabs(c.views[0].block.restPosition[2] - 1.0f) < 1e-6f);
+            CHECK(c.views[1].id == "home" && c.views[1].isDefault);  // the FIRST ref, in place
+            CHECK(c.views[2].id == "f");
+            CHECK(!c.views[2].block.hasRigHint);                      // a bad rig is ignored
+            CHECK(c.views[2].transition == GsViewTransitionHint::Auto); // a bad transition too
+        }
+        int defaults = 0;
+        for (const GsSceneViewpoint& v : c.views) defaults += v.isDefault ? 1 : 0;
+        CHECK(defaults == 1);
+    }
+
+    // A ref with no camera block is dropped; the default view goes first,
+    // supplied by the loader, and the file opens as it does today.
+    {
+        GsSceneCamera c = LoadCam(base, "views_nocam", [](std::string s) {
+            return WithViews(s, false,
+                             R"([{"id":"home","name":"Home","ref":"camera"},)"
+                             R"({"id":"x","name":"X","convention":"opencv","rest":{"position":[0,0,1]}}])");
+        });
+        CHECK(!c.present);
+        CHECK(c.views.size() == 2);
+        if (c.views.size() == 2) {
+            CHECK(c.views[0].isDefault && c.views[0].implicitDefault);
+            CHECK(c.views[1].id == "x");
+        }
+    }
+
+    // No ref at all, camera present: the default view is put first.
+    {
+        GsSceneCamera c = LoadCam(base, "views_noref", [](std::string s) {
+            return WithViews(s, true,
+                             R"([{"id":"x","name":"X","convention":"opencv","rest":{"position":[0,0,1]}}])");
+        });
+        CHECK(c.present && c.views.size() == 2);
+        if (c.views.size() == 2) CHECK(c.views[0].implicitDefault && c.views[1].id == "x");
+    }
+
+    // A list where nothing survives is no list.
+    {
+        GsSceneCamera c = LoadCam(base, "views_empty", [](std::string s) {
+            return WithViews(s, false, R"([{"id":"home","name":"Home","ref":"camera"},7])");
+        });
+        CHECK(!c.present && c.views.empty());
+    }
+
+    // Not an array: ignored.
+    {
+        GsSceneCamera c = LoadCam(base, "views_obj",
+                                  [](std::string s) { return WithViews(s, true, R"({"id":"x"})"); });
+        CHECK(c.present && c.views.empty());
+    }
+
+    // A v2 bundle: top-level `camera` and top-level `views` (the camera block's rule).
+    {
+        GsSceneCamera c = LoadCam(base, "views_top", [](std::string s) {
+            return AddTopLevel(s, std::string("\"camera\":") + kViewCam + ",\"views\":" + kViewsGood);
+        });
+        CHECK(c.present && c.views.size() == 3);
+        if (c.views.size() == 3) CHECK(c.views[0].id == "home" && c.views[0].isDefault);
+    }
+    // Both places: the namespace's list wins.
+    {
+        GsSceneCamera c = LoadCam(base, "views_both", [](std::string s) {
+            s = WithViews(s, true, R"([{"id":"only","name":"Only","ref":"camera"},)"
+                                   R"({"id":"n2","name":"N2","ref":"camera"}])");
+            return AddTopLevel(s, std::string("\"views\":") + kViewsGood);
+        });
+        CHECK(c.views.size() == 1);  // the duplicate ref drops; the top-level list is not read
+        if (c.views.size() == 1) CHECK(c.views[0].id == "only");
+    }
+
+    // A namespace version this build does not read hides the list with the rest.
+    {
+        GsSceneCamera c = LoadCam(base, "views_ns2", [](std::string s) {
+            return AddTopLevel(s, std::string("\"extras\":{\"displayxr\":{\"version\":2,\"camera\":") +
+                                      kViewCam + ",\"views\":" + kViewsGood + "}}");
+        });
+        CHECK(!c.present && c.views.empty());
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -307,6 +477,7 @@ int main(int argc, char** argv) {
     if (zipOk) {
         TestVersionGate(base);
         TestCameraLocation(base);
+        TestViews(base);
     }
 
     if (g_failures) {

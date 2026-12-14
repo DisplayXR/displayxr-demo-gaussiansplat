@@ -1472,7 +1472,7 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
         struct {
             float size[4];
             GsBackdropPush backdrop;
-        } bpc = {{(float)rw, (float)rh, 0.0f, 0.0f}, GsBackdropPushFor(true, backdropTint_, projMatrix)};
+        } bpc = {{(float)rw, (float)rh, 0.0f, 0.0f}, GsBackdropPushFor(true, backdropTint_, projMatrix, backdropStrength_)};
         if (bpc.backdrop.tint[3] > 0.5f) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeBackdrop_);
             vkCmdPushConstants(cmd, layoutBackdrop_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(bpc), &bpc);

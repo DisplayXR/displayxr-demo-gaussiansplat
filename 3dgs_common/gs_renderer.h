@@ -210,6 +210,8 @@ struct GsRenderer {
     //! and off for the camera rig (a photo-lifted scene fills the frame itself);
     //! renderEye's transparentBg always turns it off. Off by default.
     void setBackdrop(bool on) { backdropOn_ = on; }
+    //! 0..1: the wall faded toward black (a viewpoint move across rig types).
+    void setBackdropStrength(float s) { backdropStrength_ = s; }
     //! The tint the loaded scene's wall uses (display-referred sRGB, 0..1).
     const float* backdropTint() const { return backdropTint_; }
     bool silhouetteCoverage() const { return silhouetteOn_; }
@@ -321,6 +323,7 @@ private:
     GsFitBounds fitBoundsLegacy_;
     uint32_t numGaussians_ = 0;
     bool backdropOn_ = false;
+    float backdropStrength_ = 1.0f;
     float backdropTint_[3] = {0.5f, 0.5f, 0.5f};
 
     // ── Derived dimensions ───────────────────────────────────────────────

@@ -38,6 +38,7 @@
 #include "content_mask.h"   // dxr::ContentMaskFromCoverage / ChainContentMask (#100 v3 silhouette ROI)
 #include "dxr_view_config.h" // DxrAliasInactiveViews — submit every located view (ADR-041, runtime#1612)
 #include <openxr/XR_DXR_view_rig.h>
+#include "gs_viewpoints.h"  // extras.displayxr.views: stepping + the move between views
 #include <openxr/XR_DXR_depth_budget.h>
 
 #include "hud_renderer.h"
@@ -114,6 +115,23 @@ static const bool g_inputInit = [] {
 static std::mutex g_inputMutex;
 static std::atomic<bool> g_running{true};
 static XrSessionManager* g_xr = nullptr;
+// Stored viewpoints (extras.displayxr.views; 3dgs_common/gs_viewpoints.h). Guarded
+// by g_sceneMutex (the load paths that reset it hold it; the render thread takes
+// it to step, tick and filter).
+static GsViewpoints g_views;
+static GsPhotoLiftSignature g_lastPhotoSig;  //!< the loaded scene's, for the views' rig labels
+// A display rig placed on a stored viewpoint (GsDisplayRigPlacement): its size is
+// the pose's, so a refit (resize, the chrome) leaves it alone.
+static std::atomic<bool> g_viewPlaced{false};
+//! The scene bounds' centre from the load fit: where a display-rig view with no
+//! focus looks (GsDisplayRigPlacement).
+static float g_boundsCenter[3] = {0.0f, 0.0f, 0.0f};
+static bool  g_boundsCenterValid = false;
+// A viewpoint step from the window thread (keys), served on the render thread:
+// 1 next, 2 previous, 3 the opening view, 4 print the pose.
+static std::atomic<int> g_viewStepRequest{0};
+static float ViewDisplayHeightM() { return g_xr ? g_xr->displayHeightM : 0.0f; }
+static float ViewNominalZ() { return g_xr ? g_xr->nominalViewerZ : 0.0f; }
 static UINT g_windowWidth = 1280;
 static UINT g_windowHeight = 720;
 // Published once the app window exists so the auto-fit viewport can be read
@@ -682,6 +700,8 @@ static void ApplyAutoFitForLoadedScene_locked() {
         g_fitCenter[0] = bounds.center[0];
         g_fitCenter[1] = bounds.center[1];
         g_fitCenter[2] = bounds.center[2];
+        for (int k = 0; k < 3; k++) g_boundsCenter[k] = bounds.center[k];
+        g_boundsCenterValid = true;
         // Shared width-aware rule (displayxr-common common/auto_fit.h):
         // vHeight = max(H, W / aspect) / fill — the scene caps at `fill` of
         // the viewport in BOTH axes, so a wide scene no longer overflows
@@ -801,8 +821,9 @@ static void ApplyAutoFitForLoadedScene_locked() {
 // Caller must hold g_sceneMutex (same contract as ApplyAutoFitForLoadedScene_locked).
 // Called through ApplyRigForLoadedScene_locked (a load) or SwitchRig_locked (the
 // chrome's Object | Scene switch), below.
-static void ApplyRigForLoadedSceneImpl_locked() {
-    const GsSceneCamera& cam = g_gsRenderer.sceneCamera();
+// `cam` frames the view: the file's `camera` for the opening (default) view, or a
+// viewpoint's block (gs_viewpoints.h).
+static void ApplyRigForCamera_locked(const GsSceneCamera& cam, bool isDefaultView) {
     // The last step of the waterfall: when nothing has declared a rig, ask the
     // cloud whether it looks like a photograph. A `.spz` or `.ply` conversion
     // of a lift carries no metadata at all, and framing one as an object gives
@@ -817,6 +838,7 @@ static void ApplyRigForLoadedSceneImpl_locked() {
              sig.isPhotoLift ? "PHOTO LIFT" : "object scan",
              sig.failedTerm ? " (" : "",
              sig.failedTerm ? (std::string(sig.failedTerm) + ")").c_str() : "");
+    g_lastPhotoSig = sig;
 
     if (GsSelectRigKind(cam, g_rigFlags, nullptr, &sig) == GsRigKind::Camera) {
         // Coarse fallback pivot for a --rig=camera override on a scene that
@@ -838,6 +860,7 @@ static void ApplyRigForLoadedSceneImpl_locked() {
         std::string why;
         if (GsResolveCameraRig(cam, g_rigFlags, rigIn, g_camRig, &why)) {
             g_cameraRigActive.store(true, std::memory_order_relaxed);
+            g_viewPlaced.store(false, std::memory_order_relaxed);
             // The content ROI is still owed to the depth budget; only the
             // FRAMING half of ApplyAutoFitForLoadedScene_locked is skipped.
             CacheSceneAabbForContentRoi_locked();
@@ -892,7 +915,42 @@ static void ApplyRigForLoadedSceneImpl_locked() {
                  why.c_str());
     }
     g_cameraRigActive.store(false, std::memory_order_relaxed);
+    g_viewPlaced.store(false, std::memory_order_relaxed);
     ApplyAutoFitForLoadedScene_locked();
+
+    // A view that names its viewpoint (a viewpoint entry, or a `camera` with rig
+    // "display" and a rest pose) lands exactly on it: the shared rule
+    // (gs_viewpoints.h GsDisplayRigPlacement), the same on every leg. The
+    // auto-fit above queued a reset to g_fit*; the placement just moves g_fit*.
+    GsDisplayViewPose dv;
+    if (GsDisplayRigPlacement(cam, isDefaultView, ViewDisplayHeightM(), ViewNominalZ(), dv,
+                              g_boundsCenterValid ? g_boundsCenter : nullptr)) {
+        for (int i = 0; i < 3; i++) g_fitCenter[i] = dv.center[i];
+        g_fitYaw = dv.yaw;
+        g_fitPitch = dv.pitch;
+        g_fitZoom = 1.0f;
+        if (dv.vHeight > 1e-4f) {
+            g_fitVHeight = dv.vHeight;
+            g_fitTransition.start(dv.vHeight, dv.vHeight, 0.0f);
+            g_viewPlaced.store(true, std::memory_order_relaxed);
+        }
+        g_fitValid.store(true);
+        {
+            std::lock_guard<std::mutex> lock(g_inputMutex);
+            g_inputState.cameraPosX = dv.center[0];
+            g_inputState.cameraPosY = dv.center[1];
+            g_inputState.cameraPosZ = dv.center[2];
+            g_inputState.yaw = dv.yaw;
+            g_inputState.pitch = dv.pitch;
+            g_inputState.viewParams.virtualDisplayHeight = g_fitVHeight;
+            g_inputState.viewParams.scaleFactor = 1.0f;
+            g_inputState.resetViewRequested = true;  // the same path a load takes
+        }
+        LOG_INFO("Display rig: placed on the %s: centre (%.3f, %.3f, %.3f) yaw %.1fdeg "
+                 "pitch %.1fdeg vHeight %.3f", isDefaultView ? "opening viewpoint" : "viewpoint",
+                 dv.center[0], dv.center[1], dv.center[2], dv.yaw * 57.2957795f,
+                 dv.pitch * 57.2957795f, g_fitVHeight);
+    }
 }
 
 // The chrome's View switch (Object | Scene): a scene the waterfall framed with the
@@ -912,11 +970,76 @@ static std::atomic<bool> g_sceneRigAvailable{false}; //!< the loaded scene can t
 static std::mutex g_captureInfoMutex;
 static std::vector<std::string> g_captureInfoLines;
 
+static dxr_rig_display_info ViewRigInfo() {
+    dxr_rig_display_info info = {};
+    info.physical_height_m = ViewDisplayHeightM() > 0.0f ? ViewDisplayHeightM() : 0.2f;
+    info.nominal_distance_m = ViewNominalZ() > 0.0f ? ViewNominalZ() : 0.5f;
+    std::lock_guard<std::mutex> lock(g_inputMutex);
+    info.aspect = (g_windowHeight > 0) ? (float)g_windowWidth / (float)g_windowHeight : 1.0f;
+    return info;
+}
+
+// Frame view `i` now, with no move. Caller holds g_sceneMutex, not g_inputMutex.
+static void ApplyView_locked(int i) {
+    const GsSceneCamera& scene = g_gsRenderer.sceneCamera();
+    g_rigFlags = g_views.Flags(scene, i, g_cliRigFlags);
+    ApplyRigForCamera_locked(g_views.Camera(scene, i), GsViewpoints::IsDefault(scene, i));
+    g_sceneRigAvailable.store(g_cameraRigActive.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    g_views.nav.SetCurrent(i);
+}
+
+// Step to view `target` with the move the two views call for (gs_viewpoints.h).
+// Render thread; caller holds g_sceneMutex, not g_inputMutex.
+static void GoToView_locked(int target, const char* why) {
+    const bool camRig = g_cameraRigActive.load(std::memory_order_relaxed);
+    float yaw = 0.0f, pitch = 0.0f;
+    {
+        std::lock_guard<std::mutex> lock(g_inputMutex);
+        yaw = g_inputState.yaw;
+        pitch = g_inputState.pitch;
+    }
+    float curQ[4];
+    if (camRig) for (int k = 0; k < 4; k++) curQ[k] = g_camRig.restRotation[k];
+    else GsQuatFromYawPitch(yaw, pitch, curQ);
+    const dxr_rig_display_info info = ViewRigInfo();
+    if (g_views.Begin(target, g_gsRenderer.sceneCamera(), g_cliRigFlags, camRig, curQ, info, yaw,
+                      pitch, why))
+        ApplyView_locked(target);
+}
+
+// The authoring aid (P): the current pose as a ready-to-paste `views` entry.
+static void PrintViewEntry_locked() {
+    const std::string id = "view-" + std::to_string(g_views.nav.Count() + 1);
+    InputState in;
+    {
+        std::lock_guard<std::mutex> lock(g_inputMutex);
+        in = g_inputState;
+    }
+    std::string json;
+    if (g_cameraRigActive.load(std::memory_order_relaxed) && g_camRig.valid) {
+        json = GsCameraRigViewEntry(g_camRig, in.yaw, in.pitch, id);
+    } else {
+        const float centre[3] = {in.cameraPosX, in.cameraPosY, in.cameraPosZ};
+        const float vh = in.viewParams.virtualDisplayHeight /
+                         (in.viewParams.scaleFactor > 0.0f ? in.viewParams.scaleFactor : 1.0f);
+        json = GsDisplayRigViewEntry(centre, in.yaw, in.pitch, vh, ViewDisplayHeightM(), ViewNominalZ(), id);
+    }
+    LOG_INFO("--- views entry (paste into extras.displayxr.views) ---\n%s\n---", json.c_str());
+    ToastF("View printed to the log");
+}
+
 static void ApplyRigForLoadedScene_locked() {
     g_rigFlags = g_cliRigFlags;
-    ApplyRigForLoadedSceneImpl_locked();
+    ApplyRigForCamera_locked(g_gsRenderer.sceneCamera(), true);
     g_sceneRigAvailable.store(g_cameraRigActive.load(std::memory_order_relaxed), std::memory_order_relaxed);
     const GsSceneCamera& cam = g_gsRenderer.sceneCamera();
+    {
+        GsRigResolveInput in;
+        in.measurements = &g_gsRenderer.sceneMeasurements();
+        g_views.OnLoad(cam, g_cliRigFlags, g_lastPhotoSig,
+                       g_cameraRigActive.load(std::memory_order_relaxed), g_camRig, g_fitVHeight,
+                       ViewDisplayHeightM(), ViewNominalZ(), in);
+    }
     {
         std::lock_guard<std::mutex> lk(g_captureInfoMutex);
         g_captureInfoLines = GsCaptureInfoLines(cam);
@@ -934,7 +1057,11 @@ static void SwitchRig_locked(bool sceneRig) {
     }
     g_rigFlags.hasRig = true;
     g_rigFlags.rig = sceneRig ? GsRigKind::Camera : GsRigKind::Display;
-    ApplyRigForLoadedSceneImpl_locked();
+    // The current viewpoint's block, re-framed with the other rig.
+    g_views.trans.Cancel();
+    const int cv = g_views.nav.Current();
+    const GsSceneCamera& scene = g_gsRenderer.sceneCamera();
+    ApplyRigForCamera_locked(g_views.Camera(scene, cv), GsViewpoints::IsDefault(scene, cv));
     LOG_INFO("Rig switched to %s from the chrome",
              g_cameraRigActive.load(std::memory_order_relaxed) ? "camera (Scene)" : "display (Object)");
 }
@@ -960,8 +1087,10 @@ static void RefitForViewport(float dtSeconds) {
     }
     // A pinned --vh is an absolute statement in metres, so it does not follow
     // the viewport. Returning before the transition update also leaves the
-    // load-time value in place rather than animating away from it.
-    if (g_vhPinned.load(std::memory_order_relaxed)) {
+    // load-time value in place rather than animating away from it. A display rig
+    // placed on a stored viewpoint is the same kind of statement (its size is
+    // the pose's).
+    if (g_vhPinned.load(std::memory_order_relaxed) || g_viewPlaced.load(std::memory_order_relaxed)) {
         return;
     }
     // These are now the POSE-PROJECTED on-screen extents the last fit
@@ -2221,6 +2350,16 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (wParam == 'I' || wParam == 'i') {
             g_captureAtlasRequested.store(true);
         }
+        // Viewpoints (extras.displayxr.views): PageDown / ] next, PageUp / [
+        // previous, Home the opening view, P prints the pose as an entry. Bare
+        // keys only; served on the render thread. The Library has the keys while
+        // it shows (its handler above returned first).
+        if ((GetKeyState(VK_CONTROL) & 0x8000) == 0 && (GetKeyState(VK_MENU) & 0x8000) == 0) {
+            if (wParam == VK_NEXT || wParam == VK_OEM_6) g_viewStepRequest.store(1);
+            else if (wParam == VK_PRIOR || wParam == VK_OEM_4) g_viewStepRequest.store(2);
+            else if (wParam == VK_HOME) g_viewStepRequest.store(3);
+            else if (wParam == 'P') g_viewStepRequest.store(4);
+        }
         // H = show / hide the ghost hands (gestures keep working either way).
         if (wParam == 'H' && g_handOverlay.ready()) {
             const bool on = !g_handsDraw.load();
@@ -2653,6 +2792,17 @@ static gsbrowser::ViewerState BuildViewerState(const XrSessionManager* xr, const
     v.hands = v.hands_available && g_handsDraw.load(std::memory_order_relaxed);
     v.info = in.hudVisible;
     if (in.hudVisible) v.info_lines = g_infoLines;
+    {
+        std::lock_guard<std::mutex> lock(g_sceneMutex);
+        v.views = g_views.nav.Names();
+        v.view_rigs = g_views.rigLabels;
+        v.view_current = g_views.nav.Current();
+        v.view_detail = g_views.nav.Detail();
+        v.dip_alpha = g_views.DipAlpha();
+        const float* tint = g_gsRenderer.backdropTint();
+        for (int k = 0; k < 3; k++) v.dip_rgb[k] = tint ? tint[k] : 0.5f;
+    }
+    v.view_rig_now = GsRigLabel(camRig ? GsRigKind::Camera : GsRigKind::Display);
     if (chromeToast) {
         std::wstring text;
         float alpha = 0.0f;
@@ -2701,6 +2851,11 @@ static void HandleViewerPress(HWND hwnd, const gsbrowser::ViewerPress& p) {
         // The framing takes g_inputMutex itself: never call it holding that lock.
         std::lock_guard<std::mutex> sceneLock(g_sceneMutex);
         SwitchRig_locked(p.option == 1);
+        break;
+    }
+    case gsbrowser::ViewerAction::Viewpoint: {
+        std::lock_guard<std::mutex> sceneLock(g_sceneMutex);
+        GoToView_locked(p.option, "dock");
         break;
     }
     case gsbrowser::ViewerAction::Hands:
@@ -2760,6 +2915,37 @@ static void RenderThreadFunc(
     }
 
     while (g_running.load() && !xr->exitRequested) {
+        // Stored viewpoints: serve a key's step, then advance the move (a fade
+        // frames its target at the midpoint; a camera-rig hop unwinds the scene
+        // orbit it started from). Before the input snapshot, so this frame sees it.
+        {
+            static double s_viewLast = 0.0;
+            const double vnow = GsSteadyNowSec();
+            float vdt = (s_viewLast > 0.0) ? (float)(vnow - s_viewLast) : 0.0f;
+            s_viewLast = vnow;
+            std::lock_guard<std::mutex> sceneLock(g_sceneMutex);
+            switch (g_viewStepRequest.exchange(0)) {
+            case 1: GoToView_locked(g_views.nav.NextIndex(), "key"); break;
+            case 2: GoToView_locked(g_views.nav.PrevIndex(), "key"); break;
+            case 3: GoToView_locked(g_views.nav.HomeIndex(), "key"); break;
+            case 4: PrintViewEntry_locked(); break;
+            default: break;
+            }
+            const bool camRigNow = g_cameraRigActive.load(std::memory_order_relaxed) && g_camRig.valid;
+            float oy = 0.0f, op = 0.0f;
+            {
+                std::lock_guard<std::mutex> lock(g_inputMutex);
+                oy = g_inputState.yaw;
+                op = g_inputState.pitch;
+            }
+            const int cut = g_views.Tick(vdt, camRigNow, oy, op);
+            if (g_views.trans.Moving() && camRigNow) {
+                std::lock_guard<std::mutex> lock(g_inputMutex);
+                g_inputState.yaw = oy;
+                g_inputState.pitch = op;
+            }
+            if (cut >= 0) ApplyView_locked(cut);
+        }
         InputState inputSnapshot;
         bool resetRequested = false;
         bool animateToggle = false;
@@ -3471,6 +3657,41 @@ static void RenderThreadFunc(
                             locateInfo.next = &displayRig;
                             viewState.next = &viewRigRaw;
                         }
+                        // A move between viewpoints (gs_viewpoints.h): the descriptor
+                        // glides from the one submitted last, through the shared
+                        // interpolator.
+                        // The clip planes of the SUBMITTED descriptor while a move is in
+                        // flight (gs_viewpoints.h, "Clip planes in flight").
+                        XrPosef vpClipPose = cameraPose;
+                        float vpClipVH = rigVH;
+                        float vpCamNear = kGsCameraRigNearM;
+                        bool vpInFlight = false;
+                        float vpBackdrop = g_cameraRigActive.load(std::memory_order_relaxed) ? 0.0f : 1.0f;
+                        if (useRig) {
+                            const dxr_rig live = camRig ? GsDxrRigFromCamera(camRigDesc)
+                                                        : GsDxrRigFromDisplay(displayRig);
+                            dxr_rig out;
+                            bool changed = false;
+                            {
+                                std::lock_guard<std::mutex> lock(g_sceneMutex);
+                                changed = g_views.Filter(live, &out);
+                                vpInFlight = g_views.trans.Active();
+                                dxr_pose vp_pose;
+                                float vh = 0.0f;
+                                if (g_views.DisplayClip(&vp_pose, &vh)) {
+                                    vpClipPose = {{vp_pose.orientation.x, vp_pose.orientation.y,
+                                                   vp_pose.orientation.z, vp_pose.orientation.w},
+                                                  {vp_pose.position.x, vp_pose.position.y, vp_pose.position.z}};
+                                    vpClipVH = vh;
+                                }
+                                vpCamNear = g_views.CameraNear(kGsCameraRigNearM);
+                                vpBackdrop = g_views.BackdropWeight(!camRig);
+                            }
+                            if (changed) {
+                                if (out.type == DXR_RIG_CAMERA) GsDxrRigToCamera(out, camRigDesc);
+                                else GsDxrRigToDisplay(out, displayRig);
+                            }
+                        }
 
                         // XR_DXR_depth_budget (#100): chain the runtime's advisory rear
                         // depth budget onto the SAME viewState.next chain, appended after
@@ -3767,7 +3988,9 @@ static void RenderThreadFunc(
                                                                xr->displayPixelWidth, xr->displayPixelHeight,
                                                                xr->displayWidthM, xr->displayHeightM,
                                                                &offX, &offY, &canvasCx, &canvasCy)) {
-                                        if (untracked && eyeCount > 0) {
+                                        // Not during a viewpoint move: the locate answers the interpolated
+                                        // descriptor then, not this rig.
+                                        if (untracked && eyeCount > 0 && !vpInFlight) {
                                             // Mean frustum centre and mean eye displacement over the views (the
                                             // per-eye stereo terms cancel in the mean), the latter in the
                                             // camera's own frame.
@@ -3857,7 +4080,7 @@ static void RenderThreadFunc(
 
                             for (int eye = 0; eye < eyeCount; eye++) {
                                 const XrView& sv = srcViews[eye];
-                                float ez = RigLocalEyeZ(cameraPose, sv.pose.position);
+                                float ez = RigLocalEyeZ(vpClipPose, sv.pose.position);
                                 XrFovf fov = sv.fov;
                                 dxr::ClipPlanes clip;
                                 if (camRig) {
@@ -3886,7 +4109,7 @@ static void RenderThreadFunc(
                                     // rasteriser sorts rather than depth-tests, so the huge
                                     // near:far ratio costs no precision. Transparent mode still
                                     // clips at the ZDP, which here is the pivot.
-                                    clip.near_z = kGsCameraRigNearM;
+                                    clip.near_z = vpCamNear;
                                     clip.far_z  = g_transparentBg.load() ? g_camRig.pivotM / camZoom
                                                                          : kGsCameraRigFarM;
                                     if (clip.far_z < clip.near_z + 1.0e-4f)
@@ -3899,7 +4122,7 @@ static void RenderThreadFunc(
                                     // its absence) into near/far/clipFar — see clip_policy.h.
                                     // budget == nullptr reproduces the pre-#100 rule bit-for-bit.
                                     clip = dxr::ResolveClipPlanes(
-                                        ez, rigVH, depthBudgetPtr, g_transparentBg.load(),
+                                        ez, vpClipVH, depthBudgetPtr, g_transparentBg.load(),
                                         standaloneSession);
                                 }
                                 mat4_view_from_xr_pose(stereoViews[eye].view_matrix, sv.pose);
@@ -4225,7 +4448,8 @@ static void RenderThreadFunc(
                                 // The backdrop wall behind an object scene (gs_backdrop.h): the display rig only; a
                                 // photo-lifted scene the camera rig frames fills the frame itself. Off in see-through
                                 // mode (renderEye's transparentBg).
-                                g_gsRenderer.setBackdrop(!g_cameraRigActive.load(std::memory_order_relaxed));
+                                g_gsRenderer.setBackdrop(vpBackdrop > 0.0f);
+                                g_gsRenderer.setBackdropStrength(vpBackdrop);  // a viewpoint move crossfades it
                                 g_gsRenderer.beginFrame();
                                 for (int eye = 0; eye < eyeCount; eye++) {
                                     // Row-major eye placement in the atlas; for 2×1 SBS

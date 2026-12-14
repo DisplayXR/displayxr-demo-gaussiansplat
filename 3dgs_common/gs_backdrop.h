@@ -160,7 +160,11 @@ inline bool GsBackdropTangents(const float p[16], float out[4]) {
 
 //! The push block for one view: off (a = 0) when `on` is false or the matrix is
 //! not a usable perspective.
-inline GsBackdropPush GsBackdropPushFor(bool on, const float tint[3], const float proj[16]) {
+//! `strength` (0..1) fades the wall to black, the colour the camera rig clears to:
+//! a viewpoint move between a display-rig view and a camera-rig view crossfades
+//! the backdrop with it instead of switching it at one end (gs_viewpoints.h).
+inline GsBackdropPush GsBackdropPushFor(bool on, const float tint[3], const float proj[16],
+                                        float strength = 1.0f) {
     GsBackdropPush b = {};
     const float depth = kGsBackdropDepth;
     b.params[0] = depth;
@@ -168,7 +172,8 @@ inline GsBackdropPush GsBackdropPushFor(bool on, const float tint[3], const floa
     b.params[2] = 1.0f / (kGsBackdropPeriod * depth);
     b.params[3] = kGsBackdropGrain;
     if (on && GsBackdropTangents(proj, b.tan)) {
-        b.tint[0] = tint[0]; b.tint[1] = tint[1]; b.tint[2] = tint[2];
+        const float s = strength < 0.0f ? 0.0f : (strength > 1.0f ? 1.0f : strength);
+        b.tint[0] = tint[0] * s; b.tint[1] = tint[1] * s; b.tint[2] = tint[2] * s;
         b.tint[3] = 1.0f;
     }
     return b;

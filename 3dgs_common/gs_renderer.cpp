@@ -1792,7 +1792,8 @@ void GsRenderer::renderEye(VkImage swapchainImage,
             uint32_t head[4];
             GsBackdropPush backdrop;
         } renderPC = {{rw, rh, 0u, transparentBg ? 1u : 0u},
-                      GsBackdropPushFor(backdropOn_ && !transparentBg, backdropTint_, projMatrix)};
+                      GsBackdropPushFor(backdropOn_ && !transparentBg, backdropTint_, projMatrix,
+                                        backdropStrength_)};
         static_assert(sizeof(renderPC) == 64, "render.comp push block");
         vkCmdPushConstants(cmd, layoutRender_, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, sizeof(renderPC), &renderPC);

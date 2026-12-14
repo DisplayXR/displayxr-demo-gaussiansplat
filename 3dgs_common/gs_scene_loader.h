@@ -26,6 +26,8 @@ static_assert(sizeof(GsVertex) == 240, "GsVertex must be 240 bytes");
 //! (gs_camera_rig.h includes THIS header, not the other way round).
 enum class GsRigKind { Display, Camera };
 
+struct GsSceneViewpoint;  // below: one entry of `extras.displayxr.views`
+
 //! The recording camera a photo-lifted scene was predicted through.
 //!
 //! Filled from the OPTIONAL top-level `camera` block of a SOG `meta.json`
@@ -119,6 +121,43 @@ struct GsSceneCamera {
     //! normalised against convergence (see GsCameraRig::IpdScale). Default 1.
     bool  hasDxrIpd      = false; float dxrIpdFactor      = 1.0f;
     bool  hasDxrParallax = false; float dxrParallaxFactor = 1.0f;
+
+    //! True when the block carried a `rest` object (position and/or rotation).
+    //! A `views` entry must; the opening `camera` block may leave it out.
+    bool hasRest = false;
+
+    //! `extras.displayxr.views`: the scene's ordered, named viewpoints (see
+    //! gs_sog_loader.h). INDEPENDENT of `present`: a file may carry views and no
+    //! usable `camera`, in which case the default view is today's framing. EMPTY
+    //! for every file without a `views` list, and then nothing changes anywhere.
+    //! When not empty it holds exactly one default view (isDefault), where the
+    //! `ref:"camera"` entry stood, else first.
+    std::vector<GsSceneViewpoint> views;
+};
+
+//! How a viewer moves to a viewpoint. Auto picks Move or Fade from the two
+//! views (gs_viewpoints.h); the file may ask for one.
+enum class GsViewTransitionHint { Auto, Move, Fade, Cut };
+
+//! One entry of `extras.displayxr.views`.
+struct GsSceneViewpoint {
+    std::string id;    //!< stable, unique in the list
+    std::string name;  //!< shown in the UI
+    //! The default view: the `{"ref":"camera"}` entry, or the one the loader
+    //! supplied when the list named none. It is framed exactly as the file
+    //! opens (the `camera` block when there is one, today's defaults when not);
+    //! `block` is unused for it.
+    bool isDefault = false;
+    //! The loader made this default view up (the list had no usable `ref`).
+    bool implicitDefault = false;
+    //! A full entry's own block, read by the same code as `camera`
+    //! (present == true). Its `fx > 0` says it carried intrinsics, `hasFocus`
+    //! a focus point, `hasRigHint` a rig; absent ones are resolved from the
+    //! default view by the viewer (gs_viewpoints.h), never from the cloud.
+    GsSceneCamera block;
+    GsViewTransitionHint transition = GsViewTransitionHint::Auto;
+    //! `thumbnail`: a zip entry name, kept for the UI of a later slice.
+    std::string thumbnail;
 };
 
 // Parse a binary PLY file and return GPU-ready vertices.

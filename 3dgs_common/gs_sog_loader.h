@@ -64,6 +64,37 @@
  * installed base: nothing written before this proposal carries it. Its
  * PRESENCE is what selects the viewer's camera rig; see GsSceneCamera in
  * gs_scene_loader.h.
+ *
+ * ── The `views` list ────────────────────────────────────────────────────────
+ *
+ * `extras.displayxr.views` (a sibling of `camera`, no version bump; a v2 bundle
+ * carries it top-level next to its top-level `camera`, found by the same rule as
+ * the camera block) is an ordered list of named viewpoints a viewer can step
+ * through:
+ *
+ *   "views": [
+ *     { "id": "home", "name": "Courtyard", "ref": "camera" },
+ *     { "id": "door", "name": "Doorway", "convention": "opencv", "rig": "display",
+ *       "rest": { "position": [-0.4, 0, 0.5], "rotation": [0, 0.131, 0, 0.991] },
+ *       "focus": { "point": [-0.1, 0.0, 3.1] }, "transition": "fade" } ]
+ *
+ * An entry is either a reference to the opening view (`"ref": "camera"`, not a
+ * copy, so a writer that rewrites `camera` cannot leave the list stale) or a
+ * full block read by the SAME validator as `camera` (convention required, a
+ * `rest` pose required). `rig` says which rig frames the view: "display" (turn
+ * the subject, like a 3D model) or "camera" (look through the camera's lens and
+ * pose); absent, the usual resolution applies (a block means camera). Rules:
+ *  - a bad entry is dropped with one WARN and the rest load;
+ *  - duplicate ids, or a second `ref`: the first wins;
+ *  - a `ref` with no usable `camera` block is dropped;
+ *  - absent `intrinsics`: the default view's resolved lens (never a new cloud
+ *    estimate); absent `stereo`: the default view's baseline; absent
+ *    `focus.point`: straight ahead of the entry's rest at the default view's
+ *    convergence distance (the viewer resolves these, gs_viewpoints.h);
+ *  - optional `transition`: "move" | "fade" | "cut"; optional `thumbnail`;
+ *  - `device` belongs to `camera` only.
+ * With no `ref` entry the default view is put first. A file without `views`, or
+ * whose list keeps nothing, behaves exactly as before.
  */
 
 #pragma once

@@ -32,6 +32,7 @@ A test scene, `butterfly.spz`, is bundled and auto-loads at startup.
 | **Open** in the top bar | The system file dialog for a `.ply` / `.spz` / `.sog` file |
 | Drag-and-drop (Windows, macOS) | Load a `.ply` / `.spz` / `.sog` dropped onto the window |
 | Space | Reset pose, zoom, depth, auto-orbit, flip (glides back; any drag, pinch or wheel takes over) |
+| PageDown or `]` / PageUp or `[` / Home | Next / previous / opening stored viewpoint, when the file carries two or more (`extras.displayxr.views`); also **Viewpoint** in the dock's Menu. Not while the Library or a text field has focus. Space then resets to the current viewpoint |
 | Tab | Info panel (also in **More**) |
 | F1 or `?` | Keyboard shortcuts sheet |
 | One-finger drag (Android) | Orbit the splat |
@@ -404,6 +405,34 @@ keys) behaves exactly as it always did:
 A SOG v3 file (the gallery's since 2026-12-01) carries the same block at
 `meta.json.extras.displayxr.camera`; the viewer reads it there first, then at the
 top level.
+
+**Stored viewpoints (`views`).** A file can carry several named viewpoints in
+`extras.displayxr.views` (or a top-level `views` in a v2 file; the extras list wins
+when both are present). Each entry is either `{"id", "name", "ref": "camera"}`, the
+scene's own `camera` block as one stop in the list, or a full entry with `id`, `name`,
+`convention: "opencv"`, `rest`, and optional `focus`, `rig`, intrinsics, `stereo`
+and `transition`. Rules:
+
+- **Rig per view.** `rig: "display"` turns the scene like a model; `rig: "camera"`
+  frames it through a camera (the lens and baseline are inherited from the opening
+  view when the entry carries none). A `ref` entry takes the camera block's rig. An
+  entry without `rig` resolves the way the opening view does today. The control and
+  the chip say "Display rig" or "Camera rig".
+- **Display-rig placement.** With a `focus`, the view lands exactly on its stored pose:
+  it turns about `rest · focus.point`, and the window size puts the eye at `rest`.
+  Without one, it turns about the scene's centre at the fitted size and takes only the
+  heading from `rest`.
+- **The move between views** is a smooth interpolation of the rig (displayxr-common's
+  `dxr_rig_transition`, convert-then-lerp across rig types): smoothstep timing, 0.8 s
+  for a short hop and longer for a big one (at most 2 s), the stereo depth eased down
+  mid-flight, and a new step mid-flight continues from where the scene is. An entry's
+  `"transition": "fade"` dips through the backdrop instead, and `"cut"` jumps. The
+  constants are in `3dgs_common/gs_viewpoints.h`.
+- **Authoring.** `P` (Windows, macOS, Linux) prints the current pose to the log as a
+  ready-to-paste `views` entry, in the current view's rig. The viewer never writes the
+  file.
+- A file without `views` (or with fewer than two) behaves exactly as before: no
+  control, no keys.
 
 A block whose `convention` is not `opencv`, or whose intrinsics are missing or
 degenerate, is ignored with a warning and the scene falls back to the display
