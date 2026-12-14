@@ -111,6 +111,7 @@ bool GsAutoRenderer::init(VkInstance instance,
         graphics_->setCursorRayCast(cursorRayCast_);
         graphics_->setSilhouetteCoverage(silhouetteOn_);
         graphics_->setBackdrop(backdropOn_);
+        graphics_->setBackdropStrength(backdropStrength_);
         graphics_->setHonorTransparentBg(honorTransparentBg_);
         graphics_->setSwapchainMutableFormat(swapchainMutable_);
         return graphics_->init(instance, physicalDevice, device, queue, queueFamilyIndex,
@@ -120,6 +121,7 @@ bool GsAutoRenderer::init(VkInstance instance,
     compute_->setCursorRayCast(cursorRayCast_);
     compute_->setSilhouetteCoverage(silhouetteOn_);
     compute_->setBackdrop(backdropOn_);
+    compute_->setBackdropStrength(backdropStrength_);
     return compute_->init(instance, physicalDevice, device, queue, queueFamilyIndex,
                           renderWidth, renderHeight);
 }
@@ -224,6 +226,12 @@ void GsAutoRenderer::setBackdrop(bool on)
 {
     backdropOn_ = on;
     GS_AUTO_FWD_VOID(setBackdrop(on));
+}
+
+void GsAutoRenderer::setBackdropStrength(float s)
+{
+    backdropStrength_ = s;
+    GS_AUTO_FWD_VOID(setBackdropStrength(s));
 }
 
 const float* GsAutoRenderer::backdropTint() const

@@ -126,6 +126,7 @@ struct GsAutoRenderer {
     void setSilhouetteCoverage(bool on);
     //! The backdrop wall behind an object scene (gs_backdrop.h); kept across init.
     void setBackdrop(bool on);
+    void setBackdropStrength(float s);
     const float* backdropTint() const;
     bool silhouetteCoverage() const { return silhouetteOn_; }
     //! On by default here (see the file comment); a no-op on compute, which
@@ -149,6 +150,7 @@ private:
     bool cursorRayCast_ = false;
     bool silhouetteOn_ = false;
     bool backdropOn_ = false;
+    float backdropStrength_ = 1.0f;
     bool honorTransparentBg_ = true;
     bool swapchainMutable_ = false;
 };

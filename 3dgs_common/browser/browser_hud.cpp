@@ -607,10 +607,15 @@ std::vector<dxr::ui::HelpRow> HelpRows(const ViewerState &v)
 	    {"M", "Auto-rotate on / off"},
 	    {"W A S D  Q E", "Move the virtual display"},
 	    {"-  =", "3D depth down / up"},
-	    {"", "Display"},
-	    {ctrl + "+Shift+3", "2D / 3D"},
-	    {ctrl + "+Shift+2 / 1", "2D / 3D, directly"},
 	};
+	if (v.views.size() >= 2) {  // the scene's stored viewpoints
+		r.push_back({"PageDown  ]", "Next viewpoint"});
+		r.push_back({"PageUp  [", "Previous viewpoint"});
+		r.push_back({"Home", "Opening viewpoint"});
+	}
+	r.push_back({"", "Display"});
+	r.push_back({ctrl + "+Shift+3", "2D / 3D"});
+	r.push_back({ctrl + "+Shift+2 / 1", "2D / 3D, directly"});
 	if (v.mac_keys) r.push_back({"0-4", "Pick a display mode"});
 	r.push_back({ctrl + "+T", "See-through background"});
 	r.push_back({"F11", "Full screen"});
@@ -665,7 +670,19 @@ dxr::ui::ChromeFrame ViewerFrame(const ViewerState &v, float width, float height
 	rig.value = v.scene_rig ? "Scene" : "Object";
 	rig.tooltip = v.scene_rig ? "Scene: look into the photo" : "Object: turn the object";
 	rig.separatorBefore = true;
-	s.dock = {mode, rotate, reset, rig};
+	// The scene's stored viewpoints (PageUp / PageDown, [ ], Home): value = the view,
+	// detail = "2 of 3", one row per view with its rig.
+	Control view = MakeControl("viewpoint", Glyph::Camera, "Viewpoint", "PageUp / PageDown", 4, ControlKind::Menu);
+	view.visible = v.views.size() >= 2;
+	if (view.visible) {
+		view.options = v.views;
+		view.optionDetails = v.view_rigs;
+		view.selected = v.view_current;
+		if (v.view_current >= 0 && v.view_current < (int)v.views.size()) view.value = v.views[(size_t)v.view_current];
+		view.detail = v.view_detail;
+		view.tooltip = "Viewpoint: " + view.value + " (" + v.view_detail + ")";
+	}
+	s.dock = {mode, rotate, reset, rig, view};
 
 	// More: see-through, 3D depth, hands, info, help.
 	Control see = MakeControl("seethrough", Glyph::SeeThrough, "See-through", ctrl + "+T", 6,
@@ -707,6 +724,9 @@ dxr::ui::ChromeFrame ViewerFrame(const ViewerState &v, float width, float height
 	if (v.see_through) f.visible = false;
 
 	f.info = v.info_lines;  // the leg clears them with the panel off (a transient hint may remain)
+	if (!f.info.empty() && v.views.size() >= 2 && v.view_current >= 0 && v.view_current < (int)v.views.size())
+		f.info.push_back("Viewpoint: " + v.views[(size_t)v.view_current] + " (" + v.view_detail + "), " +
+		                 v.view_rig_now);
 	f.toast = v.toast;
 	f.toastAlpha = v.toast_alpha;
 	return f;
@@ -721,6 +741,7 @@ struct ChipBaseline {
 	std::string title;
 	bool is3D = false, autoRotate = false, seeThrough = false, sceneRig = false, hands = false;
 	std::string depth;
+	int view = -1;
 	double quietUntil = 0.0;
 };
 ChipBaseline g_chipBase;
@@ -745,6 +766,7 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 		b.sceneRig = v.scene_rig;
 		b.hands = v.hands;
 		b.depth = v.depth;
+		b.view = v.view_current;
 		b.quietUntil = now + 1.0;
 		return;
 	}
@@ -767,6 +789,9 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 	if (v.scene_rig != b.sceneRig) chip(Glyph::Rig, std::string("View") + dot + (v.scene_rig ? "Scene" : "Object"));
 	if (v.depth != b.depth && !v.depth.empty()) chip(Glyph::None, "3D depth" + dot + v.depth);
 	if (v.hands != b.hands && v.hands_available) chip(Glyph::None, v.hands ? "Hands shown" : "Hands hidden");
+	if (v.view_current != b.view && v.views.size() >= 2 && v.view_current >= 0 &&
+	    v.view_current < (int)v.views.size())
+		chip(Glyph::Camera, "Viewpoint" + dot + v.views[(size_t)v.view_current]);
 	if (reset) chip(Glyph::Reset, "View reset");
 	if (!text.empty() && !v.see_through && (!quiet || reset)) hud.chrome.ShowChip(icon, text);
 	if (!v.mode_busy) b.is3D = v.is3D;
@@ -775,6 +800,7 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 	b.sceneRig = v.scene_rig;
 	b.hands = v.hands;
 	b.depth = v.depth;
+	b.view = v.view_current;
 }
 
 void MapPresses(const std::vector<dxr::ui::Press> &in, std::vector<ViewerPress> &out)
@@ -794,6 +820,7 @@ void MapPresses(const std::vector<dxr::ui::Press> &in, std::vector<ViewerPress> 
 		else if (id == "depth") out.push_back({p.option < 0 ? ViewerAction::DepthDown : ViewerAction::DepthUp});
 		else if (id == "hands") out.push_back({ViewerAction::Hands});
 		else if (id == "info") out.push_back({ViewerAction::Info});
+		else if (id == "viewpoint" && p.option >= 0) out.push_back({ViewerAction::Viewpoint, p.option});
 		// kHelpId: the kit opens its sheet itself.
 	}
 }
@@ -821,7 +848,8 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 	}
 	const bool show = g_show_request.exchange(false, std::memory_order_relaxed);
 	const bool page = g_showing.load(std::memory_order_relaxed) || show;
-	if (!page && (viewer == nullptr || !viewer->visible)) {
+	const bool dip = !page && viewer != nullptr && viewer->dip_alpha > 0.001f && !viewer->see_through;
+	if (!page && (viewer == nullptr || (!viewer->visible && !dip))) {
 		// Nothing to draw: drop what arrived, so an old click cannot fire on the next show.
 		std::lock_guard<std::mutex> lock(g_mutex);
 		g_input.clear();
@@ -908,11 +936,21 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 			if (s_sheetEnv != nullptr && std::strcmp(s_sheetEnv, "more") == 0) hud->chrome.ShowMore(true);
 		}
 		UpdateChip(*hud, *viewer);
-		const dxr::ui::ChromeFrame frame = ViewerFrame(*viewer, (float)hud->w, (float)hud->h, hud->pxPerDp, now_s(), have3D);
+		if (dip) {
+			// The viewpoint fade's dip: under the chrome, over the scene, at the screen
+			// plane (zero disparity), in the scene's own tint.
+			const float a = viewer->dip_alpha > 1.0f ? 1.0f : viewer->dip_alpha;
+			auto ch = [](float c) { return (int)(c <= 0.0f ? 0 : (c >= 1.0f ? 255 : c * 255.0f + 0.5f)); };
+			ImGui::GetBackgroundDrawList()->AddRectFilled(
+			    ImVec2(0.0f, 0.0f), ImVec2((float)hud->w, (float)hud->h),
+			    IM_COL32(ch(viewer->dip_rgb[0]), ch(viewer->dip_rgb[1]), ch(viewer->dip_rgb[2]), ch(a)));
+		}
+		dxr::ui::ChromeFrame frame = ViewerFrame(*viewer, (float)hud->w, (float)hud->h, hud->pxPerDp, now_s(), have3D);
+		if (!viewer->visible) frame.visible = false;  // only the dip this frame
 		const dxr::ui::ChromeResult res = hud->chrome.Build(frame);
 		if (presses != nullptr) MapPresses(res.presses, *presses);
 		g_chrome_live.store(true, std::memory_order_relaxed);
-		drew = res.drew;
+		drew = res.drew || dip;
 	}
 
 	VkCommandBuffer cmd = hud->cmd[f];

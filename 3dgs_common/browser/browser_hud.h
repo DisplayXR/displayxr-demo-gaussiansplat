@@ -174,6 +174,18 @@ struct ViewerState {
 	// Ghost hands (H), where the leg tracks hands
 	bool hands_available = false;
 	bool hands = false;
+	// Stored viewpoints (extras.displayxr.views; 3dgs_common/gs_viewpoints.h): the dock's
+	// viewpoint menu, next to the rig. Fewer than two names: no control.
+	std::vector<std::string> views;      // the names, in order
+	std::vector<std::string> view_rigs;  // per view: "Display rig" / "Camera rig"
+	int view_current = -1;               // the view in force (or being moved to)
+	std::string view_detail;             // "2 of 3"
+	std::string view_rig_now;            // the rig in force, for the Info panel
+	// A fade between viewpoints dips the scene into its own tint (never black): a
+	// full-window wash at the screen plane, rgb display-referred 0..1. Not drawn in
+	// see-through.
+	float dip_alpha = 0.0f;
+	float dip_rgb[3] = {0.5f, 0.5f, 0.5f};
 	// Info (Tab)
 	bool info = false;
 	std::vector<std::string> info_lines;
@@ -200,6 +212,7 @@ enum class ViewerAction {
 	DepthUp,       // =
 	Hands,         // H
 	Info,          // toggle the info panel (Tab)
+	Viewpoint,     // option = the view picked from the dock's list
 };
 struct ViewerPress {
 	ViewerAction action;

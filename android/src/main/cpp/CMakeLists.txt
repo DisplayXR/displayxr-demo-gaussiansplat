@@ -200,6 +200,11 @@ add_library(gausssplat_vk_android SHARED
     # can hand this leg a .sog, a .ply or a .spz.
     ${GS_COMMON}/gs_sog_loader.cpp
     ${GS_COMMON}/gs_camera_rig.cpp
+    # Stored viewpoints (extras.displayxr.views): stepping and the move between
+    # views, which runs displayxr-common's dxr_rig_transition. That one C file
+    # is compiled here directly (this leg does not link displayxr_common_lib).
+    ${GS_COMMON}/gs_viewpoints.cpp
+    ${displayxr_common_rules_SOURCE_DIR}/include/dxr_view_math.c
     # Renderer-independent display-rig fit (bounds + vHeight). Shared with the
     # desktop legs so the framing is identical on every platform; this leg has
     # to list it explicitly because the source list here is CURATED, not a glob.
@@ -220,6 +225,7 @@ target_include_directories(gausssplat_vk_android PRIVATE
     ${GS_BROWSER_INCLUDE_DIRS}                  # browser_hud.h, splat_provider.h, from_mediaplayer/
     ${CMAKE_CURRENT_SOURCE_DIR}/browser         # asset_splat_io.h
     ${REPO_ROOT}/common                         # splat_safe_area.h (the fit runs clear of the chrome)
+    ${displayxr_common_rules_SOURCE_DIR}/include  # dxr_view_math.h (gs_viewpoints.h)
     ${displayxr_common_rules_SOURCE_DIR}/common) # dxr_view_config.h, vk_frame_ring.h, mode_table.h,
                                                  # mode_switch.h, stb_image.h (displayxr-common, LAST)
 

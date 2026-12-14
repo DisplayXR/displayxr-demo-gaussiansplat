@@ -258,6 +258,8 @@ add_library(gs_renderer STATIC
     gs_sog_loader.cpp
     gs_camera_rig.h
     gs_camera_rig.cpp
+    gs_viewpoints.h
+    gs_viewpoints.cpp
     gs_scene_fit.h
     gs_scene_fit.cpp
     gs_raycast.h
@@ -278,6 +280,9 @@ target_link_libraries(gs_renderer PUBLIC
     # Header-only displayxr-common rules: vk_frame_ring.h (dxr::VkFrameRing),
     # which gs_adreno_renderer.h includes. Defined by common/ (added first).
     displayxr::rules
+    # dxr_rig_transition (dxr_view_math.c): the stored viewpoints' move
+    # (gs_viewpoints.cpp) uses the shared interpolator, never a second one.
+    displayxr::math_core
 )
 
 # gs_spz_loader.cpp peels the gzip wrapper itself before handing the payload to
@@ -371,6 +376,20 @@ if(NOT ANDROID)
     set_target_properties(gs_sog_loader_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     if(MSVC)
         set_target_properties(gs_sog_loader_test PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        )
+    endif()
+
+    # gs_viewpoints_test: stored viewpoints (gs_viewpoints.h): the choice of move,
+    # the interpolated move between views (exact ends, spread eased mid-flight,
+    # duration by size, latest step wins, display <-> camera), the display-rig
+    # placement, stepping. Links gs_renderer for gs_viewpoints.cpp and the shared
+    # rig math; calls no Vulkan entry point. CI runs it on Linux; exit 0 = pass.
+    add_executable(gs_viewpoints_test gs_viewpoints_test.cpp)
+    target_link_libraries(gs_viewpoints_test PRIVATE gs_renderer ${SPZ_ZLIB_TARGET})
+    set_target_properties(gs_viewpoints_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    if(MSVC)
+        set_target_properties(gs_viewpoints_test PROPERTIES
             MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
         )
     endif()
