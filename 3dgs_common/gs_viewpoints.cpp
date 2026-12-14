@@ -329,10 +329,16 @@ void GsViewTransition::Prime(const dxr_rig& live) {
 
 void GsViewTransition::StartFade(const dxr_rig& from, int target) {
     target_ = target;
-    cutPending_ = true;
-    if (phase_ == Phase::FadeOut) return;  // still dipping: the cut takes the newest target
+    if (phase_ == Phase::FadeOut) {  // still dipping: the cut takes the newest target
+        cutPending_ = true;
+        return;
+    }
+    // Read where the dip and spread are BEFORE flagging the cut: while a cut is
+    // pending both report "fully dipped", which would pop a lift (a new step
+    // during a fade's second half) straight to the full tint in one frame.
     ipdStart_ = IpdScaleAt();
     dipStart_ = DipAlpha();
+    cutPending_ = true;
     phase_ = Phase::FadeOut;
     t_ = 0.0f;
     from_ = from;
