@@ -333,9 +333,19 @@ bool ParseSpzFile(const std::string& path, std::vector<GsVertex>& vertices, SpzF
         shPerPoint = 0;
     }
 
+    if (GsLoadCancelled()) {
+        fi.error = "cancelled";
+        return false;
+    }
     vertices.resize(numPoints);
 
     for (uint32_t i = 0; i < numPoints; i++) {
+        // A newer load stops this one between blocks (gs_load_queue.h).
+        if ((i & 0xFFFF) == 0 && GsLoadCancelled()) {
+            fi.error = "cancelled";
+            vertices.clear();
+            return false;
+        }
         GsVertex& v = vertices[i];
 
         // Position (w=1)

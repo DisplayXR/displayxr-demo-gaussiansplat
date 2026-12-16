@@ -407,6 +407,10 @@ std::unique_ptr<GsPreparedScene> GsAdrenoRenderer::prepareScene(const char* scen
     // copy is dropped) and BEFORE any decimation, so no number here moves with
     // a perf knob. See GsSceneMeasurements.
     p->measurements = GsMeasureScene(verts);
+    if (GsLoadCancelled()) {
+        if (errorOut) *errorOut = "cancelled";
+        return nullptr;
+    }
 
     // Load-time opacity cull (DXR_GS_CULL_ALPHA) — LOSSY, default off.
     // scale_opacity[3] is the already-sigmoid'd opacity in [0,1]. Splats below
@@ -476,6 +480,10 @@ std::unique_ptr<GsPreparedScene> GsAdrenoRenderer::prepareScene(const char* scen
     // reasons, both load-bearing.)
     p->fitBounds = GsResolveFitBounds(verts.data(), verts.size(), 64u);
     GsBackdropTint(verts.data(), verts.size(), p->backdropTint);
+    if (GsLoadCancelled()) {
+        if (errorOut) *errorOut = "cancelled";
+        return nullptr;
+    }
     // This leg shipped the [5%, 95%] percentile box — no flood-fill, no
     // floater trim — which is why the two legs framed butterfly.spz 47%
     // apart. Cached separately so `--fit=legacy` can reproduce the framing

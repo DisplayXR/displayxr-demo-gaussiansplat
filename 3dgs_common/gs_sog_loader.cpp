@@ -1144,6 +1144,12 @@ bool ParseSogFile(const std::string& path,
     const int cW = shCentroids.width, cH = shCentroids.height;
 
     for (uint32_t g = 0; g < count; g++) {
+        // A newer load stops this one between blocks (gs_load_queue.h): this loop and
+        // the two below are most of a large file's parse once its planes are decoded.
+        if ((g & 0xFFFF) == 0 && GsLoadCancelled()) {
+            fi.error = "cancelled";
+            return false;
+        }
         const size_t o4 = (size_t)g * 4;
 
         const uint32_t xv = (uint32_t)lo[o4 + 0] | ((uint32_t)hi[o4 + 0] << 8);
@@ -1216,6 +1222,10 @@ bool ParseSogFile(const std::string& path,
     // Right the cloud. spz's converter is the one implementation that turns
     // positions, quaternions AND the SH bands through a coordinate change
     // together — see the header comment for why this must not be hand-rolled.
+    if (GsLoadCancelled()) {
+        fi.error = "cancelled";
+        return false;
+    }
     const spz::CoordinateSystem sourceSystem = SogSourceSystem();
     fi.sourceSystem = (sourceSystem == spz::CoordinateSystem::RDF) ? "RDF" : "RUB";
     if (sourceSystem != spz::CoordinateSystem::RUB) {
@@ -1247,6 +1257,11 @@ bool ParseSogFile(const std::string& path,
 
     const int shFloatsPerPoint = shBands > 0 ? shCoeffs * 3 : 0;
     for (uint32_t i = 0; i < count; i++) {
+        if ((i & 0xFFFF) == 0 && GsLoadCancelled()) {
+            fi.error = "cancelled";
+            vertices.clear();
+            return false;
+        }
         GsVertex& v = vertices[i];
 
         v.position[0] = cloud.positions[(size_t)i * 3 + 0];
