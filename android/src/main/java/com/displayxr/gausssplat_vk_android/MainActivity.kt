@@ -38,8 +38,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.DocumentsContract
-import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -383,7 +381,8 @@ class MainActivity : NativeActivity() {
                 // .spz / .ply / .sog have no registered MIME type: let everything
                 // through and let the native loader reject what it cannot read.
                 type = "*/*"
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                // Persistable, so Recent can copy it again after its copy was removed.
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
             }
             startActivityForResult(intent, REQUEST_PICK_SCENE)
         } catch (t: Throwable) {
@@ -408,13 +407,24 @@ class MainActivity : NativeActivity() {
         try {
             val info = library.info(uri)
             if (info == null) {
-                android.util.Log.w("gausssplat_vk_android", "cannot read $uri")
+                // It cannot be read now; its copy may still be here.
+                val kept = library.recentCopy(uri.toString())
+                if (kept != null) {
+                    library.openCopy = kept.copy
+                    nativeOpenScenePath(kept.copy, kept.uri, kept.size, kept.mtime)
+                    return
+                }
+                // Gone, or the permission was lost: it leaves Recent.
+                android.util.Log.w("gausssplat_vk_android", "cannot read $uri; dropped from Recent")
+                library.dropRecent(uri.toString())
+                nativeLibraryChanged(-1)
                 return
             }
             val key = nativeThumbnailKey(uri.toString(), info.size, info.mtime)
             val fromFolder = library.inFolder(uri.toString())
-            val copy = library.copyFor(uri, info, key, persisted, fromFolder)
+            val copy = library.copyFor(uri, info, key, persisted || library.isPersisted(uri.toString()), fromFolder)
                 ?: return
+            library.openCopy = copy.absolutePath
             android.util.Log.i("gausssplat_vk_android", "scene staged to ${copy.absolutePath}")
             nativeOpenScenePath(copy.absolutePath, uri.toString(), info.size, info.mtime)
         } catch (t: Throwable) {
@@ -430,45 +440,16 @@ class MainActivity : NativeActivity() {
         val uri = data?.data ?: return
         when (requestCode) {
             REQUEST_PICK_SCENE -> {
-            // Copy to app-private storage off the UI thread (the scene loaders need a
-            // filesystem path; the picker only hands out a content URI).
-            Thread {
-                try {
-                    // The document's own name: the chrome shows it as the title, and its
-                    // extension picks the loader (.spz, .sog, else PLY).
-                    var raw: String? = null
-                    var size = -1L
-                    var mtime = 0L
-                    try {
-                        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-                            if (c.moveToFirst()) {
-                                raw = c.getString(0)
-                                if (!c.isNull(1)) size = c.getLong(1)
-                            }
-                        }
-                    } catch (_: Throwable) {
-                    }
-                    // Not every provider has a modified time; the size alone then tells a
-                    // replaced document from the old one.
-                    try {
-                        contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { c ->
-                            if (c.moveToFirst() && !c.isNull(0)) mtime = c.getLong(0)
-                        }
-                    } catch (_: Throwable) {
-                    }
-                    val fallback = (uri.lastPathSegment ?: "picked.ply").substringAfterLast('/').substringAfterLast(':')
-                    val name = (raw ?: fallback).replace(Regex("[^A-Za-z0-9._ -]"), "_").ifEmpty { "picked.ply" }
-                    val dir = java.io.File(filesDir, "picked").apply { deleteRecursively(); mkdirs() }
-                    val dst = java.io.File(dir, name)
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        dst.outputStream().use { output -> input.copyTo(output) }
-                    } ?: return@Thread
-                    android.util.Log.i("gausssplat_vk_android", "picked scene staged to ${dst.absolutePath}")
-                    nativeOpenScenePath(dst.absolutePath, uri.toString(), size, mtime)
-                } catch (t: Throwable) {
-                    android.util.Log.e("gausssplat_vk_android", "picked scene staging failed", t)
+                // Keep the read permission when the provider allows it: Recent can then copy
+                // it again later.
+                val persisted = try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    true
+                } catch (_: Throwable) {
+                    false
                 }
-            }.start()
+                // The copy can be large: off the UI thread.
+                Thread { openDocument(uri, persisted) }.start()
             }
             REQUEST_ADD_FOLDER -> Thread {
                 val index = try { library.addFolder(uri) } catch (_: Throwable) { -1 }
