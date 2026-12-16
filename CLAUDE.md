@@ -163,7 +163,12 @@ SharedPreferences and the copies in `<cache>/library/<key>/<sanitized name>`; th
 catalog (`android/src/main/cpp/browser/android_places.h`) asks it for a tab-separated
 listing on the provider thread each time the Library opens. The limits, the safe file
 name, the copy-eviction plan and the key come from `library_cache.h` through JNI, so
-both sides share one implementation. The touch Library's places sheet (title + chevron)
+both sides share one implementation. A scene that fails to load leaves Recent
+(`gsbrowser::forget_recent`; Android: `MainActivity.libraryLoadFailed`); a pick that
+cannot be read before any load (gone, permission lost, copy failed) brings the page back
+with a short message (`gsbrowser::show_notice` + `request_show`; Android:
+`nativeOpenFailed`); a Recent entry opened from its kept copy moves to the top
+(`SceneLibrary.toTop`). The touch Library's places sheet (title + chevron)
 can be seen on macOS with `DXR_GS_BROWSER_TOUCH=1` and `DXR_GS_VIEW_PROBE` `tap@FX/FY`. displayxr-common is pinned to a COMMIT while its UI kit PR (#106) is open; move
 the pin to the tag it ships in.
 

@@ -238,6 +238,21 @@ DesktopPlaces::NoteOpened(const std::string &path)
 }
 
 bool
+DesktopPlaces::ForgetRecent(const std::string &path)
+{
+	if (path.empty()) return false;
+	std::error_code ec;
+	fs::path abs = fs::absolute(fs::path(path), ec);
+	const std::string p = ec ? path : abs.lexically_normal().string();
+	std::lock_guard<std::mutex> lock(mutex_);
+	const size_t before = recent_.size();
+	recent_.erase(std::remove(recent_.begin(), recent_.end(), p), recent_.end());
+	if (recent_.size() == before) return false;
+	Save();
+	return true;
+}
+
+bool
 DesktopPlaces::AddFolder(const std::string &path)
 {
 	if (!IsDir(path)) return false;

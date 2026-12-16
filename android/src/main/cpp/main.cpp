@@ -335,6 +335,7 @@ std::atomic<bool> g_open_picker_request{false};  //!< native -> Kotlin (polled)
 std::mutex g_picked_path_mutex;
 std::string g_picked_path;                       //!< a document Kotlin staged
 std::string g_picked_thumb;                      //!< ... and where its thumbnail goes ("" = none)
+std::string g_picked_uri;                        //!< ... and the document it was copied from ("" = none)
 std::atomic<bool> g_picked_pending{false};
 std::atomic<bool> g_add_folder_request{false};   //!< the Library's "Add folder..." (Kotlin polls)
 std::mutex g_open_uri_mutex;
@@ -3087,9 +3088,27 @@ Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeOpenScenePath(
 		std::lock_guard<std::mutex> lock(g_picked_path_mutex);
 		g_picked_path = chars;
 		g_picked_thumb = thumb;
+		g_picked_uri = uri;
 	}
 	env->ReleaseStringUTFChars(jpath, chars);
 	g_picked_pending.store(true, std::memory_order_release);
+}
+
+// A Library pick that could not be opened before any load (its document can no longer
+// be read, or its copy failed): the Library comes back saying so, instead of closing on
+// nothing. Any thread (the activity's copy thread).
+extern "C" JNIEXPORT void JNICALL
+Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeOpenFailed(JNIEnv *env, jobject /*thiz*/, jstring jname)
+{
+	std::string name;
+	if (jname != nullptr) {
+		if (const char *n = env->GetStringUTFChars(jname, nullptr)) {
+			name = n;
+			env->ReleaseStringUTFChars(jname, n);
+		}
+	}
+	gsbrowser::show_notice(name.empty() ? std::string("Could not open the scene") : "Could not open " + name);
+	gsbrowser::request_show();
 }
 
 // ── The Library's places (SceneLibrary.kt, android_places.h) ─────────────────
@@ -3320,18 +3339,24 @@ android_main(struct android_app *app)
 					g_open_picker_request.store(true, std::memory_order_relaxed);
 				}
 				if (g_picked_pending.exchange(false, std::memory_order_acquire)) {
-					std::string path, thumb;
+					std::string path, thumb, uri;
 					{
 						std::lock_guard<std::mutex> lock(g_picked_path_mutex);
 						path = g_picked_path;
 						thumb = g_picked_thumb;
+						uri = g_picked_uri;
 					}
 					if (!path.empty()) {
 						const size_t slash = path.find_last_of('/');
+						JavaVM *vm = app->activity->vm;
+						jobject activity = app->activity->clazz;
 						load_scene_path(path, slash == std::string::npos ? path : path.substr(slash + 1), thumb,
-						                [](bool ok) {
+						                [vm, activity, uri](bool ok) {
 							                // A scene opened from the Library's "Other files...".
 							                if (ok) gsbrowser::request_back();
+							                // A document that could not be opened leaves Recent.
+							                else if (!uri.empty())
+								                gsbrowser::CallActivityStringMethod(vm, activity, "libraryLoadFailed", uri);
 						                });
 					}
 				}

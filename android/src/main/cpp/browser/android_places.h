@@ -41,6 +41,8 @@ Catalog AndroidPlacesCatalog(JavaVM *vm, jobject activity, std::string thumbsDir
 // Call a void (I) method of the activity from any thread (attaches and detaches when the
 // thread was not attached). False if it could not.
 bool CallActivityIntMethod(JavaVM *vm, jobject activity, const char *name, int value);
+// The same for a void (String) method.
+bool CallActivityStringMethod(JavaVM *vm, jobject activity, const char *name, const std::string &value);
 
 // Is `uri` a document URI (a scene the Kotlin side copies before it opens)?
 bool IsDocumentUri(const std::string &uri);

@@ -228,7 +228,38 @@ SplatBrowser::Build(float hudW, float hudH, double now)
 	TakeList();  // a listing that finished on the provider's worker
 	feeder_.NextFrame();
 	second_.NextFrame();
-	return look_ == Look::Desktop ? BuildDesktop(hudW, hudH, now) : BuildTouch(hudW, hudH, now);
+	const Action action = look_ == Look::Desktop ? BuildDesktop(hudW, hudH, now) : BuildTouch(hudW, hudH, now);
+	DrawNotice(hudW, hudH, now);
+	return action;
+}
+
+// ShowNotice()'s message: a pill at the bottom centre of the page, over everything,
+// fading out over its last 0.25 s.
+void
+SplatBrowser::DrawNotice(float hudW, float hudH, double now)
+{
+	if (notice_.empty()) return;
+	if (noticeUntil_ < 0.0) noticeUntil_ = now + noticeFor_;
+	const double left = noticeUntil_ - now;
+	if (left <= 0.0) {
+		notice_.clear();
+		return;
+	}
+	const float alpha = left >= 0.25 ? 1.0f : (float)(left / 0.25);
+	ImDrawList *dl = ImGui::GetForegroundDrawList();
+	const float unit = ImGui::GetFontSize();
+	const std::string text = dxr::ui::FitText(notice_, hudW * 0.8f);
+	const ImVec2 size = ImGui::CalcTextSize(text.c_str());
+	const float padX = unit, padY = unit * 0.55f;
+	const ImVec2 a(std::round((hudW - size.x) * 0.5f - padX), std::round(hudH - unit * 4.0f - size.y - 2.0f * padY));
+	const ImVec2 b(a.x + size.x + 2.0f * padX, a.y + size.y + 2.0f * padY);
+	auto fade = [alpha](ImU32 c) {
+		const ImU32 a8 = (ImU32)((float)((c >> IM_COL32_A_SHIFT) & 0xFF) * alpha + 0.5f);
+		return (c & ~IM_COL32_A_MASK) | (a8 << IM_COL32_A_SHIFT);
+	};
+	dl->AddRectFilled(a, b, fade(kSurface), (b.y - a.y) * 0.5f);
+	dl->AddRect(a, b, fade(kLine), (b.y - a.y) * 0.5f);
+	dl->AddText(ImVec2(a.x + padX, a.y + padY), fade(kText), text.c_str());
 }
 
 void

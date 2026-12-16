@@ -117,6 +117,12 @@ bool take_add_folder();
 void add_folder(const std::string &path);
 // Desktop: a scene was opened (any way): it goes to the top of Recent.
 void note_opened(const std::string &path);
+// Desktop: a scene that could not be opened leaves Recent (if it was there).
+void forget_recent(const std::string &path);
+// Any thread: a short message on the Library's page (e.g. "Could not open x.ply") the next
+// time it shows, for a few seconds. With request_show(), a pick that could not be opened
+// brings the page back with the reason instead of closing it.
+void show_notice(const std::string &text);
 
 // Any thread: a scene's thumbnail was written (gs_thumbnail.h). The Library, if it shows,
 // lists again at once and shows the picture; otherwise it shows it the next time it opens.

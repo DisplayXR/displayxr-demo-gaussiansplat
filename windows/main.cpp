@@ -1610,6 +1610,7 @@ static void StartSceneLoad(HWND hwnd, const std::string& path, bool recent, bool
                   why.empty() ? "corrupt or unsupported" : why.c_str());
         ToastF("Can't open %s - %s", GetPlyFilename(path).c_str(),
                why.empty() ? "corrupt or unsupported" : why.c_str());
+        gsbrowser::forget_recent(path);  // a file that cannot be opened does not stay in Recent
         // The load had freed the old scene for room (gs_scene_prepare.h): back to the Library.
         if (!g_gsRenderer.hasScene()) gsbrowser::request_show();
         // A modal box stops the render thread (this runs on it) and is
@@ -3158,8 +3159,16 @@ static void RenderThreadFunc(
             std::string pick;
             if (gsbrowser::take_pick(pick)) {
                 // Never QueueSceneLoad's MessageBox on this thread: a toast instead.
-                if (ValidateSceneFile(pick)) QueueSceneLoad(hwnd, pick);
-                else ToastF("Unsupported scene file");
+                if (SceneFileReadable(pick)) {
+                    QueueSceneLoad(hwnd, pick);
+                } else {
+                    // A Recent entry (or a folder's file) that cannot be read now: it leaves
+                    // Recent, and the Library comes back saying so instead of closing on nothing.
+                    LOG_WARN("Library pick cannot be read: %s", pick.c_str());
+                    gsbrowser::forget_recent(pick);
+                    gsbrowser::show_notice("Could not open " + GetPlyFilename(pick));
+                    gsbrowser::request_show();
+                }
             }
             if (gsbrowser::take_other_files()) PostMessage(hwnd, kBrowserOtherFilesMsg, 0, 0);
             if (gsbrowser::take_add_folder()) PostMessage(hwnd, kBrowserAddFolderMsg, 0, 0);

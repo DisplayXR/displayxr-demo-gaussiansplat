@@ -218,4 +218,29 @@ CallActivityIntMethod(JavaVM *vm, jobject activity, const char *name, int value)
 	return ok;
 }
 
+bool
+CallActivityStringMethod(JavaVM *vm, jobject activity, const char *name, const std::string &value)
+{
+	if (vm == nullptr || activity == nullptr) return false;
+	JNIEnv *env = nullptr;
+	bool attached = false;
+	if (vm->GetEnv((void **)&env, JNI_VERSION_1_6) != JNI_OK) {
+		if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return false;
+		attached = true;
+	}
+	bool ok = false;
+	jclass cls = env->GetObjectClass(activity);
+	jmethodID mid = cls != nullptr ? env->GetMethodID(cls, name, "(Ljava/lang/String;)V") : nullptr;
+	jstring arg = env->NewStringUTF(value.c_str());
+	if (mid != nullptr && arg != nullptr) {
+		env->CallVoidMethod(activity, mid, arg);
+		ok = !env->ExceptionCheck();
+	}
+	if (env->ExceptionCheck()) env->ExceptionClear();
+	if (arg != nullptr) env->DeleteLocalRef(arg);
+	if (cls != nullptr) env->DeleteLocalRef(cls);
+	if (attached) vm->DetachCurrentThread();
+	return ok;
+}
+
 } // namespace gsbrowser

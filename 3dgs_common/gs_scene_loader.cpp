@@ -943,6 +943,13 @@ bool ValidateSceneFile(const std::string& path)
     return std::filesystem::exists(p);
 }
 
+bool SceneFileReadable(const std::string& path)
+{
+    if (!ValidateSceneFile(path)) return false;
+    std::ifstream f(std::filesystem::path(path), std::ios::binary);
+    return f.good();
+}
+
 std::string GetPlyFilename(const std::string& path)
 {
     return std::filesystem::path(path).filename().string();
