@@ -94,7 +94,7 @@ public:
 	const dxr::browser::Grid3DFrame &Frame3D() const { return frame3D_; }
 
 private:
-	enum class Target { None, Grid, Back, OtherFiles, Show2D, Show3D };
+	enum class Target { None, Grid, Back, OtherFiles, Show2D, Show3D, Title, Sheet };
 
 	void TakeList();
 	void Query();
@@ -134,6 +134,12 @@ private:
 	size_t pressTile_ = 0;
 	int removedFolder_ = -1;
 	int selectTag_ = -1;
+	// Touch: the places sheet (the title's menu: each source, a folder's remove button,
+	// "Add folder..."), and the row a press went down on (-1: none; `pressedRemove_`: on
+	// that row's remove button).
+	bool placesOpen_ = false;
+	int pressedRow_ = -1;
+	bool pressedRemove_ = false;
 	float sidebarScroll_ = 0.0f;
 	bool listed_ = false;  // a list has arrived since Reset()
 	bool ready_ = false;

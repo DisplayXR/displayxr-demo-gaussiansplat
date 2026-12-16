@@ -16,8 +16,10 @@
 //      scene gestures (drag = orbit, pinch = zoom, double-tap = focus,
 //      long-press = reset). Back closes a chrome sheet, then the Library.
 //   4. The system document picker for the chrome's Open and the Library's
-//      "Other files..." (native code can't start an Intent): the picked scene
-//      is copied into app-private storage and handed to native by path.
+//      "Other files...", and the folder picker for its "Add folder..." (native
+//      code can't start an Intent). The Library's folders, Recent and the copies
+//      the loaders read live in SceneLibrary; a scene is copied into the app's
+//      cache and handed to native by path.
 //   5. The system bars' / cutout insets and the reduced-motion setting, for the
 //      chrome's layout and its setting chip.
 
@@ -32,6 +34,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.hardware.display.DisplayManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -47,6 +50,7 @@ class MainActivity : NativeActivity() {
     companion object {
         private const val REQUEST_CAMERA = 1
         private const val REQUEST_PICK_SCENE = 1001
+        private const val REQUEST_ADD_FOLDER = 1002
 
         // Load the native lib into the JVM so the external JNI function below
         // resolves (NativeActivity also dlopens it for android_main; this load
@@ -78,6 +82,48 @@ class MainActivity : NativeActivity() {
     // document it came from (its URI, size in bytes and last-modified time in ms; -1 / 0
     // when unknown): the key of the Library's picture of it.
     private external fun nativeOpenScenePath(path: String, uri: String, size: Long, mtime: Long)
+    // The Library's "Add folder..." was tapped (polled, like the open request).
+    private external fun nativeConsumeAddFolderRequest(): Boolean
+    // A document the Library picked (Recent, or an added folder): copy it and open it. "" = none.
+    private external fun nativeConsumeOpenUri(): String
+    // The places changed: list again if the Library shows; a folder index >= 0 shows that folder.
+    private external fun nativeLibraryChanged(folderIndex: Int)
+    // One implementation for both sides (library_cache.h).
+    private external fun nativeLibraryLimits(): IntArray
+    private external fun nativeCopyLimits(): LongArray
+    private external fun nativeSanitizeName(name: String): String
+    private external fun nativeThumbnailKey(uri: String, size: Long, mtime: Long): String
+    private external fun nativePlanCopyEviction(
+        paths: Array<String>, bytes: LongArray, lastUsed: LongArray, incoming: Long, free: Long,
+        maxTotal: Long, minFree: Long, keep: String,
+    ): IntArray
+
+    // The Library's user places and copies (thread-safe; first used from any thread).
+    private val library by lazy {
+        SceneLibrary(
+            this, nativeLibraryLimits(), nativeCopyLimits(),
+            { name -> nativeSanitizeName(name) },
+            { p, b, u, inc, free, max, min, keep -> nativePlanCopyEviction(p, b, u, inc, free, max, min, keep) },
+        )
+    }
+
+    // Called by native (android_places.cpp) on the Library's catalog thread each time it
+    // lists: Recent and the folders' scenes (SceneLibrary.listing()).
+    @Suppress("unused")
+    fun libraryListing(): String = try {
+        library.listing()
+    } catch (t: Throwable) {
+        android.util.Log.e("gausssplat_vk_android", "library listing failed", t)
+        ""
+    }
+
+    // Called by native (the render thread) when a folder's remove button is tapped.
+    @Suppress("unused")
+    fun libraryRemoveFolder(index: Int) {
+        try { library.removeFolder(index) } catch (t: Throwable) {
+            android.util.Log.e("gausssplat_vk_android", "remove folder failed", t)
+        }
+    }
 
     // ── The Library and the viewer chrome (native, 3dgs_common/browser/browser_hud.h) ──
     // True while the Library page shows: every touch is its own, none reaches the scene.
@@ -319,6 +365,10 @@ class MainActivity : NativeActivity() {
                     if (isFinishing) return
                     val requested = try { nativeConsumeOpenRequest() } catch (_: Throwable) { false }
                     if (requested) launchScenePicker()
+                    val addFolder = try { nativeConsumeAddFolderRequest() } catch (_: Throwable) { false }
+                    if (addFolder) launchFolderPicker()
+                    val uri = try { nativeConsumeOpenUri() } catch (_: Throwable) { "" }
+                    if (uri.isNotEmpty()) Thread { openDocument(Uri.parse(uri), persisted = false) }.start()
                     handler.postDelayed(this, 250)
                 }
             },
@@ -341,51 +391,90 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    // The Library's "Add folder...": the system folder picker (a document tree).
+    private fun launchFolderPicker() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            }
+            startActivityForResult(intent, REQUEST_ADD_FOLDER)
+        } catch (t: Throwable) {
+            android.util.Log.e("gausssplat_vk_android", "folder picker launch failed", t)
+        }
+    }
+
+    // Copy a document into the cache (or reuse its copy) and open it. Off the UI thread.
+    private fun openDocument(uri: Uri, persisted: Boolean) {
+        try {
+            val info = library.info(uri)
+            if (info == null) {
+                android.util.Log.w("gausssplat_vk_android", "cannot read $uri")
+                return
+            }
+            val key = nativeThumbnailKey(uri.toString(), info.size, info.mtime)
+            val fromFolder = library.inFolder(uri.toString())
+            val copy = library.copyFor(uri, info, key, persisted, fromFolder)
+                ?: return
+            android.util.Log.i("gausssplat_vk_android", "scene staged to ${copy.absolutePath}")
+            nativeOpenScenePath(copy.absolutePath, uri.toString(), info.size, info.mtime)
+        } catch (t: Throwable) {
+            android.util.Log.e("gausssplat_vk_android", "opening $uri failed", t)
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_PICK_SCENE || resultCode != RESULT_OK) return
+        if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
-        // Copy to app-private storage off the UI thread (the scene loaders need a
-        // filesystem path; the picker only hands out a content URI).
-        Thread {
-            try {
-                // The document's own name: the chrome shows it as the title, and its
-                // extension picks the loader (.spz, .sog, else PLY).
-                var raw: String? = null
-                var size = -1L
-                var mtime = 0L
+        when (requestCode) {
+            REQUEST_PICK_SCENE -> {
+            // Copy to app-private storage off the UI thread (the scene loaders need a
+            // filesystem path; the picker only hands out a content URI).
+            Thread {
                 try {
-                    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) {
-                            raw = c.getString(0)
-                            if (!c.isNull(1)) size = c.getLong(1)
+                    // The document's own name: the chrome shows it as the title, and its
+                    // extension picks the loader (.spz, .sog, else PLY).
+                    var raw: String? = null
+                    var size = -1L
+                    var mtime = 0L
+                    try {
+                        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                raw = c.getString(0)
+                                if (!c.isNull(1)) size = c.getLong(1)
+                            }
                         }
+                    } catch (_: Throwable) {
                     }
-                } catch (_: Throwable) {
-                }
-                // Not every provider has a modified time; the size alone then tells a
-                // replaced document from the old one.
-                try {
-                    contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { c ->
-                        if (c.moveToFirst() && !c.isNull(0)) mtime = c.getLong(0)
+                    // Not every provider has a modified time; the size alone then tells a
+                    // replaced document from the old one.
+                    try {
+                        contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { c ->
+                            if (c.moveToFirst() && !c.isNull(0)) mtime = c.getLong(0)
+                        }
+                    } catch (_: Throwable) {
                     }
-                } catch (_: Throwable) {
+                    val fallback = (uri.lastPathSegment ?: "picked.ply").substringAfterLast('/').substringAfterLast(':')
+                    val name = (raw ?: fallback).replace(Regex("[^A-Za-z0-9._ -]"), "_").ifEmpty { "picked.ply" }
+                    val dir = java.io.File(filesDir, "picked").apply { deleteRecursively(); mkdirs() }
+                    val dst = java.io.File(dir, name)
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        dst.outputStream().use { output -> input.copyTo(output) }
+                    } ?: return@Thread
+                    android.util.Log.i("gausssplat_vk_android", "picked scene staged to ${dst.absolutePath}")
+                    nativeOpenScenePath(dst.absolutePath, uri.toString(), size, mtime)
+                } catch (t: Throwable) {
+                    android.util.Log.e("gausssplat_vk_android", "picked scene staging failed", t)
                 }
-                val fallback = (uri.lastPathSegment ?: "picked.ply").substringAfterLast('/').substringAfterLast(':')
-                val name = (raw ?: fallback).replace(Regex("[^A-Za-z0-9._ -]"), "_").ifEmpty { "picked.ply" }
-                val dir = java.io.File(filesDir, "picked").apply { deleteRecursively(); mkdirs() }
-                val dst = java.io.File(dir, name)
-                contentResolver.openInputStream(uri)?.use { input ->
-                    dst.outputStream().use { output -> input.copyTo(output) }
-                } ?: return@Thread
-                android.util.Log.i("gausssplat_vk_android", "picked scene staged to ${dst.absolutePath}")
-                nativeOpenScenePath(dst.absolutePath, uri.toString(), size, mtime)
-            } catch (t: Throwable) {
-                android.util.Log.e("gausssplat_vk_android", "picked scene staging failed", t)
+            }.start()
             }
-        }.start()
+            REQUEST_ADD_FOLDER -> Thread {
+                val index = try { library.addFolder(uri) } catch (_: Throwable) { -1 }
+                try { nativeLibraryChanged(index) } catch (_: Throwable) {}
+            }.start()
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

@@ -178,6 +178,8 @@ SplatBrowser::Reset()
 	pressed_ = Target::None;
 	wasDown_ = false;
 	havePressTile_ = false;
+	placesOpen_ = false;
+	pressedRow_ = -1;
 	listed_ = false;
 	if (provider_ == nullptr) return;
 	provider_->Refresh();
@@ -363,7 +365,12 @@ SplatBrowser::BuildTouch(float hudW, float hudH, double now)
 	// (a round 48 dp button), then the switch's segments narrow, then the title is cut
 	// (FitText). Nothing is ever drawn over anything else.
 	const char *kOther = "Other files...";
-	const char *title = library_.Sources().empty() ? "Samples" : library_.Sources()[0].name.c_str();
+	const std::vector<dxr::browser::Source> &sources = library_.Sources();
+	const char *title = sources.empty() ? "Samples" : sources[std::min(source_, sources.size() - 1)].name.c_str();
+	// More than one place (Samples, Recent, the folders): the title opens the places sheet,
+	// and shows a chevron to say so.
+	const bool places = sources.size() > 1;
+	const float chevronW = places ? std::round(Dp(28.0f)) : 0.0f;
 	const float titleX = backB.x + std::round(Dp(12.0f));
 	float otherTextW = 0.0f, titleW = 0.0f, switchTextW = 0.0f;
 	{
@@ -383,7 +390,7 @@ SplatBrowser::BuildTouch(float hudW, float hudH, double now)
 	float segW = std::max(segMin, std::round(Dp(56.0f)));
 	bool otherCompact = false;
 	auto rightW = [&](float pillW) { return pillW + (toggleShown_ ? gap + 2.0f * segW : 0.0f); };
-	auto titleRoom = [&](float pillW) { return hudW - margin - rightW(pillW) - gap - titleX; };
+	auto titleRoom = [&](float pillW) { return hudW - margin - rightW(pillW) - gap - titleX - chevronW; };
 	if (titleRoom(fullPillW) < titleW) {
 		otherCompact = true;
 		if (titleRoom(button) < titleW) segW = std::max(segMin, std::round(Dp(44.0f)));
@@ -407,6 +414,34 @@ SplatBrowser::BuildTouch(float hudW, float hudH, double now)
 	const float gridBottom = hudH - dxr::ui::g_systemBarBottom;
 	const float viewH = std::max(0.0f, gridBottom - gridTop);
 
+	// The title's hit area (it opens the places sheet), and the sheet: one row per place,
+	// then "Add folder...", under the top bar at the left. A folder's row has a button to
+	// remove it from the list. Rows shrink (to 44 dp) before the sheet would run off the page.
+	float titleTextW = 0.0f;
+	{
+		FontScope f(TextStyle::Title);
+		titleTextW = std::min(titleMaxW, ImGui::CalcTextSize(title).x);
+	}
+	const ImVec2 titleA(titleX - std::round(Dp(8.0f)), top);
+	const ImVec2 titleB(titleX + titleTextW + chevronW, top + barH);
+	const size_t sheetRows = sources.size() + 1;
+	const float sheetW = std::min(hudW - 2.0f * margin, std::round(Dp(360.0f)));
+	const float sheetPad = std::round(Dp(8.0f));
+	float rowH = std::round(Dp(56.0f));
+	const float sheetRoom = std::max(0.0f, viewH - margin - 2.0f * sheetPad);
+	if (rowH * (float)sheetRows > sheetRoom) rowH = std::max(std::round(Dp(44.0f)), std::floor(sheetRoom / (float)sheetRows));
+	const ImVec2 sheetA(margin, gridTop);
+	const ImVec2 sheetB(margin + sheetW, gridTop + 2.0f * sheetPad + rowH * (float)sheetRows);
+	const float removeW = std::round(Dp(48.0f));
+	auto sheetRowAt = [&](float x, float y, bool &onRemove) {
+		onRemove = false;
+		if (x < sheetA.x || x >= sheetB.x || y < sheetA.y + sheetPad || y >= sheetB.y - sheetPad) return -1;
+		const int row = (int)((y - sheetA.y - sheetPad) / rowH);
+		if (row < 0 || row >= (int)sheetRows) return -1;
+		onRemove = row < (int)sources.size() && sources[row].tag >= kSourceFolder && x >= sheetB.x - removeW;
+		return row;
+	};
+
 	// The grid: the player's column rule, then capped so a handful of scenes make big tiles.
 	const float dp = Dp(1.0f);
 	const float widthDp = (hudW - 2.0f * margin) / dp;
@@ -427,9 +462,40 @@ SplatBrowser::BuildTouch(float hudW, float hudH, double now)
 	const bool down = io.MouseDown[0];
 	const bool valid = ImGui::IsMousePosValid(&io.MousePos);
 	const float mx = io.MousePos.x, my = io.MousePos.y;
-	if (down && !wasDown_ && valid) {
+	if (placesOpen_ && !places) placesOpen_ = false;
+	if (placesOpen_) {
+		// The sheet takes every touch: a row picks, a press elsewhere closes it.
+		if (down && !wasDown_ && valid) {
+			bool onRemove = false;
+			pressedRow_ = sheetRowAt(mx, my, onRemove);
+			pressedRemove_ = onRemove;
+			pressed_ = pressedRow_ >= 0 ? Target::Sheet : Target::None;
+		} else if (!down && wasDown_) {
+			bool onRemove = false;
+			const int row = valid ? sheetRowAt(mx, my, onRemove) : pressedRow_;
+			if (pressed_ == Target::Sheet && row == pressedRow_ && (!valid || onRemove == pressedRemove_)) {
+				if (row == (int)sources.size()) {
+					action = Action::AddFolder;
+				} else if (pressedRemove_) {
+					removedFolder_ = sources[row].tag - kSourceFolder;
+					action = Action::RemoveFolder;
+				} else if ((size_t)row != source_) {
+					source_ = (size_t)row;
+					Query();
+					grid_.Reset();
+				}
+				placesOpen_ = false;
+			} else if (pressed_ != Target::Sheet) {
+				placesOpen_ = false;  // a press outside the sheet
+			}
+			pressed_ = Target::None;
+			pressedRow_ = -1;
+		}
+	} else if (down && !wasDown_ && valid) {
 		if (Inside(mx, my, backA, backB)) {
 			pressed_ = Target::Back;
+		} else if (places && Inside(mx, my, titleA, titleB)) {
+			pressed_ = Target::Title;
 		} else if (Inside(mx, my, otherA, otherB)) {
 			pressed_ = Target::OtherFiles;
 		} else if (switchSegment(mx, my) >= 0) {
@@ -451,6 +517,8 @@ SplatBrowser::BuildTouch(float hudW, float hudH, double now)
 			}
 		} else if (pressed_ == Target::Back && (!valid || Inside(mx, my, backA, backB))) {
 			action = Action::Close;
+		} else if (pressed_ == Target::Title && (!valid || Inside(mx, my, titleA, titleB))) {
+			placesOpen_ = true;
 		} else if (pressed_ == Target::OtherFiles && (!valid || Inside(mx, my, otherA, otherB))) {
 			action = Action::OtherFiles;
 		} else if (pressed_ == Target::Show2D || pressed_ == Target::Show3D) {
@@ -494,11 +562,19 @@ SplatBrowser::BuildTouch(float hudW, float hudH, double now)
 	dl->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(hudW, gridTop), kPage);
 	if (pressed_ == Target::Back) dl->AddRectFilled(backA, backB, kPillPressed, button * 0.5f);
 	dxr::ui::DrawGlyph(dl, Glyph::Back, ImVec2((backA.x + backB.x) * 0.5f, (backA.y + backB.y) * 0.5f), button, kText);
+	if (pressed_ == Target::Title || placesOpen_) {
+		dl->AddRectFilled(ImVec2(titleA.x, titleA.y + (barH - button) * 0.5f),
+		                  ImVec2(titleB.x, titleA.y + (barH + button) * 0.5f), kPill, std::round(Dp(8.0f)));
+	}
 	{
 		FontScope f(TextStyle::Title);
 		const std::string fitted = dxr::ui::FitText(title, titleMaxW);
 		const float h = ImGui::GetFontSize();
 		dl->AddText(ImVec2(titleX, std::round(top + (barH - h) * 0.5f)), kText, fitted.c_str());
+	}
+	if (places) {
+		dxr::ui::DrawGlyph(dl, Glyph::ChevronDown, ImVec2(titleX + titleTextW + chevronW * 0.5f, top + barH * 0.5f),
+		                  Dp(24.0f), kTextDim);
 	}
 	dl->AddRectFilled(otherA, otherB, pressed_ == Target::OtherFiles ? kPillPressed : kPill, pillH * 0.5f);
 	if (otherCompact) {
@@ -520,6 +596,53 @@ SplatBrowser::BuildTouch(float hudW, float hudH, double now)
 
 	// Under the system bar: the page, not the grid.
 	dl->AddRectFilled(ImVec2(0.0f, gridBottom), ImVec2(hudW, hudH), kPage);
+
+	// The places sheet, over everything.
+	if (placesOpen_) {
+		const float rounding = std::round(Dp(12.0f));
+		dl->AddRectFilled(sheetA, sheetB, kSurface, rounding);
+		dl->AddRect(sheetA, sheetB, kLine, rounding);
+		const float icon = std::round(Dp(24.0f));
+		for (size_t k = 0; k < sheetRows; ++k) {
+			const bool add = k == sources.size();
+			const ImVec2 a(sheetA.x + sheetPad, sheetA.y + sheetPad + rowH * (float)k);
+			const ImVec2 b(sheetB.x - sheetPad, a.y + rowH);
+			const int tag = add ? 0 : sources[k].tag;
+			const bool folder = !add && tag >= kSourceFolder;
+			const bool on = !add && k == source_;
+			if (on) dl->AddRectFilled(a, b, kAccentWeak, std::round(Dp(8.0f)));
+			if (pressed_ == Target::Sheet && pressedRow_ == (int)k && !pressedRemove_)
+				dl->AddRectFilled(a, b, kPressFill, std::round(Dp(8.0f)));
+			const Glyph glyph = add ? Glyph::Folder
+			                    : tag == kSourceRecent ? Glyph::Recent
+			                    : folder               ? Glyph::Pin
+			                                           : Glyph::AllMedia;
+			const float cy = a.y + rowH * 0.5f;
+			dxr::ui::DrawGlyph(dl, glyph, ImVec2(a.x + Dp(12.0f) + icon * 0.5f, cy), icon * 1.4f, on ? kAccent : kTextDim, on);
+			const float textX = a.x + Dp(12.0f) + icon + Dp(16.0f);
+			float right = b.x - Dp(12.0f);
+			FontScope f(TextStyle::Row);
+			const float h = ImGui::GetFontSize();
+			if (folder) {
+				// Remove it from the list (the folder itself is not touched).
+				const ImVec2 ra(b.x - removeW, a.y + (rowH - removeW) * 0.5f);
+				const ImVec2 rb(b.x, ra.y + removeW);
+				if (pressed_ == Target::Sheet && pressedRow_ == (int)k && pressedRemove_)
+					dl->AddRectFilled(ra, rb, kPressFill, removeW * 0.5f);
+				dxr::ui::DrawGlyph(dl, Glyph::Close, ImVec2((ra.x + rb.x) * 0.5f, cy), Dp(20.0f), kTextDim);
+				right = ra.x - Dp(4.0f);
+			} else if (!add) {
+				char count[16];
+				std::snprintf(count, sizeof(count), "%d", sources[k].count);
+				right -= ImGui::CalcTextSize(count).x;
+				dl->AddText(ImVec2(std::round(right), std::round(cy - h * 0.5f)), kTextFaint, count);
+				right -= Dp(12.0f);
+			}
+			const std::string label = add ? std::string("Add folder...") : sources[k].name;
+			dl->AddText(ImVec2(std::round(textX), std::round(cy - h * 0.5f)), on ? kText : kTextDim,
+			            dxr::ui::FitText(label, std::max(0.0f, right - textX)).c_str());
+		}
+	}
 	return action;
 }
 

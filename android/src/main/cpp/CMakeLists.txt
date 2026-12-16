@@ -184,6 +184,7 @@ include(${GS_COMMON}/browser/browser.cmake)
 list(APPEND GS_BROWSER_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/browser/log_android.cpp      # mp::Log -> logcat
     ${CMAKE_CURRENT_SOURCE_DIR}/browser/asset_splat_io.cpp   # SplatIo over the APK's assets
+    ${CMAKE_CURRENT_SOURCE_DIR}/browser/android_places.cpp   # Recent + added folders, listed by SceneLibrary.kt
     ${CMAKE_CURRENT_SOURCE_DIR}/stb_impl.cpp)                # stb_image (splat_provider.cpp thumbnails)
 
 add_library(gausssplat_vk_android SHARED

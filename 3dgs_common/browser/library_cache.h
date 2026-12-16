@@ -57,6 +57,14 @@ std::vector<size_t> PlanCopyEviction(const std::vector<CachedCopy> &copies, int6
                                      int64_t freeBytes, int64_t maxTotalBytes, int64_t minFreeBytes,
                                      const std::string &keepPath);
 
+// The Library's places, the same on every platform: Recent keeps the newest 24 scenes; at
+// most 16 folders; a folder is listed 4 levels deep (itself and 3 below), at most 1000
+// scenes each.
+constexpr size_t kMaxRecent = 24;
+constexpr size_t kMaxFolders = 16;
+constexpr int kMaxFolderDepth = 4;
+constexpr size_t kMaxFolderScenes = 1000;
+
 // The Android limits: 2 GB of copies, and never less than 1 GB free.
 constexpr int64_t kMaxCopyBytes = 2ll * 1024 * 1024 * 1024;
 constexpr int64_t kMinFreeBytes = 1ll * 1024 * 1024 * 1024;
