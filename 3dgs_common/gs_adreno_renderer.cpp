@@ -347,43 +347,66 @@ bool GsAdrenoRenderer::init(VkInstance instance, VkPhysicalDevice physicalDevice
 
 bool GsAdrenoRenderer::loadScene(const char* scenePath) {
     if (!initialized_) { GS_LOGE("GsAdreno: not initialized"); return false; }
-    cleanupScene();
-    lastLoadError_.clear();
-
-    std::vector<GsVertex> verts;
-    std::string path(scenePath);
-    // No dot (an extensionless path) reads as no extension, i.e. a PLY.
-    const size_t dot = path.find_last_of('.');
-    std::string ext = (dot == std::string::npos) ? std::string() : path.substr(dot);
-    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-    bool ok;
-    // Cleared on EVERY load, before the dispatch — see the note in
-    // GsRenderer::loadScene.
-    sceneCamera_ = GsSceneCamera();
-    if (ext == ".spz") {
-        SpzFileInfo info;
-        ok = ParseSpzFile(path, verts, &info);
-        if (!ok) lastLoadError_ = info.error;
-    } else if (ext == ".sog") {
-        SogFileInfo info;
-        ok = ParseSogFile(path, verts, &info, &sceneCamera_);
-        if (!ok) lastLoadError_ = info.error;
-    } else {
-        std::string plyError;
-        ok = ParsePlyFile(path, verts, &plyError);
-        if (!ok) lastLoadError_ = "not a readable PLY scene: " + plyError;
-    }
-    if (!ok || verts.empty()) {
-        if (lastLoadError_.empty()) lastLoadError_ = "scene file contains no gaussians";
-        GS_LOGE("GsAdreno: parse failed: %s - %s", scenePath, lastLoadError_.c_str());
+    std::string error;
+    std::unique_ptr<GsPreparedScene> prepared = prepareScene(scenePath, prepareConfig(), &error);
+    if (!prepared) {
+        lastLoadError_ = error;
         return false;
     }
+    if (!beginAdopt(std::move(prepared))) return false;
+    int r;
+    while ((r = adoptStep(UINT64_MAX)) == 0) {}
+    return r == 1;
+}
+
+GsPrepareConfig GsAdrenoRenderer::prepareConfig() const {
+    GsPrepareConfig c;
+    c.kind = GsPrepareKind::Graphics;
+    c.cullMinOpacity = knobs_.cullAlpha;
+    c.keepFraction = keepFrac_;
+    return c;
+}
+
+namespace {
+// The [loPct, hiPct] quantile box of the centres, per axis (getRobustSceneBounds).
+void RobustBoundsOf(const float* const src[3], size_t n, float loPct, float hiPct,
+                    float outCenter[3], float outExtent[3]) {
+    std::vector<float> coord(n);
+    for (int a = 0; a < 3; a++) {
+        std::copy(src[a], src[a] + n, coord.begin());
+        size_t lo = (size_t)(loPct * (float)(n - 1));
+        size_t hi = (size_t)(hiPct * (float)(n - 1));
+        if (hi <= lo) hi = lo + 1;
+        if (hi >= n) hi = n - 1;
+        std::nth_element(coord.begin(), coord.begin() + lo, coord.end());
+        float lov = coord[lo];
+        std::nth_element(coord.begin() + lo + 1, coord.begin() + hi, coord.end());
+        float hiv = coord[hi];
+        outCenter[a] = 0.5f * (lov + hiv);
+        outExtent[a] = hiv - lov;
+    }
+}
+}  // namespace
+
+std::unique_ptr<GsPreparedScene> GsAdrenoRenderer::prepareScene(const char* scenePath,
+                                                                const GsPrepareConfig& config,
+                                                                std::string* errorOut) {
+    auto p = std::make_unique<GsPreparedScene>();
+    p->kind = GsPrepareKind::Graphics;
+    p->path = scenePath ? scenePath : "";
+    std::string error;
+    if (!GsParseSceneFile(p->path, p->vertices, p->camera, error)) {
+        GS_LOGE("GsAdreno: parse failed: %s - %s", p->path.c_str(), error.c_str());
+        if (errorOut) *errorOut = error;
+        return nullptr;
+    }
+    std::vector<GsVertex>& verts = p->vertices;
 
     // Everything the rig waterfall might want from the cloud, measured ONCE
     // while the vertices are still in hand (they go to the GPU and the CPU
     // copy is dropped) and BEFORE any decimation, so no number here moves with
     // a perf knob. See GsSceneMeasurements.
-    sceneMeasurements_ = GsMeasureScene(verts);
+    p->measurements = GsMeasureScene(verts);
 
     // Load-time opacity cull (DXR_GS_CULL_ALPHA) — LOSSY, default off.
     // scale_opacity[3] is the already-sigmoid'd opacity in [0,1]. Splats below
@@ -391,28 +414,28 @@ bool GsAdrenoRenderer::loadScene(const char* scenePath) {
     // quad every eye while contributing almost nothing, so dropping them cuts
     // every stage at once. Unlike the 1/255 cull in preprocess this one removes
     // splats that ARE visible, hence opt-in with a documented visual cost.
-    if (knobs_.cullAlpha > 0.0f && verts.size() >= 1024) {
+    if (config.cullMinOpacity > 0.0f && verts.size() >= 1024) {
         const size_t total = verts.size();
         size_t kept = 0;
         for (size_t i = 0; i < total; i++) {
-            if (verts[i].scale_opacity[3] < knobs_.cullAlpha) continue;
+            if (verts[i].scale_opacity[3] < config.cullMinOpacity) continue;
             verts[kept++] = verts[i];
         }
         if (kept >= 1024) {
             verts.resize(kept);
             GS_LOGI("GsAdreno: opacity cull dropped %zu/%zu gaussians (minOpacity=%.3f)",
-                    total - kept, total, (double)knobs_.cullAlpha);
+                    total - kept, total, (double)config.cullMinOpacity);
         }
     }
 
-    // Load-time decimation: keep ~keepFrac_ of the gaussians, hash-selected for
+    // Load-time decimation: keep ~keepFraction of the gaussians, hash-selected for
     // a spatially-uniform thinning independent of file order. Every stage
     // (preprocess, keygen, radix sort, instanced draw) scales with the count,
     // so this is a near-linear cut to per-eye GPU time. Soft overlapping splats
     // hide the thinning well on dense scenes like butterfly.
-    if (keepFrac_ < 0.999f && verts.size() >= 1024) {
+    if (config.keepFraction < 0.999f && verts.size() >= 1024) {
         const size_t total = verts.size();
-        const uint32_t thresh = (uint32_t)(keepFrac_ * 65536.0f);
+        const uint32_t thresh = (uint32_t)(config.keepFraction * 65536.0f);
         size_t kept = 0;
         for (size_t i = 0; i < total; i++) {
             uint32_t h = ((uint32_t)i * 2654435761u) >> 16;  // Knuth multiplicative hash
@@ -422,19 +445,21 @@ bool GsAdrenoRenderer::loadScene(const char* scenePath) {
         if (kept >= 1024) {
             verts.resize(kept);
             GS_LOGI("GsAdreno: decimation keep=%.2f -> %zu/%zu gaussians",
-                    (double)keepFrac_, kept, total);
+                    (double)config.keepFraction, kept, total);
         }
     }
+    if (GsLoadCancelled()) {
+        if (errorOut) *errorOut = "cancelled";
+        return nullptr;
+    }
 
-    numGaussians_ = (uint32_t)verts.size();
-    loadedScenePath_ = path;
-
+    const uint32_t n = (uint32_t)verts.size();
     // CPU centers for auto-framing + the per-eye depth-quant range.
-    posX_.resize(numGaussians_); posY_.resize(numGaussians_); posZ_.resize(numGaussians_);
-    for (uint32_t i = 0; i < numGaussians_; i++) {
-        posX_[i] = verts[i].position[0];
-        posY_[i] = verts[i].position[1];
-        posZ_[i] = verts[i].position[2];
+    p->posX.resize(n); p->posY.resize(n); p->posZ.resize(n);
+    for (uint32_t i = 0; i < n; i++) {
+        p->posX[i] = verts[i].position[0];
+        p->posY[i] = verts[i].position[1];
+        p->posZ[i] = verts[i].position[2];
     }
     // ── Scene fit, measured HERE and nowhere else ───────────────────────────
     //
@@ -449,83 +474,170 @@ bool GsAdrenoRenderer::loadScene(const char* scenePath) {
     // of GsMeasureScene, which runs BEFORE the culls precisely so the camera
     // rig's pivot does NOT move with a perf knob. Two measurements, two
     // reasons, both load-bearing.)
-    fitBounds_ = GsResolveFitBounds(verts.data(), verts.size(), 64u);
-    GsBackdropTint(verts.data(), verts.size(), backdropTint_);
+    p->fitBounds = GsResolveFitBounds(verts.data(), verts.size(), 64u);
+    GsBackdropTint(verts.data(), verts.size(), p->backdropTint);
     // This leg shipped the [5%, 95%] percentile box — no flood-fill, no
     // floater trim — which is why the two legs framed butterfly.spz 47%
     // apart. Cached separately so `--fit=legacy` can reproduce the framing
-    // this platform actually shipped. Runs over posX_/posY_/posZ_, i.e. the
+    // this platform actually shipped. Runs over the centres, i.e. the
     // RAW post-cull set the old path used, not the module's trimmed one.
-    {
-        float lc[3], le[3];
-        if (getRobustSceneBounds(0.05f, 0.95f, lc, le)) {
-            fitBoundsLegacy_.valid = true;
-            fitBoundsLegacy_.source = GsBoundsSource::Percentile;
-            for (int i = 0; i < 3; i++) {
-                fitBoundsLegacy_.center[i] = lc[i];
-                fitBoundsLegacy_.extent[i] = le[i];
-            }
+    // The robust boxes the legs ask for at every load ([5%, 95%] for the
+    // Android fit, [1%, 99%] for its fill check) are measured once here too.
+    const float* src[3] = {p->posX.data(), p->posY.data(), p->posZ.data()};
+    if (n > 0) {
+        static const float kPct[2][2] = {{0.05f, 0.95f}, {0.01f, 0.99f}};
+        for (const auto& pc : kPct) {
+            GsPreparedScene::RobustBounds rb;
+            rb.loPct = pc[0];
+            rb.hiPct = pc[1];
+            RobustBoundsOf(src, n, pc[0], pc[1], rb.center, rb.extent);
+            p->robust.push_back(rb);
+        }
+        p->fitBoundsLegacy.valid = true;
+        p->fitBoundsLegacy.source = GsBoundsSource::Percentile;
+        for (int i = 0; i < 3; i++) {
+            p->fitBoundsLegacy.center[i] = p->robust[0].center[i];
+            p->fitBoundsLegacy.extent[i] = p->robust[0].extent[i];
         }
     }
 
     // Outlier-trimmed [p2,p98] bbox (drives the sort depth quantization range).
     {
-        std::vector<float> c(numGaussians_);
-        const float* src[3] = {posX_.data(), posY_.data(), posZ_.data()};
+        std::vector<float> c(n);
         for (int a = 0; a < 3; a++) {
-            std::copy(src[a], src[a] + numGaussians_, c.begin());
-            size_t lo = (size_t)(0.02f * (float)(numGaussians_ ? numGaussians_ - 1 : 0));
-            size_t hi = (size_t)(0.98f * (float)(numGaussians_ ? numGaussians_ - 1 : 0));
+            std::copy(src[a], src[a] + n, c.begin());
+            size_t lo = (size_t)(0.02f * (float)(n ? n - 1 : 0));
+            size_t hi = (size_t)(0.98f * (float)(n ? n - 1 : 0));
             if (hi <= lo) hi = lo + 1;
-            if (hi >= numGaussians_) hi = numGaussians_ ? numGaussians_ - 1 : 0;
+            if (hi >= n) hi = n ? n - 1 : 0;
             std::nth_element(c.begin(), c.begin() + lo, c.end());
             float mn = c[lo];
             std::nth_element(c.begin() + lo + 1, c.begin() + hi, c.end());
             float mx = c[hi];
-            sceneBBoxMin_[a] = mn; sceneBBoxMax_[a] = mx;
+            p->bboxMin[a] = mn; p->bboxMax[a] = mx;
         }
-        sceneBBoxValid_ = (numGaussians_ >= 16);
+        p->bboxValid = (n >= 16);
     }
-
-    // Upload vertices.
-    const VkBufferUsageFlags ssbo =
-        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    const VkMemoryPropertyFlags devLocal = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    vertexBuffer_ = gsCreateBuffer(device_, physDevice_,
-        (VkDeviceSize)numGaussians_ * sizeof(GsVertex), ssbo, devLocal);
-    {
-        // Staging copy through the ring's one-off submit (pre-allocated
-        // command buffer + fence) rather than gsUploadBuffer's per-call
-        // command-buffer allocation. Load-time only.
-        const VkDeviceSize bytes = (VkDeviceSize)numGaussians_ * sizeof(GsVertex);
-        GsBuffer staging = gsCreateBuffer(device_, physDevice_, bytes,
-            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        void* mapped = nullptr;
-        bool ok = vertexBuffer_.buffer != VK_NULL_HANDLE && staging.buffer != VK_NULL_HANDLE &&
-                  vkMapMemory(device_, staging.memory, 0, bytes, 0, &mapped) == VK_SUCCESS;
-        if (ok) {
-            memcpy(mapped, verts.data(), (size_t)bytes);
-            vkUnmapMemory(device_, staging.memory);
-            // dxr-lint: allow-blocking-submit scene load (vertex upload), once per loadScene()
-            ok = ring_.submitImmediate([&](VkCommandBuffer cmd) {
-                VkBufferCopy region = {0, 0, bytes};
-                vkCmdCopyBuffer(cmd, staging.buffer, vertexBuffer_.buffer, 1, &region);
-            }) == VK_SUCCESS;
-        }
-        gsDestroyBuffer(device_, staging);
-        if (!ok) {
-            GS_LOGE("GsAdreno: vertex upload failed");
-            return false;
-        }
+    if (GsLoadCancelled()) {
+        if (errorOut) *errorOut = "cancelled";
+        return nullptr;
     }
+    return p;
+}
 
-    if (!createSceneResources()) { GS_LOGE("GsAdreno: createSceneResources failed"); return false; }
+uint64_t GsAdrenoRenderer::sceneGpuBytes() const {
+    if (!sceneLoaded_) return 0;
+    // vertices 240 + cov3d 24, and per buffer set: attributes 64 + keys/values 16.
+    return (uint64_t)numGaussians_ * (240 + 24 + (uint64_t)numSets_ * (64 + 16));
+}
+
+bool GsAdrenoRenderer::beginAdopt(std::unique_ptr<GsPreparedScene> prepared) {
+    abortAdopt();
+    if (!initialized_) { lastLoadError_ = "renderer not initialized"; return false; }
+    if (!prepared || prepared->vertices.empty() || prepared->kind != GsPrepareKind::Graphics) {
+        lastLoadError_ = "scene file contains no gaussians";
+        return false;
+    }
+    lastLoadError_.clear();
+    const VkDeviceSize vbytes = (VkDeviceSize)prepared->uploadBytes();
+    GsSceneMemory mem;
+    mem.oldSceneGpuBytes = sceneGpuBytes();
+    mem.newVertexBytes = vbytes;
+    mem.newCpuBytes = vbytes;
+    mem.heapBytes = gsLargestDeviceLocalHeap(physDevice_);
+    mem.availableBytes = GsAvailableSystemMemory();
+#if defined(__ANDROID__)
+    mem.unified = true;
+#endif
+    if (!GsKeepOldSceneWhileLoading(mem)) {
+        GS_LOGI("GsAdreno: the old scene (%.0f MB) and the new vertices (%.0f MB) do not both fit; "
+                "freeing the old scene first",
+                (double)mem.oldSceneGpuBytes / 1048576.0, (double)vbytes / 1048576.0);
+        cleanupScene();
+    }
+    const VkBufferUsageFlags ssbo = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    adoptVertex_ = gsCreateBuffer(device_, physDevice_, vbytes, ssbo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (adoptVertex_.buffer == VK_NULL_HANDLE && sceneLoaded_) {
+        GS_LOGI("GsAdreno: no room for the new vertices beside the old scene; freeing it first");
+        cleanupScene();
+        adoptVertex_ = gsCreateBuffer(device_, physDevice_, vbytes, ssbo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    }
+    if (adoptVertex_.buffer == VK_NULL_HANDLE) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "not enough GPU memory for this scene: could not allocate the vertex buffer "
+                 "(%.1f MB)", (double)vbytes / 1048576.0);
+        lastLoadError_ = msg;
+        GS_LOGE("GsAdreno: %s", msg);
+        return false;
+    }
+    if (!adoptUpload_.begin(device_, physDevice_, queue_, queueFamily_, adoptVertex_.buffer,
+                            prepared->vertices.data(), vbytes)) {
+        gsDestroyBuffer(device_, adoptVertex_);
+        lastLoadError_ = "could not start the vertex upload";
+        return false;
+    }
+    adoptScene_ = std::move(prepared);
+    return true;
+}
+
+int GsAdrenoRenderer::adoptStep(uint64_t byteBudget) {
+    if (!adoptScene_) return -1;
+    const int r = adoptUpload_.step((VkDeviceSize)byteBudget);
+    if (r == 0) return 0;
+    if (r < 0) {
+        abortAdopt();
+        lastLoadError_ = "vertex upload failed";
+        GS_LOGE("GsAdreno: %s", lastLoadError_.c_str());
+        return -1;
+    }
+    return commitAdopt() ? 1 : -1;
+}
+
+void GsAdrenoRenderer::abortAdopt() {
+    adoptUpload_.destroy();
+    if (device_ != VK_NULL_HANDLE) gsDestroyBuffer(device_, adoptVertex_);
+    adoptScene_.reset();
+}
+
+bool GsAdrenoRenderer::commitAdopt() {
+    adoptUpload_.destroy();
+    std::unique_ptr<GsPreparedScene> p = std::move(adoptScene_);
+
+    // The old scene goes now (this ends an open frame and waits the ring).
+    cleanupScene();
+    lastLoadError_.clear();
+    sceneCamera_ = p->camera;
+    sceneMeasurements_ = p->measurements;
+    fitBounds_ = p->fitBounds;
+    fitBoundsLegacy_ = p->fitBoundsLegacy;
+    for (int i = 0; i < 3; i++) backdropTint_[i] = p->backdropTint[i];
+    numGaussians_ = (uint32_t)p->vertices.size();
+    loadedScenePath_ = p->path;
+    posX_ = std::move(p->posX);
+    posY_ = std::move(p->posY);
+    posZ_ = std::move(p->posZ);
+    robust_ = std::move(p->robust);
+    for (int i = 0; i < 3; i++) {
+        sceneBBoxMin_[i] = p->bboxMin[i];
+        sceneBBoxMax_[i] = p->bboxMax[i];
+    }
+    sceneBBoxValid_ = p->bboxValid;
+
+    // The uploaded vertices become the scene's.
+    vertexBuffer_ = adoptVertex_;
+    adoptVertex_ = GsBuffer();
+
+    if (!createSceneResources()) {
+        GS_LOGE("GsAdreno: createSceneResources failed");
+        lastLoadError_ = "not enough GPU memory for this scene";
+        cleanupScene();
+        return false;
+    }
     dispatchCov3d();
 
     // The CPU vertex copy is done with: hand it to the cursor ray cast's
     // worker (gs_raycast.h) instead of dropping it — no copy, no load stall.
-    if (cursorRayCast_) rayCaster_.buildAsync(std::move(verts));
+    if (cursorRayCast_) rayCaster_.buildAsync(std::move(p->vertices));
 
     sceneLoaded_ = true;
     GS_LOGI("GsAdreno: scene loaded (%u gaussians, sort wg=%u)", numGaussians_, numSortWorkgroups_);
@@ -1673,6 +1785,15 @@ bool GsAdrenoRenderer::getSceneBBox(float outMin[3], float outMax[3]) const {
 bool GsAdrenoRenderer::getRobustSceneBounds(float loPct, float hiPct,
                                             float outCenter[3], float outExtent[3]) const {
     if (numGaussians_ == 0) return false;
+    for (const GsPreparedScene::RobustBounds& rb : robust_) {
+        if (rb.loPct == loPct && rb.hiPct == hiPct) {  // measured when the scene was prepared
+            for (int a = 0; a < 3; a++) {
+                outCenter[a] = rb.center[a];
+                outExtent[a] = rb.extent[a];
+            }
+            return true;
+        }
+    }
     if (loPct < 0.0f) loPct = 0.0f;
     if (hiPct > 1.0f) hiPct = 1.0f;
     if (hiPct <= loPct) { hiPct = loPct + 1e-3f; if (hiPct > 1.0f) hiPct = 1.0f; }
@@ -1792,6 +1913,7 @@ void GsAdrenoRenderer::cleanupScene() {
     }
 
     posX_.clear(); posY_.clear(); posZ_.clear();
+    robust_.clear();
     rayCaster_.clear();
     sceneBBoxValid_ = false;
     numGaussians_ = 0;
@@ -1801,6 +1923,7 @@ void GsAdrenoRenderer::cleanupScene() {
 
 void GsAdrenoRenderer::cleanup() {
     if (device_ == VK_NULL_HANDLE) return;
+    abortAdopt();
     cleanupScene();          // ends + waits the ring
     ring_.destroy();         // waitAll + frees cmd buffers, fences, UBO
     destroyPresentTargets();

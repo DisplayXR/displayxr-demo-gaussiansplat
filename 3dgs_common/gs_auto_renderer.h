@@ -87,6 +87,15 @@ struct GsAutoRenderer {
     const std::string& selectionSummary() const { return summary_; }
 
     bool loadScene(const char* scenePath);
+    //! The two-half load (gs_scene_prepare.h): see GsRenderer.
+    GsPrepareConfig prepareConfig() const;
+    static std::unique_ptr<GsPreparedScene> prepareScene(const char* path, const GsPrepareConfig& config,
+                                                         std::string* error = nullptr);
+    bool beginAdopt(std::unique_ptr<GsPreparedScene> prepared);
+    int adoptStep(uint64_t byteBudget);
+    void abortAdopt();
+    bool adopting() const;
+    uint64_t sceneGpuBytes() const;
     //! Compute renderer only; false (nothing loaded) on the graphics renderer,
     //! which renders from a loaded scene file only.
     bool loadDebugScene(float x, float y, float z, float radius);

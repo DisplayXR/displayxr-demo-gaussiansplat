@@ -1036,6 +1036,7 @@ bool ParseSogFile(const std::string& path,
     // ── Decode the planes ────────────────────────────────────────────────────
     auto loadPlane = [&](const std::string& name, WebpPlane& plane) -> bool {
         if (name.empty()) { fi.error = "meta.json names no file for a required plane"; return false; }
+        if (GsLoadCancelled()) { fi.error = "cancelled"; return false; }
         std::vector<uint8_t> bytes;
         if (!zip.Extract(name, bytes, fi.error)) return false;
         std::string werr;
@@ -1043,6 +1044,7 @@ bool ParseSogFile(const std::string& path,
             fi.error = "'" + name + "': " + werr;
             return false;
         }
+        if (GsLoadCancelled()) { fi.error = "cancelled"; return false; }
         if (plane.texels() < (size_t)count) {
             fi.error = "'" + name + "' holds " + std::to_string(plane.texels()) +
                        " texels, short of the declared " + std::to_string(count);
@@ -1101,6 +1103,10 @@ bool ParseSogFile(const std::string& path,
         }
     }
     fi.shBands = shBands;
+    if (GsLoadCancelled()) {
+        fi.error = "cancelled";
+        return false;
+    }
 
     // ── Stage into a spz::GaussianCloud so the coordinate change is shared ───
     spz::GaussianCloud cloud;

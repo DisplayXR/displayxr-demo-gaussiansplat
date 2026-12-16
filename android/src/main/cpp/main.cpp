@@ -41,6 +41,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <jni.h>
 #include <memory>
 #include <mutex>
@@ -50,6 +51,7 @@
 #include <vector>
 
 #include "gs_adreno_renderer.h"
+#include "gs_load_queue.h"   // GsLoadQueue — scenes load on a worker; the upload is spread over frames
 #include "gs_vulkan_utils.h"  // gsChooseSwapchainFormat — _SRGB first (INV-4.6)
 #include "gs_camera_rig.h"   // GsCameraRig — the photo-lifted rig, FILE-driven here
 
@@ -192,7 +194,14 @@ VkFormat g_swapchain_format = VK_FORMAT_UNDEFINED;
 // Renders butterfly.spz to each eye's swapchain image; the Leia DP weaves them.
 GsAdrenoRenderer g_gs;
 bool g_gs_ready = false;
+// A scene is on screen and framed. False while a load that freed the old scene for room
+// (gs_scene_prepare.h) is still on its way.
 std::atomic<bool> g_scene_loaded{false};
+// Scenes load in the background (gs_load_queue.h): read, parsed and prepared on a worker
+// (an APK sample is copied out there too), uploaded and swapped in between frames by
+// g_loads.Pump on android_main, so the looper is never held by a parse (Home during a
+// long load used to end in "not responding"). The scene on screen stays until then.
+GsLoadQueue g_loads;
 
 // Scene framing (W7): recenter the splat on its robust centroid so it
 // straddles the world origin — which IS the virtual display plane (the
@@ -1288,32 +1297,31 @@ gs_init()
 	return true;
 }
 
-// Copy a bundled scene (an APK asset: a Library sample) into app-private
-// storage -- the scene loaders take a filesystem path -- and return its path.
+// Copy a bundled scene (an APK asset: a Library sample) into app-private storage at
+// `out_path` -- the scene loaders take a filesystem path. On the loader's worker
+// (AAssetManager may be used from any thread); gives up when `cancel` is set.
 bool
-stage_asset(struct android_app *app, const char *name, std::string &out_path)
+stage_asset(AAssetManager *mgr, const std::string &name, const std::string &out_path, const std::atomic<bool> &cancel)
 {
-	AAssetManager *mgr = app->activity->assetManager;
-	AAsset *asset = AAssetManager_open(mgr, name, AASSET_MODE_BUFFER);
+	if (cancel.load()) return false;
+	AAsset *asset = AAssetManager_open(mgr, name.c_str(), AASSET_MODE_STREAMING);
 	if (asset == nullptr) {
-		LOGE("%s not found in assets", name);
+		LOGE("%s not found in assets", name.c_str());
 		return false;
 	}
-	const void *buf = AAsset_getBuffer(asset);
-	const off_t len = AAsset_getLength(asset);
-	out_path = std::string(app->activity->internalDataPath) + "/" + name;
 	bool ok = false;
-	if (buf != nullptr && len > 0) {
-		FILE *f = std::fopen(out_path.c_str(), "wb");
-		if (f != nullptr) {
-			ok = std::fwrite(buf, 1, (size_t)len, f) == (size_t)len;
-			std::fclose(f);
-		}
+	FILE *f = std::fopen(out_path.c_str(), "wb");
+	if (f != nullptr) {
+		ok = true;
+		std::vector<char> buf(1 << 20);
+		int n = 0;
+		while (ok && (n = AAsset_read(asset, buf.data(), buf.size())) > 0)
+			ok = std::fwrite(buf.data(), 1, (size_t)n, f) == (size_t)n && !cancel.load();
+		ok = ok && n == 0;
+		ok = (std::fclose(f) == 0) && ok;
 	}
 	AAsset_close(asset);
-	if (!ok) {
-		LOGE("failed to stage %s to %s", name, out_path.c_str());
-	}
+	if (!ok && !cancel.load()) LOGE("failed to stage %s to %s", name.c_str(), out_path.c_str());
 	return ok;
 }
 
@@ -1647,28 +1655,22 @@ go_to_view(int target, const char *why)
 		apply_view(target);
 }
 
-// Load a scene from a filesystem path (a staged sample, or a document the
-// system picker handed over) and frame it. A new scene starts from the default
-// view: no orbit, no zoom, no spin, the file's own rig. A failed load leaves no
-// scene (the renderer drops the old one first), so the Library comes back.
+// The toast slot of the chrome (the capture chip's): `text` for `ms`.
+void
+show_toast(const std::string &text, int64_t ms)
+{
+	std::lock_guard<std::mutex> lk(g_capture_mutex);
+	g_capture_chip = text;
+	g_capture_chip_until_ms = now_ms() + ms;
+}
+
+// A scene the queue just swapped in (`path`), framed. A new scene starts from the
+// default view: no orbit, no zoom, no spin, the file's own rig.
 //! `thumb`: where the Library's picture of this scene goes, made once it settles ("" = none:
 //! a bundled sample has its own).
-bool
-load_scene_path(const std::string &path, const std::string &title, const std::string &thumb)
+void
+frame_loaded_scene(const std::string &path, const std::string &title, const std::string &thumb)
 {
-	if (!g_gs_ready) {
-		return false;
-	}
-	g_scene_loaded.store(false, std::memory_order_relaxed);
-	g_thumb.arm(std::string());  // whatever was pending is for the scene going away
-	if (!g_gs.loadScene(path.c_str())) {
-		LOGE("loadScene failed for %s: %s", path.c_str(), g_gs.lastLoadError().c_str());
-		g_scene_title.clear();
-		g_scene_rig_available = false;
-		g_camera_rig_active = false;
-		gsbrowser::request_show();  // nothing to look at: back to the Library
-		return false;
-	}
 	LOGI("Loaded %s: %u gaussians", title.c_str(), g_gs.gaussianCount());
 	g_scene_title = title;
 
@@ -1708,22 +1710,63 @@ load_scene_path(const std::string &path, const std::string &title, const std::st
 	}
 	g_scene_loaded.store(true, std::memory_order_relaxed);
 	g_thumb.arm(thumb);
+}
+
+// Load a scene from a filesystem path (a staged sample, or a document the system
+// picker handed over), in the background (g_loads), and frame it once it is on screen.
+// A failure keeps the scene on screen and says so in the toast; when the load had freed
+// it for room, there is nothing to look at and the Library comes back. `landed` runs on
+// android_main after either; `stage` runs on the worker first (an APK asset is copied
+// out there). False: nothing to load into yet.
+bool
+load_scene_path(const std::string &path, const std::string &title, const std::string &thumb,
+                std::function<void(bool ok)> landed = std::function<void(bool)>(),
+                GsLoadQueue::Stage stage = GsLoadQueue::Stage())
+{
+	if (!g_gs_ready) {
+		return false;
+	}
+	g_loads.Load(
+	    g_gs, path,
+	    [title, thumb, landed](const GsLoadOutcome &o) {
+		    if (o.ok) {
+			    frame_loaded_scene(o.path, title, thumb);
+		    } else {
+			    LOGE("could not load %s: %s", o.requested.c_str(), o.error.c_str());
+			    if (!g_gs.hasScene()) {
+				    g_scene_loaded.store(false, std::memory_order_relaxed);
+				    g_scene_title.clear();
+				    g_scene_rig_available = false;
+				    g_camera_rig_active = false;
+				    gsbrowser::request_show();  // nothing to look at: back to the Library
+			    }
+			    show_toast("Could not open " + title, 3000);
+		    }
+		    if (landed) landed(o.ok);
+	    },
+	    std::move(stage));
 	return true;
 }
 
-// A bundled scene by asset name (a Library pick, or the start-up sample).
+// A bundled scene by asset name (a Library pick, or the start-up sample): the worker
+// copies it out of the APK into app-private storage, then reads it.
 bool
 load_asset_scene(struct android_app *app, const char *name)
 {
-	std::string path;
-	if (!g_gs_ready || !stage_asset(app, name, path)) {
+	if (!g_gs_ready) {
 		return false;
 	}
 	std::string title = name;  // the Library's caption for a bundled sample
 	for (const gsbrowser::SampleSplat &sample : gsbrowser::kSampleSplats) {
 		if (std::strcmp(sample.file, name) == 0 && sample.title != nullptr) title = sample.title;
 	}
-	return load_scene_path(path, title, std::string());
+	AAssetManager *mgr = app->activity->assetManager;
+	const std::string asset = name;
+	const std::string path = std::string(app->activity->internalDataPath) + "/" + name;
+	return load_scene_path(path, title, std::string(), std::function<void(bool)>(),
+	                       [mgr, asset](std::string &out, const std::atomic<bool> &cancel) {
+		                       return stage_asset(mgr, asset, out, cancel);
+	                       });
 }
 
 // The chrome's Object | Scene switch: a scene the waterfall framed with the
@@ -1838,7 +1881,7 @@ gsbrowser::ViewerState
 build_viewer_state(float hud_w, float hud_h)
 {
 	gsbrowser::ViewerState v;
-	v.title = g_scene_title;
+	v.title = g_scene_loaded.load(std::memory_order_relaxed) ? g_scene_title : std::string();  // none while a load replaces it
 	v.library = gsbrowser::available();
 	v.touch = true;
 	bool any3d = false, requestable3d = false;
@@ -1900,6 +1943,10 @@ build_viewer_state(float hud_w, float hud_h)
 			v.toast = g_capture_chip;
 			v.toast_alpha = left < 250 ? (float)left / 250.0f : 1.0f;
 		}
+	}
+	if (g_loads.ShowLoading()) {  // a load taking a while: say so where the toasts go
+		v.toast = "Loading...";
+		v.toast_alpha = 1.0f;
 	}
 	v.views = g_viewpoints.nav.Names();
 	v.view_rigs = g_viewpoints.rigLabels;
@@ -2682,6 +2729,11 @@ render_frame()
 void
 destroy_all()
 {
+	// A load still being read is dropped, not waited for (gs_load_queue.h): the worker
+	// owns only its own copy, and frees it when the parse lets it stop. An upload in
+	// flight goes with the renderer (cleanup).
+	if (g_gs_ready) g_loads.Cancel(g_gs);
+	g_loads.Shutdown(100);
 	if (g_vk_device != VK_NULL_HANDLE) {
 		vkDeviceWaitIdle(g_vk_device);
 	}
@@ -3276,10 +3328,20 @@ android_main(struct android_app *app)
 					}
 					if (!path.empty()) {
 						const size_t slash = path.find_last_of('/');
-						if (load_scene_path(path, slash == std::string::npos ? path : path.substr(slash + 1), thumb)) {
-							gsbrowser::request_back();  // a scene opened from the Library's "Other files..."
-						}
+						load_scene_path(path, slash == std::string::npos ? path : path.substr(slash + 1), thumb,
+						                [](bool ok) {
+							                // A scene opened from the Library's "Other files...".
+							                if (ok) gsbrowser::request_back();
+						                });
 					}
+				}
+				// A scene loading in the background uploads a piece, or is swapped in (its
+				// `done` runs here). Also while the session is not running: the device lives.
+				if (g_gs_ready) {
+					g_loads.Pump(g_gs);
+					// The memory rule freed the old scene for room: nothing to draw until
+					// the new one lands (the backdrop and "Loading..." show).
+					if (!g_gs.hasScene()) g_scene_loaded.store(false, std::memory_order_relaxed);
 				}
 				// The Library shows flat (or in 3D, its grid switch on): borrow that
 				// mode while it shows, hand the old one back on close.

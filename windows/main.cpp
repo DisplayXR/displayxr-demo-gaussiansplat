@@ -27,6 +27,7 @@
 #include "xr_session.h"
 #include "gs_renderer_select.h"   // GsActiveRenderer = GsAutoRenderer: compute or graphics, chosen from the GPU at init
 #include "gs_scene_loader.h"
+#include "gs_load_queue.h"        // GsLoadQueue — scenes load on a worker; the upload is spread over frames
 #include "gs_camera_rig.h"
 #include "gs_rest_anchor.h"  // the rig's rest anchor, relative to the canvas (#162)
 #include "gs_scene_fit.h"  // GsCameraRig / GsRigFlags — the photo-lifted rig
@@ -290,6 +291,13 @@ static bool           g_toastReady = false;
 static std::vector<XrSwapchainImageVulkanKHR> g_toastSwapImages;
 static std::string g_loadedFileName;
 static std::mutex g_sceneMutex;
+// Scenes load in the background (gs_load_queue.h): the scene on screen stays, and
+// usable, until the new one is ready. Load() before the render thread starts (the
+// startup scene) or on it; Pump() on the render thread between frames, under
+// g_sceneMutex. g_loadingShown is what the chrome reads (no lock).
+static GsLoadQueue g_loads;
+static std::atomic<bool> g_loadingShown{false};
+static std::atomic<bool> g_loaderEnded{true};  // the render thread's Shutdown() result
 
 // Fallback vHeight when no scene is loaded or auto-fit hits a degenerate
 // extent. Matches macOS demo's kDefaultVirtualDisplayHeightM (1.5m).
@@ -1361,10 +1369,10 @@ std::string HandleAgentToolCall(XrSessionManager& xr, const std::string& toolNam
             result = "{\"error\":\"not a readable .ply/.spz/.sog scene: '" + JsonEscape(path) + "'\"}";
         } else {
             // On the render thread (same thread that drives per-frame Vulkan
-            // submits), so loadScene() is safe here — mirror the render loop's
-            // queued-load block: hold g_sceneMutex across loadScene + auto-fit.
+            // submits), so loading here is safe; the agent waits for it (a load in
+            // the background is dropped). Hold g_sceneMutex across the load + auto-fit.
             std::lock_guard<std::mutex> lock(g_sceneMutex);
-            if (!g_gsRenderer.loadScene(path.c_str())) {
+            if (!g_loads.LoadNow(g_gsRenderer, path)) {
                 ok = false;
                 const std::string why = g_gsRenderer.lastLoadError();
                 result = "{\"error\":\"failed to load '" + JsonEscape(path) + "' (" +
@@ -1575,10 +1583,47 @@ static void ToggleFullscreen(HWND hwnd) {
 // common/atlas_capture* — see dxr_capture::MakeCaptureAtlasPrefix /
 // TriggerCaptureFlash / PostFlashRequest.
 
-// Load a scene on the CALLING thread. Only valid before the render thread
-// starts (the startup path); every later load must go through QueueSceneLoad,
-// because GsRenderer::loadScene submits on the graphics queue that the render
-// thread otherwise owns exclusively.
+// Load `path` in the background (gs_load_queue.h). Once it is on screen (render
+// thread, under g_sceneMutex): the title, the framing, Recent (`recent`) and the
+// thumbnail, in the order a load always had; a scene that arrived while the Library
+// shows replaces it (`backFromLibrary`). A failure keeps the old scene and says why in
+// the toast, plus the modal box for a file the user picked (`box`). Called before the
+// render thread starts (the startup scene) or on it.
+static void StartSceneLoad(HWND hwnd, const std::string& path, bool recent, bool backFromLibrary, bool box) {
+    g_loads.Load(g_gsRenderer, path, [hwnd, path, recent, backFromLibrary, box](const GsLoadOutcome& o) {
+        if (o.ok) {
+            g_loadedFileName = GetPlyFilename(path);
+            LOG_INFO("Scene loaded: %s (%s, %u gaussians)", g_loadedFileName.c_str(),
+                     GetPlyFileSize(path).c_str(), g_gsRenderer.gaussianCount());
+            ApplyRigForLoadedScene_locked();
+            if (recent) gsbrowser::note_opened(path);  // the Library's Recent
+            // A scene arrived some other way (a drop, "Other files...", a
+            // forwarded launch) while the Library shows: show the scene.
+            if (backFromLibrary && gsbrowser::showing()) gsbrowser::request_back();
+            return;
+        }
+        // The window STAYS UP. A bad file is a message, not an exit and not a
+        // crash — in transparent mode the toast is the only chrome there is, so
+        // it carries the reason (which names the SPZ version for an .spz).
+        const std::string& why = o.error;
+        LOG_ERROR("Failed to load scene: %s - %s", path.c_str(),
+                  why.empty() ? "corrupt or unsupported" : why.c_str());
+        ToastF("Can't open %s - %s", GetPlyFilename(path).c_str(),
+               why.empty() ? "corrupt or unsupported" : why.c_str());
+        // The load had freed the old scene for room (gs_scene_prepare.h): back to the Library.
+        if (!g_gsRenderer.hasScene()) gsbrowser::request_show();
+        // A modal box stops the render thread (this runs on it) and is
+        // invisible-by-design in transparent mode.
+        if (box && !g_transparentBg.load() && !LaunchQuiet()) {
+            MessageBoxA(hwnd, ("Failed to load scene file.\n" +
+                               (why.empty() ? std::string("The file may be corrupt or unsupported.") : why)).c_str(),
+                        "Load Error", MB_OK | MB_ICONERROR);
+        }
+    });
+}
+
+// The startup scene (before the render thread starts): checked here, then read in the
+// background like every other load; the render thread swaps it in.
 static bool LoadSceneAtStartup(const std::string& path, const char* why) {
     if (!PathFileExistsA(path.c_str())) {
         LOG_WARN("%s: no file at %s", why, path.c_str());
@@ -1586,20 +1631,8 @@ static bool LoadSceneAtStartup(const std::string& path, const char* why) {
     }
     if (!ValidateSceneFile(path)) return false;
     LOG_INFO("%s: %s", why, path.c_str());
-    std::lock_guard<std::mutex> lock(g_sceneMutex);
-    if (g_gsRenderer.loadScene(path.c_str())) {
-        g_loadedFileName = GetPlyFilename(path);
-        LOG_INFO("Loaded %s (%s, %u gaussians)", g_loadedFileName.c_str(),
-                 GetPlyFileSize(path).c_str(), g_gsRenderer.gaussianCount());
-        ApplyRigForLoadedScene_locked();
-        return true;
-    }
-    const std::string reason = g_gsRenderer.lastLoadError();
-    LOG_WARN("%s: load failed for %s - %s", why, path.c_str(),
-             reason.empty() ? "corrupt or unsupported" : reason.c_str());
-    ToastF("Can't open %s - %s", GetPlyFilename(path).c_str(),
-           reason.empty() ? "corrupt or unsupported" : reason.c_str());
-    return false;
+    StartSceneLoad(nullptr, path, /*recent=*/false, /*backFromLibrary=*/false, /*box=*/false);
+    return true;
 }
 
 // Attempt to auto-load butterfly.spz from next to the exe.
@@ -2794,8 +2827,8 @@ static gsbrowser::ViewerState BuildViewerState(const XrSessionManager* xr, const
     bool haveScene = false;
     {
         std::lock_guard<std::mutex> lock(g_sceneMutex);
-        v.title = g_loadedFileName;
         haveScene = g_gsRenderer.hasScene();
+        if (haveScene) v.title = g_loadedFileName;  // none while a load replaces it
     }
     v.library = IsStandaloneSession(xr) && gsbrowser::available();
     v.mac_keys = false;
@@ -2841,6 +2874,10 @@ static gsbrowser::ViewerState BuildViewerState(const XrSessionManager* xr, const
         if (g_toast.Snapshot(text, alpha)) {
             v.toast = ChromeUtf8(text);
             v.toast_alpha = alpha;
+        }
+        if (g_loadingShown.load()) {  // a load taking a while: say so where the toasts go
+            v.toast = "Loading...";
+            v.toast_alpha = 1.0f;
         }
     }
     return v;
@@ -3083,35 +3120,16 @@ static void RenderThreadFunc(
                 LOG_INFO("Loading 3DGS scene: %s", path.c_str());
                 std::lock_guard<std::mutex> lock(g_sceneMutex);
                 const bool fromDownload = g_pendingLoadIsDownload.exchange(false);
-                if (g_gsRenderer.loadScene(path.c_str())) {
-                    g_loadedFileName = GetPlyFilename(path);
-                    LOG_INFO("Scene loaded: %s (%s, %u gaussians)", g_loadedFileName.c_str(),
-                        GetPlyFileSize(path).c_str(), g_gsRenderer.gaussianCount());
-                    ApplyRigForLoadedScene_locked();
-                    if (!fromDownload) gsbrowser::note_opened(path);  // the Library's Recent
-                    // A scene arrived some other way (a drop, "Other files...", a
-                    // forwarded launch) while the Library shows: show the scene.
-                    if (gsbrowser::showing()) gsbrowser::request_back();
-                } else {
-                    // The window STAYS UP. A bad file is a message, not an
-                    // exit and not a crash — in transparent mode the toast is
-                    // the only chrome there is, so it carries the reason
-                    // (which names the SPZ version for an .spz).
-                    const std::string why = g_gsRenderer.lastLoadError();
-                    LOG_ERROR("Failed to load scene: %s - %s", path.c_str(),
-                              why.empty() ? "corrupt or unsupported" : why.c_str());
-                    ToastF("Can't open %s - %s", GetPlyFilename(path).c_str(),
-                           why.empty() ? "corrupt or unsupported" : why.c_str());
-                    // A modal box would freeze the render thread (it IS this
-                    // thread) and is invisible-by-design in transparent mode.
-                    if (!g_transparentBg.load() && !LaunchQuiet()) {
-                        MessageBoxA(hwnd, ("Failed to load scene file.\n" +
-                                           (why.empty() ? std::string("The file may be corrupt or unsupported.")
-                                                        : why)).c_str(),
-                            "Load Error", MB_OK | MB_ICONERROR);
-                    }
-                }
+                // In the background: the scene on screen stays until this one lands.
+                StartSceneLoad(hwnd, path, /*recent=*/!fromDownload, /*backFromLibrary=*/true, /*box=*/true);
             }
+        }
+        // A scene loading in the background uploads a piece, or is swapped in (and
+        // its `done` runs). Here, before this frame's scene is read.
+        {
+            std::lock_guard<std::mutex> lock(g_sceneMutex);
+            g_loads.Pump(g_gsRenderer);
+            g_loadingShown.store(g_loads.ShowLoading() && !g_transparentBg.load());
         }
 
         // A WM_COPYDATA re-launch that changed only the pose/margin, with no
@@ -5173,6 +5191,14 @@ static void RenderThreadFunc(
         PostMessage(hwnd, WM_CLOSE, 0, 0);
     }
 
+    // A load still being read is not waited for (gs_load_queue.h); an upload in
+    // flight is dropped here, on the thread that owns the queue.
+    {
+        std::lock_guard<std::mutex> lock(g_sceneMutex);
+        g_loads.Cancel(g_gsRenderer);
+    }
+    g_loaderEnded.store(g_loads.Shutdown(200));
+
     LOG_INFO("[RenderThread] Exiting");
 }
 
@@ -5939,5 +5965,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     LOG_INFO("Application shutdown complete");
     ShutdownLogging();
 
+    // A parse still running on the loader's worker: end without static destructors.
+    if (!g_loaderEnded.load()) GsQuitWithoutWaiting(0);
     return 0;
 }

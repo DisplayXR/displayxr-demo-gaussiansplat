@@ -119,6 +119,7 @@
 #pragma push_macro("None")
 #undef None
 #include "gs_renderer_select.h"   // GsActiveRenderer (GS_RENDERER in linux/CMakeLists.txt)
+#include "gs_load_queue.h"        // GsLoadQueue — scenes load on a worker; the upload is spread over frames
 #include "gs_camera_rig.h"        // GsCameraRig / GsRigFlags — the photo-lifted rig
 #include "gs_viewpoints.h"        // extras.displayxr.views: stepping + the move between views
 #include "gs_rest_anchor.h"       // the rig's rest anchor, relative to the canvas (#162)
@@ -1610,30 +1611,41 @@ static std::string BaseName(const std::string& path) {
     return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
+// Scenes load in the background (gs_load_queue.h): the scene on screen stays, and
+// usable, until the new one is ready. Pumped between frames.
+static GsLoadQueue g_loads;
+
 //! Load a scene from disk and frame it — the one path every way of opening a
-//! scene takes (startup, Ctrl+O's dialog, the Library, a --src download).
-//! `title`: the chrome's title ("" = the file name). `recent`: list it in the
-//! Library's Recent.
-static bool LoadScenePath(const std::string& path, const std::string& title, bool recent) {
+//! scene takes (startup, Ctrl+O's dialog, the Library, a --src download). In the
+//! background: once it is on screen, the title, the framing, the capture chip and
+//! Recent follow, in the order a load always had. `title`: the chrome's title ("" =
+//! the file name). `recent`: list it in the Library's Recent. A failure keeps the
+//! old scene, says so in the toast, and calls `onFail` (if any).
+static void LoadScenePath(const std::string& path, const std::string& title, bool recent,
+                          void (*onFail)(const std::string&) = nullptr) {
     LOG_INFO("Loading scene: %s", path.c_str());
-    if (!g_gsRenderer.loadScene(path.c_str())) {
-        LOG_WARN("Load failed for %s", path.c_str());
-        ShowToast("Could not open %s", BaseName(path).c_str());
-        return false;
-    }
-    LOG_INFO("Loaded %s (%u gaussians)", path.c_str(), g_gsRenderer.gaussianCount());
-    g_loadedFileName = title.empty() ? BaseName(path) : title;
-    g_loadedScenePath = path;
-    ApplyRigForLoadedScene();
-    // A photo-lifted scene opens with a chip naming its capture camera (the Info
-    // panel keeps it); nothing for a scene that carries no camera block.
-    const std::string chip = GsCaptureChip(g_gsRenderer.sceneCamera());
-    if (!chip.empty()) {
-        ShowToast("%s", chip.c_str());
-        g_toastUntilSec = ChromeNowSec() + 4.0;  // long enough to read
-    }
-    if (recent) gsbrowser::note_opened(path);  // the Library's Recent
-    return true;
+    g_loads.Load(g_gsRenderer, path, [path, title, recent, onFail](const GsLoadOutcome& o) {
+        if (!o.ok) {
+            LOG_WARN("Load failed for %s (%s)", path.c_str(), o.error.c_str());
+            ShowToast("Could not open %s", BaseName(path).c_str());
+            // The load had freed the old scene for room (gs_scene_prepare.h): back to the Library.
+            if (!g_gsRenderer.hasScene()) gsbrowser::request_show();
+            if (onFail) onFail(path);
+            return;
+        }
+        LOG_INFO("Loaded %s (%u gaussians)", path.c_str(), g_gsRenderer.gaussianCount());
+        g_loadedFileName = title.empty() ? BaseName(path) : title;
+        g_loadedScenePath = path;
+        ApplyRigForLoadedScene();
+        // A photo-lifted scene opens with a chip naming its capture camera (the Info
+        // panel keeps it); nothing for a scene that carries no camera block.
+        const std::string chip = GsCaptureChip(g_gsRenderer.sceneCamera());
+        if (!chip.empty()) {
+            ShowToast("%s", chip.c_str());
+            g_toastUntilSec = ChromeNowSec() + 4.0;  // long enough to read
+        }
+        if (recent) gsbrowser::note_opened(path);  // the Library's Recent
+    });
 }
 
 // Non-blocking zenity file-selection: fork/exec with a pipe, polled every
@@ -1789,7 +1801,8 @@ static void PollSrcFetch() {
         path.swap(g_fetchPath);
     }
     // Not listed in Recent: the cache path is the downloader's, not the user's file.
-    if (!LoadScenePath(path, g_fetchTitle, /*recent=*/false)) LOG_ERROR("--src: load failed for %s", path.c_str());
+    LoadScenePath(path, g_fetchTitle, /*recent=*/false,
+                  [](const std::string& p) { LOG_ERROR("--src: load failed for %s", p.c_str()); });
 }
 
 //! Monotonic seconds. The turntable's idle gate is a duration, so a steady
@@ -2278,7 +2291,7 @@ static float ChromeUiScale(const AppXrSession& xr) {
 
 static gsbrowser::ViewerState BuildViewerState(const AppXrSession& xr, uint32_t hudW, uint32_t hudH) {
     gsbrowser::ViewerState v;
-    v.title = g_loadedFileName;
+    v.title = g_gsRenderer.hasScene() ? g_loadedFileName : std::string();  // none while a load replaces it
     v.library = IsStandaloneSession(xr) && gsbrowser::available();
     bool any3D = false, requestable3D = false;
     for (uint32_t i = 0; i < xr.renderingModeCount; i++) {
@@ -2333,6 +2346,10 @@ static gsbrowser::ViewerState BuildViewerState(const AppXrSession& xr, uint32_t 
     v.view_rig_now = GsRigLabel(camRig ? GsRigKind::Camera : GsRigKind::Display);
     v.toast = g_toastText;
     v.toast_alpha = ToastAlpha();
+    if (g_loads.ShowLoading() && !g_transparentBg) {  // a load taking a while: say so where the toasts go
+        v.toast = "Loading...";
+        v.toast_alpha = 1.0f;
+    }
     return v;
 }
 
@@ -2677,20 +2694,19 @@ int main(int argc, char** argv) {
       if (!cliScenePath.empty()) scene = cliScenePath;
       // A scene named on the command line goes to Recent; the bundled sample is
       // already in Samples.
-      if (LoadScenePath(scene, std::string(), /*recent=*/!cliScenePath.empty())) {
-          // Loaded and framed.
-      } else {
+      // In the background, like every load; framed once it is on screen.
+      LoadScenePath(scene, std::string(), /*recent=*/!cliScenePath.empty(), [](const std::string& p) {
 #if defined(GS_RENDERER_COMPUTE)
           // Debug-scene fallback exists only on the compute renderer (GsRenderer).
-          LOG_WARN("No scene at %s — loading debug splat", scene.c_str());
-          g_gsRenderer.loadDebugScene(0.0f, 0.0f, 0.0f, 0.1f);
+          LOG_WARN("No scene at %s — loading debug splat", p.c_str());
+          if (!g_gsRenderer.hasScene()) g_gsRenderer.loadDebugScene(0.0f, 0.0f, 0.0f, 0.1f);
 #else
           // Graphics renderer (GsAdrenoRenderer, the Linux default) has no
           // loadDebugScene — it renders from a loaded .spz/.ply only.
           LOG_ERROR("No scene at %s and the graphics renderer has no debug-scene "
-                    "fallback — pass a .spz/.ply path or bundle butterfly.spz", scene.c_str());
+                    "fallback — pass a .spz/.ply path or bundle butterfly.spz", p.c_str());
 #endif
-      } }
+      }); }
 
     g_cursorAdopt.setup(g_cursor, g_gsRenderer.rayCaster(), xr.cursorDepthSpecVersion);
     g_cursor.onDepthCursorShownChanged([](bool shown) {
@@ -3598,6 +3614,9 @@ int main(int argc, char** argv) {
             if (endResult == XR_ERROR_LAYER_INVALID) gsbrowser::disable();
             else gsbrowser::report_frame(XR_SUCCEEDED(endResult));
         }
+        // Between frames: a scene loading in the background uploads a piece, or is
+        // swapped in (and its `done` runs: the framing, Recent, the thumbnail's arming).
+        g_loads.Pump(g_gsRenderer);
         // The Library's picture of a just-opened user scene, once it has settled: two
         // views offscreen, opaque, with the backdrop on the display rig.
         if (g_gsRenderer.hasScene()) {
@@ -3615,6 +3634,9 @@ int main(int argc, char** argv) {
     }
 
     LOG_INFO("Shutting down");
+    // A load still being read is not waited for (gs_load_queue.h).
+    g_loads.Cancel(g_gsRenderer);
+    const bool loaderEnded = g_loads.Shutdown(200);
     if (xr.session) xrRequestExitSession(xr.session);
     vkDeviceWaitIdle(vkDevice);
     ClickthroughDestroy(vkDevice);
@@ -3627,5 +3649,6 @@ int main(int argc, char** argv) {
     vkDestroyInstance(vkInstance, nullptr);
     g_cursor.enable(0);   // restores the OS cursor while the window still exists
     g_window.destroy();   // LAST: the runtime's VkSurfaceKHR borrowed this connection
+    if (!loaderEnded) GsQuitWithoutWaiting(0);
     return 0;
 }

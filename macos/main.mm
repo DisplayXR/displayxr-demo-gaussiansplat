@@ -66,6 +66,7 @@
 #include "camera3d_view.h"
 #include "gs_renderer_select.h"   // GsActiveRenderer = graphics on Apple Silicon (default)
 #include "gs_scene_loader.h"
+#include "gs_load_queue.h"        // GsLoadQueue — scenes load on a worker; the upload is spread over frames
 #include "gs_camera_rig.h"       // GsCameraRig / GsRigFlags — the photo-lifted rig
 #include <openxr/XR_DXR_view_rig.h>
 #include "gs_viewpoints.h"       // extras.displayxr.views: stepping + the move between views
@@ -665,6 +666,39 @@ static void ShowToast(const char *fmt, ...);   // below: the chrome draws it
 static gsbrowser::DesktopPlaces g_places;
 // The Library's picture of a user scene, made the first time it opens (gs_thumbnail.h).
 static GsThumbnailMaker g_thumb;
+// Scenes load in the background (gs_load_queue.h): the scene on screen stays, and
+// usable, until the new one is ready. Pumped between frames.
+static GsLoadQueue g_loads;
+static bool DeterministicLoadRequested();  // below
+// Load `path` (a user's file, or the bundled sample) without stopping the frame loop.
+// Once it is on screen: the title, the framing, Recent (`recent`) and the thumbnail, in
+// the order a load always had. A failure keeps the old scene and calls `onFail`.
+// Capture and probe runs load at once instead, as before.
+static void StartSceneLoad(const std::string &path, bool recent, void (*onFail)(const std::string &)) {
+    auto landed = [path, recent, onFail](bool ok, const std::string &why) {
+        if (ok) {
+            g_loadedFileName = GetPlyFilename(path);
+            LOG_INFO("Scene loaded: %s (%s)", g_loadedFileName.c_str(), GetPlyFileSize(path).c_str());
+            ApplyRigForLoadedScene();
+            if (recent) gsbrowser::note_opened(path);  // the Library's Recent
+        } else {
+            LOG_ERROR("Failed to load scene: %s (%s)", path.c_str(), why.c_str());
+            if (onFail) onFail(path);
+        }
+    };
+    if (DeterministicLoadRequested()) {
+        const bool ok = g_loads.LoadNow(g_gsRenderer, path);
+        landed(ok, g_gsRenderer.lastLoadError());
+        return;
+    }
+    g_loads.Load(g_gsRenderer, path, [landed](const GsLoadOutcome &o) { landed(o.ok, o.error); });
+}
+// The failure message of a load the user asked for: the old scene stays.
+static void ToastCouldNotOpen(const std::string &path) {
+    ShowToast("Could not open %s", GetPlyFilename(path).c_str());
+    // The load had freed the old scene for room (gs_scene_prepare.h): back to the Library.
+    if (!g_gsRenderer.hasScene()) gsbrowser::request_show();
+}
 
 // Window point (bottom-up, the view's) -> HUD pixels (top-down).
 static bool BrowserPointFromView(NSView *view, NSPoint inWindow, float &x, float &y) {
@@ -728,19 +762,8 @@ static void OpenLoadDialog() {
                 std::string pathStr(path);
                 if (ValidateSceneFile(pathStr)) {
                     LOG_INFO("Loading 3DGS scene: %s", path);
-                    if (g_gsRenderer.loadScene(path)) {
-                        g_loadedFileName = GetPlyFilename(pathStr);
-                        LOG_INFO("Scene loaded: %s (%s)", g_loadedFileName.c_str(),
-                            GetPlyFileSize(pathStr).c_str());
-                        ApplyRigForLoadedScene();
-                        gsbrowser::note_opened(pathStr);  // the Library's Recent
-                    } else {
-                        LOG_ERROR("Failed to load scene: %s", path);
-                        NSAlert *alert = [[NSAlert alloc] init];
-                        [alert setMessageText:@"Failed to load scene file"];
-                        [alert setInformativeText:@"The file may be corrupt or unsupported."];
-                        [alert runModal];
-                    }
+                    // In the background; a failure says so in the toast (the old scene stays).
+                    StartSceneLoad(pathStr, true, ToastCouldNotOpen);
                 }
             }
         }
@@ -1600,7 +1623,7 @@ static void HandleMcpToolCall(AppXrSession& xr, const XrEventDataMCPToolCallDXR*
         } else if (!ValidateSceneFile(path)) {
             ok = XR_FALSE;
             result = "{\"error\":\"not a readable .ply/.spz/.sog scene: '" + JsonEscape(path) + "'\"}";
-        } else if (!g_gsRenderer.loadScene(path.c_str())) {
+        } else if (!g_loads.LoadNow(g_gsRenderer, path)) {  // the agent waits for it
             ok = XR_FALSE;
             result = "{\"error\":\"failed to load '" + JsonEscape(path) + "' (corrupt or unsupported)\"}";
         } else {
@@ -2837,13 +2860,21 @@ static void TryAutoLoadBundledScene() {
     }
     if (!ValidateSceneFile(path)) return;
     LOG_INFO("Auto-loading scene: %s", path.c_str());
-    if (g_gsRenderer.loadScene(path.c_str())) {
-        g_loadedFileName = GetPlyFilename(path);
-        LOG_INFO("Loaded %s (%s)", g_loadedFileName.c_str(), GetPlyFileSize(path).c_str());
-        ApplyRigForLoadedScene();
-    } else {
-        LOG_WARN("Auto-load failed for %s", path.c_str());
-    }
+    StartSceneLoad(path, false, [](const std::string &p) { LOG_WARN("Auto-load failed for %s", p.c_str()); });
+}
+
+// Capture and probe runs (DXR_GS_CAPTURE_FRAME, DXR_GS_VIEW_PROBE, ...) count frames, so
+// their loads finish before the next frame, as before. DXR_GS_BACKGROUND_LOAD=1 loads in
+// the background anyway (a test aid: interaction during a load, on a script).
+static bool DeterministicLoadRequested() {
+    static const int v = [] {
+        if (const char* e = getenv("DXR_GS_BACKGROUND_LOAD"); e && e[0]) return e[0] == '0' ? 1 : 0;
+        for (const char* n : {"DXR_GS_CAPTURE_FRAME", "DXR_GS_VIEW_PROBE", "DXR_GS_FOCUS_PROBE", "DXR_GS_CHIP_PROBE",
+                              "DXR_GS_DUMP"})
+            if (const char* e = getenv(n); e && e[0]) return 1;
+        return 0;
+    }();
+    return v != 0;
 }
 
 // ============================================================================
@@ -2862,7 +2893,7 @@ static bool IsStandaloneSession(const AppXrSession& xr) {
 
 static gsbrowser::ViewerState BuildViewerState(const AppXrSession& xr) {
     gsbrowser::ViewerState v;
-    v.title = g_loadedFileName;
+    v.title = g_gsRenderer.hasScene() ? g_loadedFileName : std::string();  // none while a load replaces it
     v.library = IsStandaloneSession(xr) && gsbrowser::available();
     v.mac_keys = true;
     bool any3D = false, requestable3D = false;
@@ -2895,6 +2926,10 @@ static gsbrowser::ViewerState BuildViewerState(const AppXrSession& xr) {
     v.view_rig_now = GsRigLabel(camRig ? GsRigKind::Camera : GsRigKind::Display);
     v.toast = g_toastText;
     v.toast_alpha = ToastAlpha();
+    if (g_loads.ShowLoading() && !g_transparentBg) {  // a load taking a while: say so where the toasts go
+        v.toast = "Loading...";
+        v.toast_alpha = 1.0f;
+    }
     return v;
 }
 
@@ -3515,11 +3550,7 @@ int main(int argc, char** argv) {
             g_input.pendingLoadPath.clear();
             if (ValidateSceneFile(p)) {
                 LOG_INFO("Loading dropped scene: %s", p.c_str());
-                if (g_gsRenderer.loadScene(p.c_str())) {
-                    g_loadedFileName = GetPlyFilename(p);
-                    ApplyRigForLoadedScene();
-                    gsbrowser::note_opened(p);  // the Library's Recent
-                }
+                StartSceneLoad(p, true, ToastCouldNotOpen);
             }
         }
 
@@ -4636,6 +4667,9 @@ int main(int argc, char** argv) {
                     else gsbrowser::report_frame(XR_SUCCEEDED(endResult));
                 }
             }
+            // Between frames: a scene loading in the background uploads a piece, or is
+            // swapped in (and its `done` runs: the framing, Recent, the thumbnail's arming).
+            g_loads.Pump(g_gsRenderer);
             // The Library's picture of a just-opened user scene, once it has settled:
             // two views offscreen, opaque, with the backdrop on the display rig.
             if (g_gsRenderer.hasScene()) {
@@ -4750,6 +4784,9 @@ int main(int argc, char** argv) {
     }
 
     LOG_INFO("=== Shutting down ===");
+    // A load still being read is not waited for (gs_load_queue.h).
+    g_loads.Cancel(g_gsRenderer);
+    const bool loaderEnded = g_loads.Shutdown(200);
     gsbrowser::hud_destroy();  // its swapchain and Vulkan objects, while the session and device live
     g_thumb.shutdown();        // finishes a pending write; its Vulkan objects, while the device lives
     g_gsRenderer.cleanup();
@@ -4764,5 +4801,6 @@ int main(int argc, char** argv) {
         LOG_WARN("Vulkan cleanup exception (ignored): %s", e.what());
     }
     LOG_INFO("Application shutdown complete");
+    if (!loaderEnded) GsQuitWithoutWaiting(0);
     return 0;
 }

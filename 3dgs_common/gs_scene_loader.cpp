@@ -23,6 +23,22 @@
 #include <new>
 #include <stdexcept>
 
+namespace {
+thread_local const std::atomic<bool>* t_loadCancel = nullptr;
+}  // namespace
+
+GsLoadCancelScope::GsLoadCancelScope(const std::atomic<bool>* cancel) : prev_(t_loadCancel)
+{
+    t_loadCancel = cancel;
+}
+
+GsLoadCancelScope::~GsLoadCancelScope() { t_loadCancel = prev_; }
+
+bool GsLoadCancelled()
+{
+    return t_loadCancel != nullptr && t_loadCancel->load(std::memory_order_relaxed);
+}
+
 // On-disk PLY vertex: 62 floats = 248 bytes
 struct PlyVertexStorage {
     float x, y, z;           // position (3)
@@ -790,20 +806,33 @@ bool ParsePlyFileImpl(const std::string& path, std::vector<GsVertex>& vertices,
 
     if (fast) {
         // The standard 62-float little-endian layout is read straight into
-        // PlyVertexStorage in one go.
-        std::vector<PlyVertexStorage> storage(count);
-        file.read(reinterpret_cast<char*>(storage.data()), (std::streamsize)needed);
-        if (!file) {
-            error = "failed to read vertex data (expected " + std::to_string(needed) + " bytes)";
-            return false;
+        // PlyVertexStorage, a block of records at a time (a cancelled load stops
+        // between blocks, and the file is never held twice in memory).
+        const size_t chunk = (std::min)(count, (size_t)65536);
+        std::vector<PlyVertexStorage> storage(chunk);
+        for (size_t base = 0; base < count; base += chunk) {
+            if (GsLoadCancelled()) {
+                error = "cancelled";
+                return false;
+            }
+            const size_t n = (std::min)(chunk, count - base);
+            file.read(reinterpret_cast<char*>(storage.data()), (std::streamsize)(n * sizeof(PlyVertexStorage)));
+            if (!file) {
+                error = "failed to read vertex data (expected " + std::to_string(needed) + " bytes)";
+                return false;
+            }
+            for (size_t i = 0; i < n; i++) ConvertPlyVertex(storage[i], vertices[base + i]);
         }
-        for (size_t i = 0; i < count; i++) ConvertPlyVertex(storage[i], vertices[i]);
     } else if (!ascii) {
         // Any other binary layout: raw records in chunks, unpacked by name.
         const size_t chunk = (std::min)(count, (size_t)65536);
         std::vector<unsigned char> raw(chunk * layout.stride);
         PlyVertexStorage s;
         for (size_t base = 0; base < count; base += chunk) {
+            if (GsLoadCancelled()) {
+                error = "cancelled";
+                return false;
+            }
             const size_t n = (std::min)(chunk, count - base);
             file.read(reinterpret_cast<char*>(raw.data()), (std::streamsize)(n * layout.stride));
             if (!file) {
@@ -830,6 +859,10 @@ bool ParsePlyFileImpl(const std::string& path, std::vector<GsVertex>& vertices,
         bool tooLong = false;
         PlyVertexStorage s;
         for (size_t i = 0; i < count; i++) {
+            if ((i & 0xFFFF) == 0 && GsLoadCancelled()) {
+                error = "cancelled";
+                return false;
+            }
             for (size_t p = 0; p < vals.size(); p++) {
                 double d = 0.0;
                 if (!asciiReader->Next(tok, tooLong)) {

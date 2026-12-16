@@ -210,6 +210,11 @@ bool ParseSpzFile(const std::string& path, std::vector<GsVertex>& vertices, SpzF
         return false;
     }
 
+    if (GsLoadCancelled()) {
+        fi.error = "cancelled";
+        return false;
+    }
+
     // Pick the buffer to hand to spz (see the file header comment for the four
     // container shapes). Default: the file exactly as it sits on disk.
     const uint8_t* payload = file.data();
@@ -256,6 +261,10 @@ bool ParseSpzFile(const std::string& path, std::vector<GsVertex>& vertices, SpzF
     } catch (...) {
         fi.error = "spz loader threw an unknown exception";
         fprintf(stderr, "ParseSpzFile: %s — %s\n", path.c_str(), fi.error.c_str());
+        return false;
+    }
+    if (GsLoadCancelled()) {
+        fi.error = "cancelled";
         return false;
     }
 

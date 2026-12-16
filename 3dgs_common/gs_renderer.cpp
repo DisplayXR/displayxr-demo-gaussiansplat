@@ -528,9 +528,11 @@ bool GsRenderer::createBuffers()
         }
     };
 
-    // Vertex data (uploaded via staging)
-    makeBuffer(vertexBuffer_, "vertex buffer",
-        (VkDeviceSize)N * 240, ssboUsage, devLocal);
+    // Vertex data (uploaded via staging). An adopted scene brings its own, already
+    // uploaded (commitAdopt).
+    if (vertexBuffer_.buffer == VK_NULL_HANDLE)
+        makeBuffer(vertexBuffer_, "vertex buffer",
+            (VkDeviceSize)N * 240, ssboUsage, devLocal);
 
     // Cov3D (written by precomp_cov3d)
     makeBuffer(cov3DBuffer_, "cov3D buffer",
@@ -840,64 +842,57 @@ bool GsRenderer::loadScene(const char* plyPath)
         fprintf(stderr, "GsRenderer: not initialized\n");
         return false;
     }
-
-    // Clean up previous scene if any
-    cleanupScene();
-    lastLoadError_.clear();
-
-    // Auto-detect format by extension and parse scene file
-    std::vector<GsVertex> vertices;
-    std::string scenePath(plyPath);
-    // No dot (an extensionless path) reads as no extension, i.e. a PLY.
-    const size_t dot = scenePath.find_last_of('.');
-    std::string ext = (dot == std::string::npos) ? std::string() : scenePath.substr(dot);
-    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-
-    // A parse failure is a RETURN, never an exception and never a crash: an
-    // unsupported or corrupt file must leave the window up with a message.
-    bool parseOk;
-    // The scene camera is cleared on EVERY load, before the format dispatch:
-    // only a SOG bundle carrying a `camera` block fills it, so a .ply/.spz
-    // loaded after a photo-lifted .sog must not inherit the previous file's
-    // camera and strand the viewer on the camera rig.
-    sceneCamera_ = GsSceneCamera();
-    if (ext == ".spz") {
-        SpzFileInfo info;
-        parseOk = ParseSpzFile(scenePath, vertices, &info);
-        if (!parseOk) lastLoadError_ = info.error;
-    } else if (ext == ".sog") {
-        SogFileInfo info;
-        parseOk = ParseSogFile(scenePath, vertices, &info, &sceneCamera_);
-        if (!parseOk) lastLoadError_ = info.error;
-    } else {
-        std::string plyError;
-        parseOk = ParsePlyFile(scenePath, vertices, &plyError);
-        if (!parseOk) lastLoadError_ = "not a readable PLY scene: " + plyError;
-    }
-
-    if (!parseOk || vertices.empty()) {
-        if (lastLoadError_.empty()) lastLoadError_ = "scene file contains no gaussians";
-        fprintf(stderr, "GsRenderer: failed to parse scene file: %s - %s\n",
-                plyPath, lastLoadError_.c_str());
+    std::string error;
+    std::unique_ptr<GsPreparedScene> prepared = prepareScene(plyPath, prepareConfig(), &error);
+    if (!prepared) {
+        lastLoadError_ = error;
         return false;
     }
+    if (!beginAdopt(std::move(prepared))) return false;
+    int r;
+    while ((r = adoptStep(UINT64_MAX)) == 0) {}
+    return r == 1;
+}
+
+GsPrepareConfig GsRenderer::prepareConfig() const
+{
+    GsPrepareConfig c;
+    c.kind = GsPrepareKind::Compute;
+    c.cullMinOpacity = cullMinOpacity_;
+    c.keepFraction = cullKeepFrac_;
+    return c;
+}
+
+std::unique_ptr<GsPreparedScene> GsRenderer::prepareScene(const char* plyPath, const GsPrepareConfig& config,
+                                                          std::string* errorOut)
+{
+    auto p = std::make_unique<GsPreparedScene>();
+    p->kind = GsPrepareKind::Compute;
+    p->path = plyPath ? plyPath : "";
+    std::string error;
+    if (!GsParseSceneFile(p->path, p->vertices, p->camera, error)) {
+        fprintf(stderr, "GsRenderer: failed to parse scene file: %s - %s\n", p->path.c_str(), error.c_str());
+        if (errorOut) *errorOut = error;
+        return nullptr;
+    }
+    std::vector<GsVertex>& vertices = p->vertices;
 
     // Everything the rig waterfall might want from the cloud, measured ONCE
     // while the vertices are still in hand (they go to the GPU and the CPU
     // copy is dropped) and BEFORE any decimation, so no number here moves with
     // a perf knob. See GsSceneMeasurements.
-    sceneMeasurements_ = GsMeasureScene(vertices);
+    p->measurements = GsMeasureScene(vertices);
 
     // Load-time opacity cull (perf): compact out near-transparent gaussians
     // before upload. scale_opacity[3] is the sigmoid'd opacity in [0,1]. These
     // splats expand into sort+composite fragments every eye but barely affect
     // the image — dropping them cuts the GPU-bound fragment count directly.
     // setCullMinOpacity(0) keeps the original behaviour (no cull).
-    if (cullMinOpacity_ > 0.0f && vertices.size() >= 1024) {
+    if (config.cullMinOpacity > 0.0f && vertices.size() >= 1024) {
         size_t total = vertices.size();
         size_t kept = 0;
         for (size_t i = 0; i < total; i++) {
-            if (vertices[i].scale_opacity[3] < cullMinOpacity_) continue;
+            if (vertices[i].scale_opacity[3] < config.cullMinOpacity) continue;
             vertices[kept++] = vertices[i];
         }
         if (kept >= 1) {  // never cull to empty
@@ -905,18 +900,18 @@ bool GsRenderer::loadScene(const char* plyPath)
             vertices.resize(kept);
             GS_LOGI("GsRenderer: opacity cull dropped %zu/%zu gaussians "
                     "(minOpacity=%.3f, %zu kept)",
-                    dropped, total, (double)cullMinOpacity_, kept);
+                    dropped, total, (double)config.cullMinOpacity, kept);
         }
     }
 
-    // Load-time decimation (perf): keep ~cullKeepFrac_ of the gaussians,
+    // Load-time decimation (perf): keep ~keepFraction of the gaussians,
     // hash-selected for a spatially-uniform thinning independent of file order.
     // Works on dense opaque scenes where the opacity cull drops nothing. Cuts
     // the fragment count (hence sort + composite) ~linearly with the count.
-    if (cullKeepFrac_ < 0.999f && vertices.size() >= 1024) {
+    if (config.keepFraction < 0.999f && vertices.size() >= 1024) {
         size_t total = vertices.size();
         // keep i when its hashed bucket falls under the keep threshold
-        const uint32_t thresh = (uint32_t)(cullKeepFrac_ * 65536.0f);
+        const uint32_t thresh = (uint32_t)(config.keepFraction * 65536.0f);
         size_t kept = 0;
         for (size_t i = 0; i < total; i++) {
             // cheap integer hash (Knuth multiplicative), take 16 bits
@@ -929,8 +924,12 @@ bool GsRenderer::loadScene(const char* plyPath)
             vertices.resize(kept);
             GS_LOGI("GsRenderer: decimation dropped %zu/%zu gaussians "
                     "(keepFrac=%.3f, %zu kept)",
-                    dropped, total, (double)cullKeepFrac_, kept);
+                    dropped, total, (double)config.keepFraction, kept);
         }
+    }
+    if (GsLoadCancelled()) {
+        if (errorOut) *errorOut = "cancelled";
+        return nullptr;
     }
 
     // ── Scene fit, measured HERE and nowhere else ───────────────────────────
@@ -946,26 +945,25 @@ bool GsRenderer::loadScene(const char* plyPath)
     // of GsMeasureScene, which runs BEFORE the culls precisely so the camera
     // rig's pivot does NOT move with a perf knob. Two measurements, two
     // reasons, both load-bearing.)
-    fitBounds_ = GsResolveFitBounds(vertices.data(), vertices.size(), 64u);
-    GsBackdropTint(vertices.data(), vertices.size(), backdropTint_);
+    p->fitBounds = GsResolveFitBounds(vertices.data(), vertices.size(), 64u);
+    GsBackdropTint(vertices.data(), vertices.size(), p->backdropTint);
     // This leg shipped the flood-fill, so `--fit=legacy` and `--fit=flood`
     // are the same picture here. Kept explicit so the A/B means the same
     // thing on both legs.
-    fitBoundsLegacy_ = fitBounds_;
+    p->fitBoundsLegacy = p->fitBounds;
 
-    numGaussians_ = (uint32_t)vertices.size();
-    numPrefixSumIter_ = (uint32_t)std::ceil(std::log2((double)numGaussians_));
-    if (numPrefixSumIter_ == 0) numPrefixSumIter_ = 1;
+    const uint32_t numGaussians = (uint32_t)vertices.size();
 
     // Build compact pick data for CPU raycast (20 bytes/gaussian)
-    pickData_.resize(numGaussians_);
-    for (uint32_t i = 0; i < numGaussians_; i++) {
+    std::vector<GsPickData>& pick = p->pick;
+    pick.resize(numGaussians);
+    for (uint32_t i = 0; i < numGaussians; i++) {
         const auto& v = vertices[i];
-        pickData_[i].px = v.position[0];
-        pickData_[i].py = v.position[1];
-        pickData_[i].pz = v.position[2];
-        pickData_[i].maxScale = std::max({v.scale_opacity[0], v.scale_opacity[1], v.scale_opacity[2]});
-        pickData_[i].opacity = v.scale_opacity[3];
+        pick[i].px = v.position[0];
+        pick[i].py = v.position[1];
+        pick[i].pz = v.position[2];
+        pick[i].maxScale = std::max({v.scale_opacity[0], v.scale_opacity[1], v.scale_opacity[2]});
+        pick[i].opacity = v.scale_opacity[3];
     }
 
     // Reject far-flung "floater" outlier splats from the pick set. Training
@@ -977,18 +975,18 @@ bool GsRenderer::loadScene(const char* plyPath)
     // Drop any splat lying beyond a generous margin around the robust
     // [p2, p98] per-axis core. Clean scenes keep every splat because the
     // margin comfortably exceeds their true extent. This also tightens the
-    // auto-fit bounds helpers, which share pickData_.
-    if (numGaussians_ >= 1024) {
+    // auto-fit bounds helpers, which share the pick set.
+    if (numGaussians >= 1024) {
         const float kPickOutlierMargin = 3.0f;  // × half the p2–p98 range
         float keepMin[3], keepMax[3];
-        std::vector<float> coord(numGaussians_);
+        std::vector<float> coord(numGaussians);
         for (int axis = 0; axis < 3; axis++) {
-            for (uint32_t i = 0; i < numGaussians_; i++) {
-                const auto& g = pickData_[i];
+            for (uint32_t i = 0; i < numGaussians; i++) {
+                const auto& g = pick[i];
                 coord[i] = (axis == 0) ? g.px : (axis == 1) ? g.py : g.pz;
             }
-            size_t loIdx = (size_t)(0.02f * (float)(numGaussians_ - 1));
-            size_t hiIdx = (size_t)(0.98f * (float)(numGaussians_ - 1));
+            size_t loIdx = (size_t)(0.02f * (float)(numGaussians - 1));
+            size_t hiIdx = (size_t)(0.98f * (float)(numGaussians - 1));
             if (hiIdx <= loIdx) hiIdx = loIdx + 1;
             std::nth_element(coord.begin(), coord.begin() + loIdx, coord.end());
             float lo = coord[loIdx];
@@ -1000,56 +998,181 @@ bool GsRenderer::loadScene(const char* plyPath)
             keepMax[axis] = center + kPickOutlierMargin * halfRange;
         }
         size_t kept = 0;
-        for (uint32_t i = 0; i < numGaussians_; i++) {
-            const auto& g = pickData_[i];
+        for (uint32_t i = 0; i < numGaussians; i++) {
+            const auto& g = pick[i];
             if (g.px < keepMin[0] || g.px > keepMax[0] ||
                 g.py < keepMin[1] || g.py > keepMax[1] ||
                 g.pz < keepMin[2] || g.pz > keepMax[2]) continue;
-            pickData_[kept++] = g;
+            pick[kept++] = g;
         }
-        size_t dropped = (size_t)numGaussians_ - kept;
-        pickData_.resize(kept);
+        size_t dropped = (size_t)numGaussians - kept;
+        pick.resize(kept);
         if (dropped > 0) {
             printf("GsRenderer: pick-set outlier rejection dropped %zu/%u floaters "
                    "(keep box [%.2f,%.2f]x[%.2f,%.2f]x[%.2f,%.2f])\n",
-                   dropped, numGaussians_,
+                   dropped, numGaussians,
                    keepMin[0], keepMax[0], keepMin[1], keepMax[1],
                    keepMin[2], keepMax[2]);
         }
     }
 
     // Cache the (outlier-trimmed) scene bbox for the per-eye sort-depth
-    // quantization range. One O(N) pass at load, reused every renderEye.
-    sceneBBoxValid_ = getSceneBBox(sceneBBoxMin_, sceneBBoxMax_);
+    // quantization range (and getSceneBBox()). One O(N) pass, here.
+    if (!pick.empty()) {
+        float mn[3] = {pick[0].px, pick[0].py, pick[0].pz};
+        float mx[3] = {mn[0], mn[1], mn[2]};
+        for (size_t i = 1; i < pick.size(); i++) {
+            const auto& g = pick[i];
+            if (g.px < mn[0]) mn[0] = g.px; else if (g.px > mx[0]) mx[0] = g.px;
+            if (g.py < mn[1]) mn[1] = g.py; else if (g.py > mx[1]) mx[1] = g.py;
+            if (g.pz < mn[2]) mn[2] = g.pz; else if (g.pz > mx[2]) mx[2] = g.pz;
+        }
+        for (int a = 0; a < 3; a++) {
+            p->bboxMin[a] = mn[a];
+            p->bboxMax[a] = mx[a];
+        }
+        p->bboxValid = true;
+    }
+    if (GsLoadCancelled()) {
+        if (errorOut) *errorOut = "cancelled";
+        return nullptr;
+    }
+    return p;
+}
+
+uint64_t GsRenderer::sceneGpuBytes() const
+{
+    if (!sceneLoaded_) return 0;
+    // vertices 240 + cov3D 24 + attributes 64 + overlap/prefix 12, and the four sort buffers.
+    return (uint64_t)numGaussians_ * (240 + 24 + 64 + 12) + (uint64_t)maxSortInstances_ * 16;
+}
+
+bool GsRenderer::beginAdopt(std::unique_ptr<GsPreparedScene> prepared)
+{
+    abortAdopt();
+    if (!initialized_) {
+        lastLoadError_ = "renderer not initialized";
+        return false;
+    }
+    if (!prepared || prepared->vertices.empty() || prepared->kind != GsPrepareKind::Compute) {
+        lastLoadError_ = "scene file contains no gaussians";
+        return false;
+    }
+    lastLoadError_.clear();
+    const VkDeviceSize vbytes = (VkDeviceSize)prepared->uploadBytes();
+    GsSceneMemory mem;
+    mem.oldSceneGpuBytes = sceneGpuBytes();
+    mem.newVertexBytes = vbytes;
+    mem.newCpuBytes = vbytes;
+    mem.heapBytes = gsLargestDeviceLocalHeap(physDevice_);
+    mem.availableBytes = GsAvailableSystemMemory();
+#if defined(__ANDROID__)
+    mem.unified = true;
+#endif
+    if (!GsKeepOldSceneWhileLoading(mem)) {
+        printf("GsRenderer: the old scene (%.0f MB) and the new vertices (%.0f MB) do not both fit; "
+               "freeing the old scene first\n",
+               (double)mem.oldSceneGpuBytes / 1048576.0, (double)vbytes / 1048576.0);
+        cleanupScene();
+    }
+    const VkBufferUsageFlags ssboUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    adoptVertex_ = gsCreateBuffer(device_, physDevice_, vbytes, ssboUsage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (adoptVertex_.buffer == VK_NULL_HANDLE && sceneLoaded_) {
+        printf("GsRenderer: no room for the new vertices beside the old scene; freeing it first\n");
+        cleanupScene();
+        adoptVertex_ = gsCreateBuffer(device_, physDevice_, vbytes, ssboUsage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    }
+    if (adoptVertex_.buffer == VK_NULL_HANDLE) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "not enough GPU memory for this scene: could not allocate the vertex buffer "
+                 "(%.1f MB)", (double)vbytes / 1048576.0);
+        lastLoadError_ = msg;
+        fprintf(stderr, "GsRenderer: %s\n", msg);
+        return false;
+    }
+    if (!adoptUpload_.begin(device_, physDevice_, queue_, queueFamily_, adoptVertex_.buffer,
+                            prepared->vertices.data(), vbytes)) {
+        gsDestroyBuffer(device_, adoptVertex_);
+        lastLoadError_ = "could not start the vertex upload";
+        return false;
+    }
+    adoptScene_ = std::move(prepared);
+    return true;
+}
+
+int GsRenderer::adoptStep(uint64_t byteBudget)
+{
+    if (!adoptScene_) return -1;
+    const int r = adoptUpload_.step((VkDeviceSize)byteBudget);
+    if (r == 0) return 0;
+    if (r < 0) {
+        abortAdopt();
+        lastLoadError_ = "failed to upload vertex data";
+        fprintf(stderr, "GsRenderer: %s\n", lastLoadError_.c_str());
+        return -1;
+    }
+    return commitAdopt() ? 1 : -1;
+}
+
+void GsRenderer::abortAdopt()
+{
+    adoptUpload_.destroy();  // waits for nothing: a copy is in flight only inside step()
+    if (device_) gsDestroyBuffer(device_, adoptVertex_);
+    adoptScene_.reset();
+}
+
+bool GsRenderer::commitAdopt()
+{
+    adoptUpload_.destroy();
+    std::unique_ptr<GsPreparedScene> p = std::move(adoptScene_);
+
+    // The old scene goes now (this waits for the frames still reading it).
+    cleanupScene();
+    lastLoadError_.clear();
+    sceneCamera_ = p->camera;
+    sceneMeasurements_ = p->measurements;
+    fitBounds_ = p->fitBounds;
+    fitBoundsLegacy_ = p->fitBoundsLegacy;
+    for (int i = 0; i < 3; i++) backdropTint_[i] = p->backdropTint[i];
+    numGaussians_ = (uint32_t)p->vertices.size();
+    numPrefixSumIter_ = (uint32_t)std::ceil(std::log2((double)numGaussians_));
+    if (numPrefixSumIter_ == 0) numPrefixSumIter_ = 1;
+    pickData_ = std::move(p->pick);
+    for (int i = 0; i < 3; i++) {
+        sceneBBoxMin_[i] = p->bboxMin[i];
+        sceneBBoxMax_[i] = p->bboxMax[i];
+    }
+    sceneBBoxValid_ = p->bboxValid;
 
     // Create compute pipelines (first time only — they don't depend on scene size)
     if (pipePrecompCov3d_ == VK_NULL_HANDLE) {
         if (!createPipelines()) {
             fprintf(stderr, "GsRenderer: failed to create pipelines\n");
+            gsDestroyBuffer(device_, adoptVertex_);
+            cleanupScene();
+            lastLoadError_ = "failed to create pipelines";
             return false;
         }
     }
 
-    // Create GPU buffers
+    // The uploaded vertices become the scene's; createBuffers() makes the rest.
+    vertexBuffer_ = adoptVertex_;
+    adoptVertex_ = GsBuffer();
     if (!createBuffers()) {
         fprintf(stderr, "GsRenderer: failed to create buffers\n");
-        return false;
-    }
-
-    // Upload vertex data via staging buffer
-    if (!gsUploadBuffer(device_, physDevice_, queue_, cmdPool_,
-                        vertexBuffer_, vertices.data(),
-                        (VkDeviceSize)vertices.size() * sizeof(GsVertex))) {
-        fprintf(stderr, "GsRenderer: failed to upload vertex data\n");
+        cleanupScene();
         return false;
     }
     // The CPU vertex copy is done with: hand it to the cursor ray cast's
     // worker (gs_raycast.h) instead of dropping it — no copy, no load stall.
-    if (cursorRayCast_) rayCaster_.buildAsync(std::move(vertices));
+    if (cursorRayCast_) rayCaster_.buildAsync(std::move(p->vertices));
 
     // Create descriptor sets (must be after buffer creation)
     if (!createDescriptorSets()) {
         fprintf(stderr, "GsRenderer: failed to create descriptor sets\n");
+        cleanupScene();
+        lastLoadError_ = "failed to create descriptor sets";
         return false;
     }
 
@@ -1090,10 +1213,10 @@ bool GsRenderer::loadScene(const char* plyPath)
     // Dispatch one-time precomp_cov3d
     dispatchPrecompCov3d();
 
-    loadedScenePath_ = plyPath;
+    loadedScenePath_ = p->path;
     sceneLoaded_ = true;
 
-    printf("GsRenderer: scene loaded: %s (%u gaussians)\n", plyPath, numGaussians_);
+    printf("GsRenderer: scene loaded: %s (%u gaussians)\n", loadedScenePath_.c_str(), numGaussians_);
     return true;
 }
 
@@ -2099,17 +2222,12 @@ bool GsRenderer::pickGaussian(const float rayOrigin[3], const float rayDir[3],
 
 bool GsRenderer::getSceneBBox(float outMin[3], float outMax[3]) const
 {
-    if (pickData_.empty()) return false;
-    float mn[3] = { pickData_[0].px, pickData_[0].py, pickData_[0].pz };
-    float mx[3] = { mn[0], mn[1], mn[2] };
-    for (size_t i = 1; i < pickData_.size(); i++) {
-        const auto& g = pickData_[i];
-        if (g.px < mn[0]) mn[0] = g.px; else if (g.px > mx[0]) mx[0] = g.px;
-        if (g.py < mn[1]) mn[1] = g.py; else if (g.py > mx[1]) mx[1] = g.py;
-        if (g.pz < mn[2]) mn[2] = g.pz; else if (g.pz > mx[2]) mx[2] = g.pz;
+    // Measured over the pick set when the scene was prepared (prepareScene).
+    if (!sceneBBoxValid_) return false;
+    for (int a = 0; a < 3; a++) {
+        outMin[a] = sceneBBoxMin_[a];
+        outMax[a] = sceneBBoxMax_[a];
     }
-    outMin[0] = mn[0]; outMin[1] = mn[1]; outMin[2] = mn[2];
-    outMax[0] = mx[0]; outMax[1] = mx[1]; outMax[2] = mx[2];
     return true;
 }
 
@@ -2407,6 +2525,7 @@ void GsRenderer::cleanupScene()
     pickData_.clear();
     pickData_.shrink_to_fit();
     rayCaster_.clear();
+    sceneBBoxValid_ = false;
 
     sceneLoaded_ = false;
     numGaussians_ = 0;
@@ -2420,6 +2539,7 @@ void GsRenderer::cleanup()
 {
     if (!device_) return;
     vkDeviceWaitIdle(device_);
+    abortAdopt();
 
     cleanupScene();
 

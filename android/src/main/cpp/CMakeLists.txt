@@ -195,6 +195,8 @@ add_library(gausssplat_vk_android SHARED
     ${GS_COMMON}/gs_perf_knobs.cpp
     ${GS_COMMON}/gs_render_quality.cpp
     ${GS_COMMON}/gs_scene_loader.cpp
+    ${GS_COMMON}/gs_scene_prepare.cpp
+    ${GS_COMMON}/gs_load_queue.cpp
     ${GS_COMMON}/gs_spz_loader.cpp
     # gs_scene_loader.cpp dispatches .sog to ParseSogFile and the camera rig to
     # GsMedianForwardDepth, so both are link-time requirements of the loader.

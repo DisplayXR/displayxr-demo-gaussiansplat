@@ -146,6 +146,43 @@ bool gsUploadBuffer(VkDevice device,
                     const void* data,
                     VkDeviceSize size);
 
+// Size of the largest DEVICE_LOCAL memory heap (0 when none is reported).
+uint64_t gsLargestDeviceLocalHeap(VkPhysicalDevice physDevice);
+
+// Upload CPU data into a device-local buffer a piece at a time, so a large scene goes
+// up over several frames (gs_load_queue.h) instead of stalling one. Owns a small
+// host-visible staging buffer, a command pool and a fence on `queue`; each step()
+// copies up to `budget` bytes and waits for its own copies only (never the queue or
+// the device), so the frames rendering beside it are not held. The source must stay
+// valid until step() returns 1 or destroy() is called. Render thread (the thread that
+// submits to `queue`).
+class GsChunkedUpload {
+public:
+    GsChunkedUpload() = default;
+    ~GsChunkedUpload() { destroy(); }
+    GsChunkedUpload(const GsChunkedUpload&) = delete;
+    GsChunkedUpload& operator=(const GsChunkedUpload&) = delete;
+
+    bool begin(VkDevice device, VkPhysicalDevice physDevice, VkQueue queue, uint32_t queueFamily,
+               VkBuffer dst, const void* src, VkDeviceSize bytes, VkDeviceSize chunkBytes = 16ull << 20);
+    // 1 = all copied, 0 = call again, -1 = failed.
+    int step(VkDeviceSize budget);
+    void destroy();
+    bool active() const { return device_ != VK_NULL_HANDLE; }
+
+private:
+    VkDevice device_ = VK_NULL_HANDLE;
+    VkQueue queue_ = VK_NULL_HANDLE;
+    VkCommandPool pool_ = VK_NULL_HANDLE;
+    VkCommandBuffer cmd_ = VK_NULL_HANDLE;
+    VkFence fence_ = VK_NULL_HANDLE;
+    GsBuffer staging_;
+    void* mapped_ = nullptr;
+    VkBuffer dst_ = VK_NULL_HANDLE;
+    const unsigned char* src_ = nullptr;
+    VkDeviceSize bytes_ = 0, done_ = 0, chunk_ = 0;
+};
+
 // ── Radix-sort subgroup-size precondition (shaders/sort.comp) ───────────────
 //
 // sort.comp's cross-workgroup scan is written against a specialization
