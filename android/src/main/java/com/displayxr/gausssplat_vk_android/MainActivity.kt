@@ -35,6 +35,7 @@ import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.GestureDetector
@@ -73,8 +74,10 @@ class MainActivity : NativeActivity() {
     // was tapped -> launch the system document picker.
     private external fun nativeConsumeOpenRequest(): Boolean
 
-    // Hand a picked scene (already copied into app-private storage) to native.
-    private external fun nativeOpenScenePath(path: String)
+    // Hand a picked scene (already copied into app-private storage) to native, with the
+    // document it came from (its URI, size in bytes and last-modified time in ms; -1 / 0
+    // when unknown): the key of the Library's picture of it.
+    private external fun nativeOpenScenePath(path: String, uri: String, size: Long, mtime: Long)
 
     // ── The Library and the viewer chrome (native, 3dgs_common/browser/browser_hud.h) ──
     // True while the Library page shows: every touch is its own, none reaches the scene.
@@ -351,9 +354,22 @@ class MainActivity : NativeActivity() {
                 // The document's own name: the chrome shows it as the title, and its
                 // extension picks the loader (.spz, .sog, else PLY).
                 var raw: String? = null
+                var size = -1L
+                var mtime = 0L
                 try {
-                    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) raw = c.getString(0)
+                    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            raw = c.getString(0)
+                            if (!c.isNull(1)) size = c.getLong(1)
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+                // Not every provider has a modified time; the size alone then tells a
+                // replaced document from the old one.
+                try {
+                    contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { c ->
+                        if (c.moveToFirst() && !c.isNull(0)) mtime = c.getLong(0)
                     }
                 } catch (_: Throwable) {
                 }
@@ -365,7 +381,7 @@ class MainActivity : NativeActivity() {
                     dst.outputStream().use { output -> input.copyTo(output) }
                 } ?: return@Thread
                 android.util.Log.i("gausssplat_vk_android", "picked scene staged to ${dst.absolutePath}")
-                nativeOpenScenePath(dst.absolutePath)
+                nativeOpenScenePath(dst.absolutePath, uri.toString(), size, mtime)
             } catch (t: Throwable) {
                 android.util.Log.e("gausssplat_vk_android", "picked scene staging failed", t)
             }

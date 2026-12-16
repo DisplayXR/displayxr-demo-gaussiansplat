@@ -75,6 +75,8 @@
 // chrome).
 #include "browser_hud.h"
 #include "asset_splat_io.h"
+#include "library_cache.h"  // gsbrowser::ThumbnailKey / TrimThumbnailCache — the thumbnail cache
+#include "gs_thumbnail.h"   // GsThumbnailMaker — the Library's picture of a user scene
 #include "sample_splats.h"
 #include "gs_capture_info.h"  // a photo-lifted scene's capture camera, for the Info panel
 #include "splat_safe_area.h"
@@ -321,7 +323,14 @@ float g_avg_frame_ms = 0.0f;        //!< for the info panel
 std::atomic<bool> g_open_picker_request{false};  //!< native -> Kotlin (polled)
 std::mutex g_picked_path_mutex;
 std::string g_picked_path;                       //!< a document Kotlin staged
+std::string g_picked_thumb;                      //!< ... and where its thumbnail goes ("" = none)
 std::atomic<bool> g_picked_pending{false};
+// The Library's picture of a user scene, made the first time it opens (gs_thumbnail.h).
+GsThumbnailMaker g_thumb;
+std::string g_thumbs_dir;  //!< <internal data>/thumbs: the user scenes' pictures
+// The splat model of the frame the thumbnail's rig was taken from (this leg's display rig
+// lives in a recentred, spun frame; the camera rig's orbit turns the scene).
+float g_thumb_model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
 // Tablet gesture state (fed via MainActivity.dispatchTouchEvent → nativeOnTouch +
 // a GestureDetector, runtime#499). All applied to the DISPLAY rig pose / vH at
@@ -1252,6 +1261,24 @@ gs_init()
 	// setRenderScale / setKeepFraction / setCullMinOpacity calls are gone — those
 	// methods don't exist on this renderer.
 	g_gs_ready = true;
+	// The Library's picture of a user scene (gs_thumbnail.h): written off this thread, the
+	// cache kept to its limit, and the Library told so it can show it.
+	{
+		const char *why = "";
+		g_thumb.setEnabled(GsThumbnailsEnabledFromEnv(&why));
+		if (g_thumb.enabled() && g_thumb.init(g_vk_phys_device, g_vk_device, g_vk_queue, g_vk_queue_family,
+		                                      g_swapchain_format, g_views[0].width, g_views[0].height)) {
+			g_thumb.setOnWritten([](bool ok, const std::string &path) {
+				if (!ok) return;
+				gsbrowser::TrimThumbnailCache(g_thumbs_dir);
+				gsbrowser::thumbnails_changed();
+				LOGI("Thumbnail written: %s", path.c_str());
+			});
+			LOGI("Thumbnails on (%s)", why);
+		} else {
+			LOGI("Thumbnails off (%s)", why);
+		}
+	}
 	LOGI("GsAdrenoRenderer initialized (%ux%u/eye)", g_views[0].width, g_views[0].height);
 	return true;
 }
@@ -1619,13 +1646,16 @@ go_to_view(int target, const char *why)
 // system picker handed over) and frame it. A new scene starts from the default
 // view: no orbit, no zoom, no spin, the file's own rig. A failed load leaves no
 // scene (the renderer drops the old one first), so the Library comes back.
+//! `thumb`: where the Library's picture of this scene goes, made once it settles ("" = none:
+//! a bundled sample has its own).
 bool
-load_scene_path(const std::string &path, const std::string &title)
+load_scene_path(const std::string &path, const std::string &title, const std::string &thumb)
 {
 	if (!g_gs_ready) {
 		return false;
 	}
 	g_scene_loaded.store(false, std::memory_order_relaxed);
+	g_thumb.arm(std::string());  // whatever was pending is for the scene going away
 	if (!g_gs.loadScene(path.c_str())) {
 		LOGE("loadScene failed for %s: %s", path.c_str(), g_gs.lastLoadError().c_str());
 		g_scene_title.clear();
@@ -1672,6 +1702,7 @@ load_scene_path(const std::string &path, const std::string &title)
 		                    g_nominal_z, in);
 	}
 	g_scene_loaded.store(true, std::memory_order_relaxed);
+	g_thumb.arm(thumb);
 	return true;
 }
 
@@ -1687,7 +1718,7 @@ load_asset_scene(struct android_app *app, const char *name)
 	for (const gsbrowser::SampleSplat &sample : gsbrowser::kSampleSplats) {
 		if (std::strcmp(sample.file, name) == 0 && sample.title != nullptr) title = sample.title;
 	}
-	return load_scene_path(path, title);
+	return load_scene_path(path, title, std::string());
 }
 
 // The chrome's Object | Scene switch: a scene the waterfall framed with the
@@ -2035,6 +2066,9 @@ render_frame()
 		                     g_zoom.load(std::memory_order_relaxed);
 		const bool cam_rig = g_camera_rig_active && g_cam_rig.valid;
 		XrPosef rig_pose = {};
+		// The opening rig's pose for the Library's picture (gs_thumbnail.h): no chrome
+		// shift, and on the camera rig the pair's head centre with no rest anchor.
+		XrPosef thumb_pose = {};
 		if (cam_rig) {
 			// The HEAD CENTRE, half a baseline right of the block's `rest`
 			// (which is the LEFT capture camera) — so at rest the two rendered
@@ -2046,6 +2080,8 @@ render_frame()
 			float rig_pos[3], rig_rot[4];
 			g_cam_rig.RigPose(/*monoView=*/false, rig_pos, rig_rot);
 			rig_pose.orientation = {rig_rot[0], rig_rot[1], rig_rot[2], rig_rot[3]};
+			thumb_pose.orientation = rig_pose.orientation;
+			thumb_pose.position = {rig_pos[0], rig_pos[1], rig_pos[2]};
 			// Move the declared camera by MINUS the rest eye offset, expressed
 			// in the camera's own frame, so the rest eye lands back on the
 			// capture camera. See g_cam_rig_rest_eye_xy.
@@ -2069,6 +2105,7 @@ render_frame()
 			                          g_orbit_pitch.load(std::memory_order_relaxed),
 			                          &rig_pose.orientation);
 			rig_pose.position = {0.0f, 0.0f, 0.0f};
+			thumb_pose = rig_pose;
 			// Centre the scene in the rect the viewer chrome leaves (common/
 			// splat_safe_area.h): the content moves by (dx, dy) on the display
 			// plane, so the rig moves by minus that along its own right / up axes.
@@ -2403,6 +2440,28 @@ render_frame()
 			} else {
 				splat_model = build_splat_model(g_spin_angle);
 			}
+			// The Library's picture of a just-opened user scene: the rig of its first
+			// frame, the opening one, with this frame's splat model (gs_thumbnail.h).
+			if (g_has_view_rig && g_thumb.wantsRig()) {
+				GsThumbnailRig tr;
+				if (cam_rig) {
+					XrCameraRigDXR c = camera_rig;
+					c.pose = thumb_pose;
+					tr.rig = GsDxrRigFromCamera(c);
+				} else {
+					XrDisplayRigDXR d = display_rig;
+					d.pose = thumb_pose;
+					d.virtualDisplayHeight = rig_vh;
+					tr.rig = GsDxrRigFromDisplay(d);
+				}
+				tr.canvasWidthM = view_raw.canvasSizeMeters.width;
+				tr.canvasHeightM = view_raw.canvasSizeMeters.height;
+				tr.nominalZ = g_nominal_z > 0.0f ? g_nominal_z : 0.5f;
+				tr.cameraNearM = kGsCameraRigNearM;
+				tr.cameraFarM = kGsCameraRigFarM;
+				std::memcpy(g_thumb_model, splat_model.m, sizeof(g_thumb_model));
+				g_thumb.offerRig(tr);
+			}
 			auto pf_r0 = pf_now();
 			pf_setup = pf_ms(pf_t1, pf_r0);  // xrBeginFrame + xrLocateViews (IPC for view_rig)
 			// INV-4.10 / runtime#1917: acquire every view's image first, then
@@ -2578,6 +2637,26 @@ render_frame()
 		log_xr_result("xrEndFrame", res);
 		return false;
 	}
+	// The Library's picture of a just-opened user scene, once it has settled: two views
+	// offscreen, opaque, with the backdrop on the display rig.
+	if (g_scene_loaded.load(std::memory_order_relaxed)) {
+		g_thumb.tick([](const GsThumbnailTarget &t) {
+			Mat4 model{};
+			std::memcpy(model.m, g_thumb_model, sizeof(model.m));
+			g_gs.setBackdrop(t.displayRig);
+			g_gs.setBackdropStrength(t.displayRig ? 1.0f : 0.0f);
+			g_gs.beginFrame();
+			for (uint32_t v = 0; v < 2; v++) {
+				Mat4 view{};
+				std::memcpy(view.m, t.views[v].view, sizeof(view.m));
+				const Mat4 ev = mat4_mul(view, model);
+				g_gs.renderEye(t.image, t.format, t.width, t.height, v * t.viewSize, 0, t.viewSize, t.viewSize,
+				               ev.m, t.views[v].proj, /*transparentBg=*/false, t.views[v].clipNear,
+				               t.views[v].clipFar, /*clipFadeFrac=*/0.15f);
+			}
+			g_gs.endFrame();
+		});
+	}
 
 	g_frame_count++;
 	if ((g_frame_count % 120) == 0) {
@@ -2601,6 +2680,7 @@ destroy_all()
 	if (g_vk_device != VK_NULL_HANDLE) {
 		vkDeviceWaitIdle(g_vk_device);
 	}
+	g_thumb.shutdown();  // finishes a pending write; its Vulkan objects, while the device lives
 	if (g_gs_ready) {
 		g_gs.cleanup();
 		g_gs_ready = false;
@@ -2660,6 +2740,9 @@ handle_cmd(struct android_app *app, int32_t cmd)
 				// picker). Made before the first load so the load-time fit frames
 				// clear of the chrome. debug.dxr.gs.browser=0 turns them off,
 				// =scene skips the Library at start (captures, demos).
+				// The user scenes' pictures (gs_thumbnail.h), beside the Library's state.
+				if (app->activity->internalDataPath != nullptr)
+					g_thumbs_dir = std::string(app->activity->internalDataPath) + "/thumbs";
 				char prop[PROP_VALUE_MAX] = {0};
 				const bool has_prop = __system_property_get("debug.dxr.gs.browser", prop) > 0;
 				if (has_prop && prop[0] == '0') {
@@ -2912,19 +2995,35 @@ Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeConsumeOpenRequest
 
 // A picked document, already copied by Kotlin into app-private storage (the
 // scene loaders need a filesystem path). Loaded on the android_main thread.
+// `juri`, `size`, `mtime`: the document it was copied from (its URI, its size in bytes,
+// its last-modified time in ms; -1 / 0 when unknown), the key of its thumbnail
+// (library_cache.h), so the picture follows the document and not the copy.
 extern "C" JNIEXPORT void JNICALL
 Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeOpenScenePath(
-    JNIEnv *env, jobject /*thiz*/, jstring jpath)
+    JNIEnv *env, jobject /*thiz*/, jstring jpath, jstring juri, jlong size, jlong mtime)
 {
 	const char *chars = env->GetStringUTFChars(jpath, nullptr);
-	if (chars != nullptr) {
-		{
-			std::lock_guard<std::mutex> lock(g_picked_path_mutex);
-			g_picked_path = chars;
+	if (chars == nullptr) return;
+	std::string uri;
+	if (juri != nullptr) {
+		const char *u = env->GetStringUTFChars(juri, nullptr);
+		if (u != nullptr) {
+			uri = u;
+			env->ReleaseStringUTFChars(juri, u);
 		}
-		env->ReleaseStringUTFChars(jpath, chars);
-		g_picked_pending.store(true, std::memory_order_release);
 	}
+	// No thumbnail without a dir, or for a document whose size is unknown (its key could
+	// not tell a replaced file from the old one).
+	std::string thumb;
+	if (!g_thumbs_dir.empty() && !uri.empty() && size >= 0)
+		thumb = g_thumbs_dir + "/" + gsbrowser::ThumbnailFileName(gsbrowser::ThumbnailKey(uri, (int64_t)size, (int64_t)mtime));
+	{
+		std::lock_guard<std::mutex> lock(g_picked_path_mutex);
+		g_picked_path = chars;
+		g_picked_thumb = thumb;
+	}
+	env->ReleaseStringUTFChars(jpath, chars);
+	g_picked_pending.store(true, std::memory_order_release);
 }
 
 // ── The Library and the viewer chrome (browser_hud.h); UI thread ─────────────
@@ -3036,14 +3135,15 @@ android_main(struct android_app *app)
 					g_open_picker_request.store(true, std::memory_order_relaxed);
 				}
 				if (g_picked_pending.exchange(false, std::memory_order_acquire)) {
-					std::string path;
+					std::string path, thumb;
 					{
 						std::lock_guard<std::mutex> lock(g_picked_path_mutex);
 						path = g_picked_path;
+						thumb = g_picked_thumb;
 					}
 					if (!path.empty()) {
 						const size_t slash = path.find_last_of('/');
-						if (load_scene_path(path, slash == std::string::npos ? path : path.substr(slash + 1))) {
+						if (load_scene_path(path, slash == std::string::npos ? path : path.substr(slash + 1), thumb)) {
 							gsbrowser::request_back();  // a scene opened from the Library's "Other files..."
 						}
 					}

@@ -267,6 +267,8 @@ add_library(gs_renderer STATIC
     gs_scene_fit.cpp
     gs_raycast.h
     gs_raycast.cpp
+    gs_thumbnail.h
+    gs_thumbnail.cpp
     gs_vulkan_utils.h
     gs_vulkan_utils.cpp
     ${SHADER_HEADERS}
@@ -394,6 +396,19 @@ if(NOT ANDROID)
     set_target_properties(gs_viewpoints_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     if(MSVC)
         set_target_properties(gs_viewpoints_test PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        )
+    endif()
+
+    # gs_library_cache_test: the Library's caches (browser/library_cache.h): the thumbnail
+    # key (a replaced file gets a new one), the 500-picture limit and its oldest-first
+    # eviction, display-name sanitising and the Android copy-eviction plan. Pure C++ over a
+    # temp dir; CI runs it on Linux; exit 0 = pass.
+    add_executable(gs_library_cache_test gs_library_cache_test.cpp browser/library_cache.cpp)
+    target_include_directories(gs_library_cache_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    set_target_properties(gs_library_cache_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    if(MSVC)
+        set_target_properties(gs_library_cache_test PROPERTIES
             MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
         )
     endif()

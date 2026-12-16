@@ -151,7 +151,11 @@ setting gets a ViewerState field + a chip in `UpdateChip`, never a hand-made toa
 through draws nothing; the display-rig fit frames the safe rect (`common/splat_safe_area.h`),
 the camera rig never does. Samples: `sample_splats.h` + `thumbs/<stem>_2x1.png` (1024x512
 view pair) under `android/src/main/assets/thumbs/`, installed beside the binary on every
-platform. displayxr-common is pinned to a COMMIT while its UI kit PR (#106) is open; move
+platform. A user scene's picture is made on its first open (`3dgs_common/gs_thumbnail.h`:
+one offscreen view pair of the opening rig, encoded off the render thread) and stored as
+`<ThumbnailKey(path or URI, size, mtime)>_2x1.png` (`browser/library_cache.h`, the ONE key
+function the writer and the Library share, same name as the Model Viewer's); cache limit
+500, oldest out. Off: `DXR_GS_THUMBS=0`, and by default in capture / probe runs. displayxr-common is pinned to a COMMIT while its UI kit PR (#106) is open; move
 the pin to the tag it ships in.
 
 ## OpenXR + Vulkan integration notes
