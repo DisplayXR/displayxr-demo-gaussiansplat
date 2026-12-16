@@ -78,6 +78,13 @@ cannot be made or written leaves the plain icon. `DXR_GS_THUMBS=0` turns this of
 (Android: `adb shell setprop debug.dxr.gs.thumbs 0`); it is off in capture and probe
 runs unless `DXR_GS_THUMBS=1`.
 
+On **Android** the Library's title opens its places: Samples, Recent and your folders.
+**Add folder...** picks a folder with the system folder picker; the viewer keeps read
+access to it (up to 16 folders, each listed 4 levels deep, at most 1000 scenes) and
+lists it again each time the Library opens. A folder that is gone, or whose access was
+taken back, shows as unavailable; its ✕ removes it from the list (the folder itself is
+untouched). A scene opens from a copy in the app's cache.
+
 On the **camera rig** (below) some of these mean something else, because the
 viewpoint is the photograph's and is not the user's to move: a left-click drag
 turns the *scene* about the pivot instead of rotating the display, capped at a

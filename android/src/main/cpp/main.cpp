@@ -75,6 +75,8 @@
 // chrome).
 #include "browser_hud.h"
 #include "asset_splat_io.h"
+#include "android_places.h"  // the Library's Recent and added folders (SceneLibrary.kt)
+#include "desktop_places.h"  // kSourceFolder: the tag of an added folder's source
 #include "library_cache.h"  // gsbrowser::ThumbnailKey / TrimThumbnailCache — the thumbnail cache
 #include "gs_thumbnail.h"   // GsThumbnailMaker — the Library's picture of a user scene
 #include "sample_splats.h"
@@ -325,6 +327,9 @@ std::mutex g_picked_path_mutex;
 std::string g_picked_path;                       //!< a document Kotlin staged
 std::string g_picked_thumb;                      //!< ... and where its thumbnail goes ("" = none)
 std::atomic<bool> g_picked_pending{false};
+std::atomic<bool> g_add_folder_request{false};   //!< the Library's "Add folder..." (Kotlin polls)
+std::mutex g_open_uri_mutex;
+std::string g_open_uri;                          //!< a document the Library picked (Kotlin copies it)
 // The Library's picture of a user scene, made the first time it opens (gs_thumbnail.h).
 GsThumbnailMaker g_thumb;
 std::string g_thumbs_dir;  //!< <internal data>/thumbs: the user scenes' pictures
@@ -2764,8 +2769,17 @@ handle_cmd(struct android_app *app, int32_t cmd)
 					bi.ui_scale = dpi > 0 ? (float)dpi / 240.0f : 0.0f;
 					bi.px_per_dp = dpi > 0 ? (float)dpi / 160.0f : 0.0f;
 					bi.io = std::make_shared<gsbrowser::AssetSplatIo>(app->activity->assetManager);
-					bi.catalog = gsbrowser::AssetSampleCatalog();
-					bi.async = false;  // the bundled samples list inline
+					// Samples, Recent and the added folders. Listed on the provider's own
+					// thread: a folder is scanned through the document provider each time the
+					// Library opens. The activity object (NativeActivity's own reference)
+					// lives as long as this app does.
+					JavaVM *vm = app->activity->vm;
+					jobject activity = app->activity->clazz;
+					bi.catalog = gsbrowser::AndroidPlacesCatalog(vm, activity, g_thumbs_dir);
+					bi.async = true;
+					bi.remove_folder = [vm, activity](size_t index) {
+						gsbrowser::CallActivityIntMethod(vm, activity, "libraryRemoveFolder", (int)index);
+					};
 					bi.state_dir = app->activity->internalDataPath != nullptr ? app->activity->internalDataPath : "";
 					if (gsbrowser::hud_init(bi)) {
 						g_chrome_px_per_dp.store(bi.px_per_dp > 0.0f ? bi.px_per_dp : 1.5f,
@@ -3026,6 +3040,115 @@ Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeOpenScenePath(
 	g_picked_pending.store(true, std::memory_order_release);
 }
 
+// ── The Library's places (SceneLibrary.kt, android_places.h) ─────────────────
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeConsumeAddFolderRequest(
+    JNIEnv * /*env*/, jobject /*thiz*/)
+{
+	return g_add_folder_request.exchange(false, std::memory_order_relaxed) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeConsumeOpenUri(
+    JNIEnv *env, jobject /*thiz*/)
+{
+	std::string uri;
+	{
+		std::lock_guard<std::mutex> lock(g_open_uri_mutex);
+		uri.swap(g_open_uri);
+	}
+	return env->NewStringUTF(uri.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeLibraryChanged(
+    JNIEnv * /*env*/, jobject /*thiz*/, jint folder_index)
+{
+	gsbrowser::refresh(folder_index >= 0 ? gsbrowser::kSourceFolder + (int)folder_index : -1);
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeLibraryLimits(
+    JNIEnv *env, jobject /*thiz*/)
+{
+	const jint v[4] = {(jint)gsbrowser::kMaxRecent, (jint)gsbrowser::kMaxFolders, (jint)gsbrowser::kMaxFolderDepth,
+	                   (jint)gsbrowser::kMaxFolderScenes};
+	jintArray out = env->NewIntArray(4);
+	if (out != nullptr) env->SetIntArrayRegion(out, 0, 4, v);
+	return out;
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeCopyLimits(
+    JNIEnv *env, jobject /*thiz*/)
+{
+	const jlong v[2] = {(jlong)gsbrowser::kMaxCopyBytes, (jlong)gsbrowser::kMinFreeBytes};
+	jlongArray out = env->NewLongArray(2);
+	if (out != nullptr) env->SetLongArrayRegion(out, 0, 2, v);
+	return out;
+}
+
+namespace {
+std::string
+JniString(JNIEnv *env, jstring s)
+{
+	if (s == nullptr) return std::string();
+	const char *chars = env->GetStringUTFChars(s, nullptr);
+	if (chars == nullptr) return std::string();
+	std::string out = chars;
+	env->ReleaseStringUTFChars(s, chars);
+	return out;
+}
+} // namespace
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeSanitizeName(
+    JNIEnv *env, jobject /*thiz*/, jstring name)
+{
+	return env->NewStringUTF(gsbrowser::SanitizeDisplayName(JniString(env, name)).c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeThumbnailKey(
+    JNIEnv *env, jobject /*thiz*/, jstring uri, jlong size, jlong mtime)
+{
+	return env->NewStringUTF(gsbrowser::ThumbnailKey(JniString(env, uri), (int64_t)size, (int64_t)mtime).c_str());
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativePlanCopyEviction(
+    JNIEnv *env, jobject /*thiz*/, jobjectArray paths, jlongArray bytes, jlongArray last_used, jlong incoming,
+    jlong free_bytes, jlong max_total, jlong min_free, jstring keep)
+{
+	std::vector<gsbrowser::CachedCopy> copies;
+	const jsize n = paths != nullptr ? env->GetArrayLength(paths) : 0;
+	if (n > 0 && bytes != nullptr && last_used != nullptr && env->GetArrayLength(bytes) == n &&
+	    env->GetArrayLength(last_used) == n) {
+		std::vector<jlong> b((size_t)n), u((size_t)n);
+		env->GetLongArrayRegion(bytes, 0, n, b.data());
+		env->GetLongArrayRegion(last_used, 0, n, u.data());
+		for (jsize i = 0; i < n; ++i) {
+			jstring p = (jstring)env->GetObjectArrayElement(paths, i);
+			gsbrowser::CachedCopy c;
+			c.path = JniString(env, p);
+			c.bytes = (int64_t)b[(size_t)i];
+			c.lastUsed = (int64_t)u[(size_t)i];
+			copies.push_back(std::move(c));
+			if (p != nullptr) env->DeleteLocalRef(p);
+		}
+	}
+	const std::vector<size_t> plan = gsbrowser::PlanCopyEviction(copies, (int64_t)incoming, (int64_t)free_bytes,
+	                                                              (int64_t)max_total, (int64_t)min_free,
+	                                                              JniString(env, keep));
+	jintArray out = env->NewIntArray((jsize)plan.size());
+	if (out != nullptr && !plan.empty()) {
+		std::vector<jint> v(plan.begin(), plan.end());
+		env->SetIntArrayRegion(out, 0, (jsize)v.size(), v.data());
+	}
+	return out;
+}
+
 // ── The Library and the viewer chrome (browser_hud.h); UI thread ─────────────
 
 // True while the Library page shows: every touch is its own, none reaches the scene.
@@ -3129,7 +3252,17 @@ android_main(struct android_app *app)
 			{
 				std::string pick;
 				if (gsbrowser::take_pick(pick)) {
-					load_asset_scene(app, pick.c_str());
+					if (gsbrowser::IsDocumentUri(pick)) {
+						// Recent or an added folder: Kotlin copies it into the cache, then
+						// hands it back through nativeOpenScenePath.
+						std::lock_guard<std::mutex> lock(g_open_uri_mutex);
+						g_open_uri = pick;
+					} else {
+						load_asset_scene(app, pick.c_str());
+					}
+				}
+				if (gsbrowser::take_add_folder()) {
+					g_add_folder_request.store(true, std::memory_order_relaxed);
 				}
 				if (gsbrowser::take_other_files()) {
 					g_open_picker_request.store(true, std::memory_order_relaxed);

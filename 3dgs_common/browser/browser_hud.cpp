@@ -82,6 +82,7 @@ std::atomic<bool> g_hide_request{false};
 std::atomic<bool> g_other_files{false};
 std::atomic<bool> g_add_folder{false};
 std::atomic<bool> g_relist{false};         // thumbnails_changed() / refresh(): list again while showing
+std::atomic<int> g_select_tag{-1};         // refresh(tag): the source to show once listed
 std::atomic<bool> g_grid3d{false};         // the "2D | 3D" switch (remembered, browser_view.txt)
 std::atomic<bool> g_mode3d_available{false};  // the panel has a requestable 3D mode
 std::atomic<bool> g_chrome_escape{false};     // chrome_escape(), for the render thread
@@ -554,8 +555,9 @@ thumbnails_changed()
 }
 
 void
-refresh()
+refresh(int selectTag)
 {
+	if (selectTag >= 0) g_select_tag.store(selectTag, std::memory_order_relaxed);
 	g_relist.store(true, std::memory_order_relaxed);
 }
 
@@ -907,7 +909,11 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 	if (page) take_folders(*hud);  // after Reset, so the folder it selects survives the show
 	// A thumbnail was written (or the places changed) while the page shows: list again, in
 	// place (no scroll reset); a new picture is a new item id, so it loads.
-	if (page && g_relist.exchange(false, std::memory_order_relaxed)) hud->provider->Refresh();
+	if (page && g_relist.exchange(false, std::memory_order_relaxed)) {
+		const int tag = g_select_tag.exchange(-1, std::memory_order_relaxed);
+		if (tag >= 0) hud->browser.SelectTagWhenListed(tag);
+		hud->provider->Refresh();
+	}
 
 	const uint32_t f = hud->frame;
 	hud->frame = (hud->frame + 1) % kFramesInFlight;

@@ -122,8 +122,9 @@ void note_opened(const std::string &path);
 // lists again at once and shows the picture; otherwise it shows it the next time it opens.
 void thumbnails_changed();
 // Any thread: what the catalog lists changed (Android: a folder added, a copy removed): list
-// again if the Library shows.
-void refresh();
+// again if the Library shows; `selectTag` >= 0 shows that source once listed (a folder just
+// added: kSourceFolder + its index).
+void refresh(int selectTag = -1);
 
 // Render thread, between xrBeginFrame and xrEndFrame, BEFORE the projection is rendered
 // (render_grid_3d draws what this call laid out): when showing, draw this frame and fill

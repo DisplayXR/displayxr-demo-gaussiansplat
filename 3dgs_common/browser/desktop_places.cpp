@@ -32,10 +32,8 @@ namespace gsbrowser {
 
 namespace {
 
-constexpr size_t kMaxRecent = 24;
-constexpr size_t kMaxFolders = 16;      // source bits 2..17
-constexpr int kMaxFolderDepth = 4;      // levels below the folder
-constexpr size_t kMaxFolderScenes = 1000;
+// kMaxRecent, kMaxFolders (source bits 2..17), kMaxFolderDepth, kMaxFolderScenes: the
+// Library's limits, shared with Android (library_cache.h).
 
 constexpr int kBitSamples = 0;
 constexpr int kBitRecent = 1;

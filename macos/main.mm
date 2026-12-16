@@ -3261,6 +3261,12 @@ int main(int argc, char** argv) {
         };
         bi.async = true;
         bi.places = &g_places;
+        // DXR_GS_BROWSER_TOUCH=1: the touch look (Android's), to see it here; a dev aid,
+        // driven by DXR_GS_VIEW_PROBE's tap@ (the mouse does not reach it).
+        if (const char* t = getenv("DXR_GS_BROWSER_TOUCH"); t != nullptr && t[0] == '1') {
+            bi.touch = true;
+            LOG_INFO("Library: touch look (DXR_GS_BROWSER_TOUCH=1)");
+        }
         // The Library is the home screen: a standalone launch with no scene named opens on
         // it; the bundled sample still loads behind it, so Back shows a scene at once.
         const bool home = browserEnv != nullptr ? strcmp(browserEnv, "open") == 0
@@ -3352,7 +3358,8 @@ int main(int argc, char** argv) {
         // DXR_GS_VIEW_PROBE="<frame>:<action>,...": step the viewpoints on a script
         // (next, prev, home, <index>, print, info, seethrough, cap = an atlas capture
         // named after the frame, rects = log the chrome's rects, click@X/Y = a click on
-        // the chrome in HUD pixels, load=<path> = open a scene the way a Library pick
+        // the chrome in HUD pixels, tap@FX/FY = a tap on the touch look (DXR_GS_BROWSER_TOUCH=1)
+        // in window fractions, load=<path> = open a scene the way a Library pick
         // does, folder=<path> = a folder picked in "Add folder..." (its page shows),
         // orbit@<deg> / tilt@<deg> = a drag's turn, zoom@<factor> = the wheel's
         // zoom). A test aid: the harness cannot press keys here.
@@ -3402,6 +3409,13 @@ int main(int argc, char** argv) {
                 else if (a == "rects") {
                     for (const auto& r : gsbrowser::chrome_rects())
                         LOG_INFO("chrome rect: %.0f %.0f %.0f x %.0f", r[0], r[1], r[2], r[3]);
+                } else if (a.rfind("tap@", 0) == 0) {
+                    // tap@FX/FY: a finger's tap on the touch look, in window fractions.
+                    float fx = 0.0f, fy = 0.0f;
+                    if (sscanf(a.c_str() + 4, "%f/%f", &fx, &fy) == 2) {
+                        gsbrowser::push_touch(0, fx, fy);
+                        gsbrowser::push_touch(1, fx, fy);
+                    }
                 } else if (a.rfind("click@", 0) == 0) {
                     // click@X/Y: a left click on the chrome, in HUD pixels.
                     float cx = 0.0f, cy = 0.0f;
