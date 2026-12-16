@@ -15,9 +15,10 @@
 //   $XDG_CONFIG_HOME/displayxr/gaussiansplat/browser.txt             (Linux)
 // one entry per line, "recent<TAB>path" or "folder<TAB>path".
 //
-// Thumbnail-on-open (planned, shared with Android): when a scene is first opened the
-// viewer will save a 512 px picture of it at ThumbnailCachePath(path). List() already
-// looks there, so the follow-up only has to write the file.
+// Thumbnails: the first time a user scene opens, the viewer saves a view pair of its opening
+// view at ThumbnailCachePath(path) (gs_thumbnail.h); List() shows it from then on. The key
+// is the scene's path, size and modified time (library_cache.h: ThumbnailKey), so a file
+// replaced under the same name gets a new picture. At most 500 are kept, oldest out.
 //
 // Thread-safe: List() runs on the provider's worker; the rest on any thread.
 #pragma once
@@ -56,11 +57,15 @@ public:
 	// The Catalog (splat_provider.h): Samples, Recent, then each folder.
 	void List(std::vector<SplatEntry> &entries, std::vector<dxr::browser::Source> &sources);
 
-	// Where a picture of `scenePath` is (or will be) cached: <stateDir>/thumbs/<hash>.png.
-	// List() also takes <hash>_2x1.png there, a view pair, first: the hook for a thumbnail
-	// made when a scene is opened (nothing writes one yet), which would then show in the
-	// 3D grid too.
+	// Where the picture of `scenePath` is (or will be) cached:
+	// <stateDir>/thumbs/<ThumbnailKey(absolute path, size, modified time)>_2x1.png, a view
+	// pair. The one name both the writer (the legs, after a first open) and List() use.
+	// Empty when the file cannot be read (or there is no state dir).
 	std::string ThumbnailCachePath(const std::string &scenePath) const;
+	// <stateDir>/thumbs ("" when there is no state dir).
+	std::string ThumbsDir() const;
+	// Is `path` one of the bundled samples (beside the binary)? Those have their own pictures.
+	bool IsSample(const std::string &path) const;
 
 	// Whether the viewer opens `path` (by its extension: the desktop formats).
 	static bool Opens(const std::string &path);

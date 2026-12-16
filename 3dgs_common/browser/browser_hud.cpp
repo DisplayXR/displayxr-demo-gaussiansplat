@@ -81,6 +81,7 @@ std::atomic<bool> g_show_request{false};
 std::atomic<bool> g_hide_request{false};
 std::atomic<bool> g_other_files{false};
 std::atomic<bool> g_add_folder{false};
+std::atomic<bool> g_relist{false};         // thumbnails_changed() / refresh(): list again while showing
 std::atomic<bool> g_grid3d{false};         // the "2D | 3D" switch (remembered, browser_view.txt)
 std::atomic<bool> g_mode3d_available{false};  // the panel has a requestable 3D mode
 std::atomic<bool> g_chrome_escape{false};     // chrome_escape(), for the render thread
@@ -547,6 +548,18 @@ note_opened(const std::string &path)
 }
 
 void
+thumbnails_changed()
+{
+	g_relist.store(true, std::memory_order_relaxed);
+}
+
+void
+refresh()
+{
+	g_relist.store(true, std::memory_order_relaxed);
+}
+
+void
 disable()
 {
 	LOG_WARN("browser: the runtime rejected the HUD layer; the browser is off this session");
@@ -886,11 +899,15 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 	if (!hud->ready) return false;
 
 	if (show && !g_showing.load(std::memory_order_relaxed)) {
+		g_relist.store(false, std::memory_order_relaxed);  // Reset lists anyway
 		hud->browser.Reset();
 		hud->gridDrawn = false;  // the page starts opaque; see-through once the grid is drawn
 		g_showing.store(true, std::memory_order_relaxed);
 	}
 	if (page) take_folders(*hud);  // after Reset, so the folder it selects survives the show
+	// A thumbnail was written (or the places changed) while the page shows: list again, in
+	// place (no scroll reset); a new picture is a new item id, so it loads.
+	if (page && g_relist.exchange(false, std::memory_order_relaxed)) hud->provider->Refresh();
 
 	const uint32_t f = hud->frame;
 	hud->frame = (hud->frame + 1) % kFramesInFlight;
@@ -988,6 +1005,9 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 	case SplatBrowser::Action::RemoveFolder:
 		if (hud->init.places != nullptr && hud->browser.RemovedFolder() >= 0) {
 			hud->init.places->RemoveFolder((size_t)hud->browser.RemovedFolder());
+			hud->provider->Refresh();
+		} else if (hud->init.remove_folder && hud->browser.RemovedFolder() >= 0) {
+			hud->init.remove_folder((size_t)hud->browser.RemovedFolder());  // Android: the leg forgets it
 			hud->provider->Refresh();
 		}
 		break;

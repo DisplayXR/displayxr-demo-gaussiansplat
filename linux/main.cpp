@@ -52,6 +52,8 @@
 // code below therefore never spells (it writes dxr::ModeKeyAction{}).
 #include "browser_hud.h"          // gsbrowser:: — the Library + the viewer chrome, one HUD layer
 #include "desktop_places.h"       // gsbrowser::DesktopPlaces / FileSplatIo — samples, recents, folders
+#include "library_cache.h"        // gsbrowser::TrimThumbnailCache — the thumbnail cache's limit
+#include "gs_thumbnail.h"         // GsThumbnailMaker — the Library's picture of a user scene
 #include "sample_splats.h"        // gsbrowser::SampleOpenYawRad — a sample's opening turn
 #include "gs_capture_info.h"      // a photo-lifted scene's capture camera, for the Info panel
 #include "splat_safe_area.h"      // gsdemo::SafeArea — the display-rig fit runs clear of the chrome
@@ -328,6 +330,8 @@ static bool g_transparentBg = false;
 // window — hosted-NULL has no input to drive it. In transparent mode the chrome
 // draws nothing: the window is the splats alone.
 static gsbrowser::DesktopPlaces g_places;
+// The Library's picture of a user scene, made the first time it opens (gs_thumbnail.h).
+static GsThumbnailMaker g_thumb;
 static std::string g_loadedFileName;      //!< the chrome's title: the scene's file name
 static std::string g_loadedScenePath;     //!< the loaded scene's path (its opening turn)
 static bool g_chromeCapture = false;      //!< a left press started on the chrome: it owns the drag
@@ -864,6 +868,12 @@ static void ApplyRigForLoadedScene() {
     in.measurements = &g_gsRenderer.sceneMeasurements();
     g_views.OnLoad(g_gsRenderer.sceneCamera(), g_cliRigFlags, g_lastPhotoSig, g_cameraRigActive,
                    g_camRig, g_fitVHeight, g_displayHeightM, g_nominalViewerZ, in);
+    // A user scene opened for the first time: the Library's picture of it, once it settles
+    // (gs_thumbnail.h). A bundled sample has its own; any other load replaces a pending one.
+    {
+        const std::string& p = g_gsRenderer.scenePath();
+        g_thumb.arm(p.empty() || g_places.IsSample(p) ? std::string() : g_places.ThumbnailCachePath(p));
+    }
 }
 
 static void SwitchRig(bool sceneRig) {
@@ -2588,6 +2598,26 @@ int main(int argc, char** argv) {
     g_gsRenderer.setHonorTransparentBg(true);
     // The swapchain was created with XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT (#143).
     g_gsRenderer.setSwapchainMutableFormat(true);
+    // The Library's picture of a user scene (gs_thumbnail.h): written off this thread, the
+    // cache kept to its limit, and the Library told so it can show it.
+    {
+        const char* thumbWhy = "";
+        g_thumb.setEnabled(GsThumbnailsEnabledFromEnv(&thumbWhy));
+        if (g_thumb.enabled() && g_thumb.init(physDevice, vkDevice, graphicsQueue, queueFamilyIndex,
+                                              (VkFormat)xr.swapchain.format, xr.swapchain.width,
+                                              xr.swapchain.height)) {
+            g_thumb.setOnWritten([](bool ok, const std::string& path) {
+                if (!ok) return;
+                const size_t slash = path.find_last_of('/');
+                gsbrowser::TrimThumbnailCache(slash == std::string::npos ? std::string() : path.substr(0, slash));
+                gsbrowser::thumbnails_changed();
+                LOG_INFO("Thumbnail written: %s", path.c_str());
+            });
+            LOG_INFO("Thumbnails on (%s)", thumbWhy);
+        } else {
+            LOG_INFO("Thumbnails off (%s)", thumbWhy);
+        }
+    }
 
     // Tile basis: the app window when we own one (window × scaleXY, #729-style);
     // else the full panel (hosted-NULL renders display-sized).
@@ -2855,12 +2885,19 @@ int main(int argc, char** argv) {
                     : false;
 
             XrPosef cameraPose;
+            // The opening rig's pose for the Library's picture (gs_thumbnail.h): no chrome
+            // shift, and on the camera rig the pair's head centre with no rest anchor (its
+            // viewer is centred).
+            XrPosef thumbPose;
             if (camRig) {
                 // The HEAD CENTRE, half a baseline right of the block's `rest`
                 // (which is the LEFT capture camera) — so at rest the two
                 // rendered views land on the two capture cameras; in a mono mode
                 // it stays on `rest`. See GsCameraRig::RigPose.
                 float rigPos[3], rigRot[4];
+                g_camRig.RigPose(false, rigPos, rigRot);
+                thumbPose.orientation = {rigRot[0], rigRot[1], rigRot[2], rigRot[3]};
+                thumbPose.position = {rigPos[0], rigPos[1], rigPos[2]};
                 g_camRig.RigPose(camMonoMode, rigPos, rigRot);
                 cameraPose.orientation = {rigRot[0], rigRot[1], rigRot[2], rigRot[3]};
                 // Move the declared camera by MINUS the rig's displacement for
@@ -2889,6 +2926,7 @@ int main(int argc, char** argv) {
                 } else {
                     cameraPose.position = {0, 0, 0};
                 }
+                thumbPose = cameraPose;
                 // Centre the scene in the rect the chrome leaves
                 // (common/splat_safe_area.h): the content moves by (dx, dy) on the
                 // display plane, so the rig moves by minus that along its own
@@ -2993,6 +3031,31 @@ int main(int argc, char** argv) {
             // region (the whole canvas).
             // A move between viewpoints (gs_viewpoints.h): the descriptor glides
             // from the one submitted last, through the shared interpolator.
+            // The Library's picture of a just-opened user scene: the rig of its first
+            // frame, the opening one (gs_thumbnail.h).
+            if (useRig && g_thumb.wantsRig()) {
+                GsThumbnailRig tr;
+                if (camRig) {
+                    XrCameraRigDXR c = camRigDesc;
+                    c.pose = thumbPose;
+                    tr.rig = GsDxrRigFromCamera(c);
+                } else {
+                    XrDisplayRigDXR d = displayRig;
+                    d.pose = thumbPose;
+                    tr.rig = GsDxrRigFromDisplay(d);
+                }
+                // The window's canvas in metres: its share of the panel.
+                tr.canvasWidthM = xr.displayWidthM;
+                tr.canvasHeightM = xr.displayHeightM;
+                if (xr.displayPixelWidth > 0 && xr.displayPixelHeight > 0 && g_windowW > 0 && g_windowH > 0) {
+                    tr.canvasWidthM = xr.displayWidthM * (float)g_windowW / (float)xr.displayPixelWidth;
+                    tr.canvasHeightM = xr.displayHeightM * (float)g_windowH / (float)xr.displayPixelHeight;
+                }
+                tr.nominalZ = g_nominalViewerZ > 0.0f ? g_nominalViewerZ : 0.5f;
+                tr.cameraNearM = kGsCameraRigNearM;
+                tr.cameraFarM = kGsCameraRigFarM;
+                g_thumb.offerRig(tr);
+            }
             if (useRig) {
                 const dxr_rig live = camRig ? GsDxrRigFromCamera(camRigDesc) : GsDxrRigFromDisplay(displayRig);
                 dxr_rig out;
@@ -3535,6 +3598,20 @@ int main(int argc, char** argv) {
             if (endResult == XR_ERROR_LAYER_INVALID) gsbrowser::disable();
             else gsbrowser::report_frame(XR_SUCCEEDED(endResult));
         }
+        // The Library's picture of a just-opened user scene, once it has settled: two
+        // views offscreen, opaque, with the backdrop on the display rig.
+        if (g_gsRenderer.hasScene()) {
+            g_thumb.tick([](const GsThumbnailTarget& t) {
+                g_gsRenderer.setBackdrop(t.displayRig);
+                g_gsRenderer.setBackdropStrength(t.displayRig ? 1.0f : 0.0f);
+                g_gsRenderer.beginFrame();
+                for (uint32_t v = 0; v < 2; v++)
+                    g_gsRenderer.renderEye(t.image, t.format, t.width, t.height, v * t.viewSize, 0, t.viewSize,
+                                           t.viewSize, t.views[v].view, t.views[v].proj, /*transparentBg=*/false,
+                                           t.views[v].clipNear, t.views[v].clipFar, /*clipFadeFrac=*/0.15f);
+                g_gsRenderer.endFrame();
+            });
+        }
     }
 
     LOG_INFO("Shutting down");
@@ -3542,6 +3619,7 @@ int main(int argc, char** argv) {
     vkDeviceWaitIdle(vkDevice);
     ClickthroughDestroy(vkDevice);
     gsbrowser::hud_destroy();   // its swapchain and Vulkan objects, while the session and device live
+    g_thumb.shutdown();         // finishes a pending write; its Vulkan objects, while the device lives
     if (g_placeholderPool != VK_NULL_HANDLE) vkDestroyCommandPool(vkDevice, g_placeholderPool, nullptr);
     g_gsRenderer.cleanup();
     CleanupOpenXR(xr);

@@ -207,6 +207,12 @@ jobs:
         if: needs.DetectChanges.outputs.docs_only != 'true'
         run: ./build/3dgs_common/gs_rest_anchor_test
 
+      # The Library's caches (3dgs_common/gs_library_cache_test.cpp): the thumbnail
+      # key, the 500-picture limit, display-name sanitising, copy eviction. CPU-only.
+      - name: Library cache unit test
+        if: needs.DetectChanges.outputs.docs_only != 'true'
+        run: ./build/3dgs_common/gs_library_cache_test
+
       # Pinch-gesture math for Ultraleap / XR_EXT_hand_tracking hands
       # (3dgs_common/gs_hand_gestures_test.cpp, #179). CPU-only.
       - name: Hand gestures unit test

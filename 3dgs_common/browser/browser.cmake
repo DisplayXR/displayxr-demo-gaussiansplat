@@ -27,6 +27,7 @@ set(GS_BROWSER_SOURCES
     ${GS_BROWSER_DIR}/browser_hud.cpp
     ${GS_BROWSER_DIR}/desktop_places.cpp
     ${GS_BROWSER_DIR}/grid_3d_renderer.cpp   # needs grid_3d.{vert,frag}.h
+    ${GS_BROWSER_DIR}/library_cache.cpp      # thumbnail key + cache limit, Android copy names / eviction
     ${GS_BROWSER_DIR}/splat_browser.cpp
     ${GS_BROWSER_DIR}/splat_provider.cpp)
 

@@ -77,6 +77,8 @@ struct HudInit {
 	bool async = false;
 	// Desktop: the recents and folders (Add folder..., the cross on a folder). Not owned.
 	DesktopPlaces *places = nullptr;
+	// Android: forget the folder at this index (the leg keeps the folders, not DesktopPlaces).
+	std::function<void(size_t index)> remove_folder;
 	// Where browser_view.txt (the page's remembered settings) lives: the app's data
 	// directory on Android. Empty: `places`' directory (desktop), else nothing is kept.
 	std::string state_dir;
@@ -115,6 +117,13 @@ bool take_add_folder();
 void add_folder(const std::string &path);
 // Desktop: a scene was opened (any way): it goes to the top of Recent.
 void note_opened(const std::string &path);
+
+// Any thread: a scene's thumbnail was written (gs_thumbnail.h). The Library, if it shows,
+// lists again at once and shows the picture; otherwise it shows it the next time it opens.
+void thumbnails_changed();
+// Any thread: what the catalog lists changed (Android: a folder added, a copy removed): list
+// again if the Library shows.
+void refresh();
 
 // Render thread, between xrBeginFrame and xrEndFrame, BEFORE the projection is rendered
 // (render_grid_3d draws what this call laid out): when showing, draw this frame and fill

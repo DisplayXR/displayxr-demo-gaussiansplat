@@ -61,6 +61,9 @@ SplatItemId(const SplatEntry &entry)
 	};
 	mix(entry.key);
 	mix(entry.uri);
+	// A new picture (a thumbnail written since, or a replaced file's) is a new item, so the
+	// view loads it instead of keeping the glyph or the old picture it already holds.
+	mix(entry.thumb);
 	const int64_t id = (int64_t)(h & 0x7fffffffffffffffull);
 	return id == 0 ? 1 : id;
 }
@@ -100,7 +103,7 @@ SplatProvider::List()
 		item.order = e.order;
 		item.modified = e.modified;
 		item.dateMs = e.modified * 1000;
-		if (io_) item.bytes = io_->Size(e.uri);
+		item.bytes = e.bytes >= 0 ? e.bytes : io_ ? io_->Size(e.uri) : -1;
 		out.items.push_back(std::move(item));
 	}
 	return out;

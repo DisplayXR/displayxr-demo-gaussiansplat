@@ -67,6 +67,17 @@ bundled sample still loads behind it). The sample list is data
 thumbnail; the Library's 3D grid shows both), kept in `android/src/main/assets/thumbs/`
 and installed beside the binary on every platform.
 
+A scene of your own gets its picture the first time it opens: once it has settled,
+the viewer renders one pair of views of the opening view (1024 x 512, opaque, the
+backdrop as it opens, a centred viewer at the display's nominal distance, never the
+tracked eyes, also when the display is in 2D) and saves it in the Library's `thumbs`
+folder, named after the file's path, size and modified time — so a file replaced under
+the same name gets a new picture. The Library shows it at once if it is open,
+otherwise the next time it opens. At most 500 are kept, oldest out. A picture that
+cannot be made or written leaves the plain icon. `DXR_GS_THUMBS=0` turns this off
+(Android: `adb shell setprop debug.dxr.gs.thumbs 0`); it is off in capture and probe
+runs unless `DXR_GS_THUMBS=1`.
+
 On the **camera rig** (below) some of these mean something else, because the
 viewpoint is the photograph's and is not the user's to move: a left-click drag
 turns the *scene* about the pivot instead of rotating the display, capped at a

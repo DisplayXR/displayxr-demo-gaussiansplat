@@ -63,6 +63,8 @@
 #include "mode_keys.h"      // dxr::ApplyModeKey / kModeChordHint (input_handler.cpp resolves Ctrl+Shift+3/2/1)
 #include "browser_hud.h"    // gsbrowser:: — the Library + the viewer chrome (displayxr::ui), one HUD layer
 #include "desktop_places.h" // gsbrowser::DesktopPlaces / FileSplatIo — samples, recents, folders
+#include "library_cache.h"  // gsbrowser::TrimThumbnailCache — the thumbnail cache's limit
+#include "gs_thumbnail.h"   // GsThumbnailMaker — the Library's picture of a user scene
 #include "sample_splats.h"  // gsbrowser::SampleOpenYawRad — a sample's opening turn
 #include "gs_capture_info.h" // a photo-lifted scene's capture camera, for the Info panel
 #include "splat_safe_area.h" // gsdemo::SafeArea — the display-rig fit runs clear of the chrome
@@ -1036,6 +1038,12 @@ static void PrintViewEntry_locked() {
     ToastF("View printed to the log");
 }
 
+// The Library's places (desktop_places.h): samples, Recent, folders, thumbnails.
+static gsbrowser::DesktopPlaces g_places;
+// The Library's picture of a user scene, made the first time it opens (gs_thumbnail.h):
+// armed by a load (under g_sceneMutex, any thread), rendered by the render thread.
+static GsThumbnailMaker g_thumb;
+
 static void ApplyRigForLoadedScene_locked() {
     g_rigFlags = g_cliRigFlags;
     ApplyRigForCamera_locked(g_gsRenderer.sceneCamera(), true);
@@ -1055,6 +1063,12 @@ static void ApplyRigForLoadedScene_locked() {
     // A photo-lifted scene opens with a chip naming its capture camera.
     const std::string chip = GsCaptureChip(cam);
     if (!chip.empty()) g_toast.Show(dxr::WideFromUtf8(chip), 4.0f);
+    // A user scene opened for the first time: the Library's picture of it, once it settles
+    // (gs_thumbnail.h). A bundled sample has its own; any other load replaces a pending one.
+    {
+        const std::string& p = g_gsRenderer.scenePath();
+        g_thumb.arm(p.empty() || g_places.IsSample(p) ? std::string() : g_places.ThumbnailCachePath(p));
+    }
 }
 
 // Caller must hold g_sceneMutex and NOT g_inputMutex (the framing takes it).
@@ -1888,7 +1902,7 @@ static void OpenSystemLoadDialog(HWND hwnd) {
 // shows, the panel is asked for its 2D mode and handed back its previous one on
 // close, and the window's mouse and keys go to it.
 static bool IsStandaloneSession(const XrSessionManager* xr);  // below, with the render loop
-static gsbrowser::DesktopPlaces g_places;
+// g_places, g_thumb: defined above ApplyRigForLoadedScene_locked, their first user.
 static constexpr UINT kBrowserOtherFilesMsg = WM_USER + 2;  // "Other files...": the system dialog
 static constexpr UINT kBrowserAddFolderMsg = WM_USER + 3;   // "Add folder...": a folder dialog
 
@@ -3585,12 +3599,19 @@ static void RenderThreadFunc(
                             }
                         }
                         XrPosef cameraPose;
+                        // The opening rig's pose for the Library's picture (gs_thumbnail.h):
+                        // no chrome shift, and on the camera rig the pair's head centre with
+                        // no rest anchor and no zoom (its viewer is centred).
+                        XrPosef thumbPose;
                         if (camRig) {
                             // The HEAD CENTRE, half a baseline right of the block's `rest`
                             // (which is the LEFT capture camera) — so at rest the two
                             // rendered views land on the two capture cameras; in a mono mode
                             // it stays on `rest`. See GsCameraRig::RigPose.
                             float rigPos[3], rigRot[4];
+                            g_camRig.RigPose(false, rigPos, rigRot);
+                            thumbPose.orientation = {rigRot[0], rigRot[1], rigRot[2], rigRot[3]};
+                            thumbPose.position = {rigPos[0], rigPos[1], rigPos[2]};
                             g_camRig.RigPose(camMonoMode, rigPos, rigRot);
                             cameraPose.orientation = {rigRot[0], rigRot[1], rigRot[2], rigRot[3]};
                             // Zoom: the rig shrinks about the focus, so the camera moves
@@ -3626,6 +3647,7 @@ static void RenderThreadFunc(
                             cameraPose.position = {inputSnapshot.cameraPosX,
                                                    inputSnapshot.cameraPosY,
                                                    inputSnapshot.cameraPosZ};
+                            thumbPose = cameraPose;
                             // Centre the scene in the rect the chrome leaves
                             // (common/splat_safe_area.h): the content moves by (dx, dy) on
                             // the display plane, so the rig moves by minus that along its
@@ -3846,6 +3868,30 @@ static void RenderThreadFunc(
                         // standalone. That, not our own (hidden, creation-size)
                         // window, is the viewport the auto-fit must frame
                         // against; RefitForViewport picks it up next tick.
+                        // The Library's picture of a just-opened user scene: the rig of its
+                        // first frame, the opening one (gs_thumbnail.h).
+                        if (useRig && g_thumb.wantsRig()) {
+                            GsThumbnailRig tr;
+                            if (camRig) {
+                                XrCameraRigDXR c = camRigDesc;
+                                c.pose = thumbPose;
+                                tr.rig = GsDxrRigFromCamera(c);
+                            } else {
+                                XrDisplayRigDXR d = displayRig;
+                                d.pose = thumbPose;
+                                tr.rig = GsDxrRigFromDisplay(d);
+                            }
+                            tr.canvasWidthM = viewRigRaw.canvasSizeMeters.width;
+                            tr.canvasHeightM = viewRigRaw.canvasSizeMeters.height;
+                            if (!(tr.canvasWidthM > 0.0f && tr.canvasHeightM > 0.0f)) {
+                                tr.canvasWidthM = xr->displayWidthM;
+                                tr.canvasHeightM = xr->displayHeightM;
+                            }
+                            tr.nominalZ = ViewNominalZ() > 0.0f ? ViewNominalZ() : 0.5f;
+                            tr.cameraNearM = kGsCameraRigNearM;
+                            tr.cameraFarM = kGsCameraRigFarM;
+                            g_thumb.offerRig(tr);
+                        }
                         if (useRig) {
                             if (viewRigRaw.canvasSizeMeters.height > 0.0f)
                                 g_handCanvasHeightM = viewRigRaw.canvasSizeMeters.height;
@@ -5094,6 +5140,27 @@ static void RenderThreadFunc(
                     }
                 }
             }
+            // The Library's picture of a just-opened user scene, once it has settled: two
+            // views offscreen, opaque, with the backdrop on the display rig. On this thread,
+            // which is also the one that loads, so the scene cannot change under it.
+            bool thumbScene;
+            {
+                std::lock_guard<std::mutex> lock(g_sceneMutex);
+                thumbScene = g_gsRenderer.hasScene();
+            }
+            if (thumbScene) {
+                g_thumb.tick([](const GsThumbnailTarget& t) {
+                    g_gsRenderer.setBackdrop(t.displayRig);
+                    g_gsRenderer.setBackdropStrength(t.displayRig ? 1.0f : 0.0f);
+                    g_gsRenderer.beginFrame();
+                    for (uint32_t v = 0; v < 2; v++)
+                        g_gsRenderer.renderEye(t.image, t.format, t.width, t.height, v * t.viewSize, 0,
+                                               t.viewSize, t.viewSize, t.views[v].view, t.views[v].proj,
+                                               /*transparentBg=*/false, t.views[v].clipNear, t.views[v].clipFar,
+                                               /*clipFadeFrac=*/0.15f);
+                    g_gsRenderer.endFrame();
+                });
+            }
         } else {
             Sleep(100);
         }
@@ -5529,6 +5596,25 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         }
         const bool gsInitOk = g_gsRenderer.init(vkInstance, physDevice, vkDevice, graphicsQueue,
                                                 queueFamilyIndex, renderW, renderH);
+        // The Library's picture of a user scene (gs_thumbnail.h): written off the render
+        // thread, the cache kept to its limit, and the Library told so it can show it.
+        if (gsInitOk) {
+            const char* thumbWhy = "";
+            g_thumb.setEnabled(GsThumbnailsEnabledFromEnv(&thumbWhy));
+            if (g_thumb.enabled() && g_thumb.init(physDevice, vkDevice, graphicsQueue, queueFamilyIndex,
+                                                  (VkFormat)xr.swapchain.format, renderW, renderH)) {
+                g_thumb.setOnWritten([](bool ok, const std::string& path) {
+                    if (!ok) return;
+                    const size_t slash = path.find_last_of("/\\");
+                    gsbrowser::TrimThumbnailCache(slash == std::string::npos ? std::string() : path.substr(0, slash));
+                    gsbrowser::thumbnails_changed();
+                    LOG_INFO("Thumbnail written: %s", path.c_str());
+                });
+                LOG_INFO("Thumbnails on (%s)", thumbWhy);
+            } else {
+                LOG_INFO("Thumbnails off (%s)", thumbWhy);
+            }
+        }
 #if defined(GS_RENDERER_RUNTIME)
         // Which of the two splat renderers this GPU got, and why (run-time
         // selection, gs_auto_renderer.h). One line per session.
@@ -5808,6 +5894,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     LOG_INFO("Main thread: waiting for render thread...");
     renderThread.join();
     gsbrowser::hud_destroy();  // its swapchain and Vulkan objects, while the session and device live
+    g_thumb.shutdown();        // finishes a pending write; its Vulkan objects, while the device lives
     LOG_INFO("Main thread: render thread joined");
 
     LOG_INFO("");

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "desktop_places.h"
 
+#include "library_cache.h"
 #include "sample_splats.h"
 
 #include "Log.h"
@@ -126,13 +127,6 @@ bool LessNoCase(const std::string &a, const std::string &b)
 	return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
 		return std::tolower((unsigned char)x) < std::tolower((unsigned char)y);
 	});
-}
-
-std::string Hex64(uint64_t v)
-{
-	char buf[17];
-	std::snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)v);
-	return buf;
 }
 
 } // namespace
@@ -278,21 +272,55 @@ DesktopPlaces::Folders() const
 	return folders_;
 }
 
+bool
+DesktopPlaces::IsSample(const std::string &path) const
+{
+	std::string samplesDir;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		samplesDir = samplesDir_;
+	}
+	if (samplesDir.empty() || path.empty()) return false;
+	std::error_code ec;
+	const fs::path a = fs::absolute(fs::path(path), ec).lexically_normal();
+	for (const SampleSplat &m : kSampleSplats) {
+		std::error_code sec;
+		const fs::path b = fs::absolute(fs::path(Join(samplesDir, m.file)), sec).lexically_normal();
+		if (!ec && !sec && a == b) return true;
+	}
+	return false;
+}
+
+std::string
+DesktopPlaces::ThumbsDir() const
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	return stateDir_.empty() ? std::string() : Join(stateDir_, "thumbs");
+}
+
 std::string
 DesktopPlaces::ThumbnailCachePath(const std::string &scenePath) const
 {
-	std::string dir;
-	{
-		std::lock_guard<std::mutex> lock(mutex_);
-		dir = stateDir_;
+	const std::string dir = ThumbsDir();
+	if (dir.empty() || scenePath.empty()) return std::string();
+	// The scene's identity: where it is (absolute, normalised, so every way of naming it
+	// agrees), its size and its modified time (the file system's own clock, in us: the same
+	// number every time it is read, unlike a conversion to the system clock).
+	std::error_code ec;
+	const fs::path abs = fs::absolute(fs::path(scenePath), ec);
+	const fs::path p = ec ? fs::path(scenePath) : abs.lexically_normal();
+	const auto size = fs::file_size(p, ec);
+	if (ec) return std::string();
+	const auto t = fs::last_write_time(p, ec);
+	if (ec) return std::string();
+	const int64_t mtime = (int64_t)std::chrono::duration_cast<std::chrono::microseconds>(t.time_since_epoch()).count();
+	std::string key;
+	try {
+		key = ThumbnailKey(p.string(), (int64_t)size, mtime);
+	} catch (const std::exception &) {  // a name the ANSI code page cannot hold (Windows)
+		return std::string();
 	}
-	if (dir.empty()) return std::string();
-	uint64_t h = 1469598103934665603ull;
-	for (unsigned char c : scenePath) {
-		h ^= c;
-		h *= 1099511628211ull;
-	}
-	return Join(Join(dir, "thumbs"), Hex64(h) + ".png");
+	return Join(dir, ThumbnailFileName(key));
 }
 
 void
@@ -309,12 +337,9 @@ DesktopPlaces::List(std::vector<SplatEntry> &entries, std::vector<dxr::browser::
 	entries.clear();
 	sources.clear();
 
-	// A thumbnail cached for a scene (ThumbnailCachePath): a view pair first, then one picture.
+	// The thumbnail made when the scene was first opened (gs_thumbnail.h), if there is one.
 	auto thumbFor = [this](const std::string &path) {
 		const std::string cached = ThumbnailCachePath(path);
-		if (cached.size() < 4) return std::string();
-		const std::string pair = cached.substr(0, cached.size() - 4) + "_2x1.png";
-		if (IsFile(pair)) return pair;
 		return IsFile(cached) ? cached : std::string();
 	};
 

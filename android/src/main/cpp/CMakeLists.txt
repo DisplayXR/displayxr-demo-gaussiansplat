@@ -213,6 +213,8 @@ add_library(gausssplat_vk_android SHARED
     # gs_adreno_renderer.cpp owns a GsSplatRayCaster (depth-aware cursor ray
     # cast). Never armed on Android — compiled for the link, costs nothing.
     ${GS_COMMON}/gs_raycast.cpp
+    # The Library's picture of a user scene, made when it first opens.
+    ${GS_COMMON}/gs_thumbnail.cpp
     ${GS_COMMON}/gs_vulkan_utils.cpp
     ${GS_BROWSER_SOURCES}
     ${SHADER_HEADERS})

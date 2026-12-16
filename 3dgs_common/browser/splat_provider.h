@@ -62,6 +62,7 @@ struct SplatEntry {
 	int order = 0;         // its place in its source (every source here lists in this order)
 	std::string key;       // keeps two entries for one file apart (the same scene in Samples and Recent)
 	int64_t modified = 0;  // seconds since the epoch, 0 = unknown
+	int64_t bytes = -1;    // its size when the catalog knows it; -1: ask the SplatIo
 };
 
 // The host's list. Fills `entries`, and `sources` when it declares more than the one
@@ -123,7 +124,7 @@ private:
 	std::thread worker_;
 };
 
-// A stable item id for an entry (FNV-1a over its key and uri), never 0.
+// A stable item id for an entry (FNV-1a over its key, uri and thumbnail), never 0.
 int64_t SplatItemId(const SplatEntry &entry);
 
 } // namespace gsbrowser
