@@ -80,6 +80,9 @@ class MainActivity : NativeActivity() {
     // document it came from (its URI, size in bytes and last-modified time in ms; -1 / 0
     // when unknown): the key of the Library's picture of it.
     private external fun nativeOpenScenePath(path: String, uri: String, size: Long, mtime: Long)
+    // A pick that could not be opened before any load (`name`: what the Library called it):
+    // the Library comes back with a short message instead of closing on nothing.
+    private external fun nativeOpenFailed(name: String)
     // The Library's "Add folder..." was tapped (polled, like the open request).
     private external fun nativeConsumeAddFolderRequest(): Boolean
     // A document the Library picked (Recent, or an added folder): copy it and open it. "" = none.
@@ -113,6 +116,20 @@ class MainActivity : NativeActivity() {
     } catch (t: Throwable) {
         android.util.Log.e("gausssplat_vk_android", "library listing failed", t)
         ""
+    }
+
+    // Called by native (the render thread) when a document's scene failed to load: it does
+    // not stay in Recent.
+    @Suppress("unused")
+    fun libraryLoadFailed(uri: String) {
+        Thread {
+            try {
+                library.dropRecent(uri)
+                nativeLibraryChanged(-1)
+            } catch (t: Throwable) {
+                android.util.Log.e("gausssplat_vk_android", "dropping $uri from Recent failed", t)
+            }
+        }.start()
     }
 
     // Called by native (the render thread) when a folder's remove button is tapped.
@@ -404,6 +421,8 @@ class MainActivity : NativeActivity() {
 
     // Copy a document into the cache (or reuse its copy) and open it. Off the UI thread.
     private fun openDocument(uri: Uri, persisted: Boolean) {
+        // What the Library called it, for a message if it cannot be opened.
+        val name = library.recentName(uri.toString()) ?: (uri.lastPathSegment?.substringAfterLast('/') ?: "")
         try {
             val info = library.info(uri)
             if (info == null) {
@@ -411,24 +430,31 @@ class MainActivity : NativeActivity() {
                 val kept = library.recentCopy(uri.toString())
                 if (kept != null) {
                     library.openCopy = kept.copy
+                    library.toTop(kept.uri)  // opened again: the top of Recent, as any open
+                    nativeLibraryChanged(-1)
                     nativeOpenScenePath(kept.copy, kept.uri, kept.size, kept.mtime)
                     return
                 }
-                // Gone, or the permission was lost: it leaves Recent.
+                // Gone, or the permission was lost: it leaves Recent, and the Library says so.
                 android.util.Log.w("gausssplat_vk_android", "cannot read $uri; dropped from Recent")
                 library.dropRecent(uri.toString())
                 nativeLibraryChanged(-1)
+                nativeOpenFailed(name)
                 return
             }
             val key = nativeThumbnailKey(uri.toString(), info.size, info.mtime)
             val fromFolder = library.inFolder(uri.toString())
             val copy = library.copyFor(uri, info, key, persisted || library.isPersisted(uri.toString()), fromFolder)
-                ?: return
+            if (copy == null) {
+                nativeOpenFailed(info.name)
+                return
+            }
             library.openCopy = copy.absolutePath
             android.util.Log.i("gausssplat_vk_android", "scene staged to ${copy.absolutePath}")
             nativeOpenScenePath(copy.absolutePath, uri.toString(), info.size, info.mtime)
         } catch (t: Throwable) {
             android.util.Log.e("gausssplat_vk_android", "opening $uri failed", t)
+            try { nativeOpenFailed(name) } catch (_: Throwable) {}
         }
     }
 

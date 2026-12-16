@@ -693,9 +693,11 @@ static void StartSceneLoad(const std::string &path, bool recent, void (*onFail)(
     }
     g_loads.Load(g_gsRenderer, path, [landed](const GsLoadOutcome &o) { landed(o.ok, o.error); });
 }
-// The failure message of a load the user asked for: the old scene stays.
+// The failure message of a load the user asked for: the old scene stays, and a file
+// that cannot be opened does not stay in Recent.
 static void ToastCouldNotOpen(const std::string &path) {
     ShowToast("Could not open %s", GetPlyFilename(path).c_str());
+    gsbrowser::forget_recent(path);
     // The load had freed the old scene for room (gs_scene_prepare.h): back to the Library.
     if (!g_gsRenderer.hasScene()) gsbrowser::request_show();
 }
@@ -3501,7 +3503,18 @@ int main(int argc, char** argv) {
         }
         {
             std::string pick;
-            if (gsbrowser::take_pick(pick)) g_input.pendingLoadPath = pick;  // loads below
+            if (gsbrowser::take_pick(pick)) {
+                if (SceneFileReadable(pick)) {
+                    g_input.pendingLoadPath = pick;  // loads below
+                } else {
+                    // A Recent entry (or a folder's file) that is gone: it leaves Recent, and
+                    // the Library comes back saying so instead of closing on nothing.
+                    LOG_WARN("Library pick cannot be read: %s", pick.c_str());
+                    gsbrowser::forget_recent(pick);
+                    gsbrowser::show_notice("Could not open " + GetPlyFilename(pick));
+                    gsbrowser::request_show();
+                }
+            }
             if (gsbrowser::take_other_files()) OpenLoadDialog();
             if (gsbrowser::take_add_folder()) ChooseBrowserFolder();
             // The Library shows flat (or in 3D, its grid switch on): borrow that mode,

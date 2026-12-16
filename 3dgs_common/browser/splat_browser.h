@@ -95,6 +95,14 @@ public:
 	}
 	// The last Build()'s 3D grid; active only when SetGrid3D's `on` was.
 	const dxr::browser::Grid3DFrame &Frame3D() const { return frame3D_; }
+	// A short message over the page (e.g. "Could not open x.ply"), for `seconds` from the
+	// next Build(). A newer one replaces it.
+	void ShowNotice(const std::string &text, double seconds = 3.5)
+	{
+		notice_ = text;
+		noticeFor_ = seconds;
+		noticeUntil_ = -1.0;
+	}
 
 private:
 	enum class Target { None, Grid, Back, OtherFiles, Show2D, Show3D, Title, Sheet };
@@ -144,6 +152,10 @@ private:
 	int pressedRow_ = -1;
 	bool pressedRemove_ = false;
 	float sidebarScroll_ = 0.0f;
+	std::string notice_;        // ShowNotice()'s text ("" = none)
+	double noticeFor_ = 0.0;    // its duration, started by the next Build()
+	double noticeUntil_ = -1.0; // when it goes (-1: not started)
+	void DrawNotice(float hudW, float hudH, double now);
 	bool listed_ = false;  // a list has arrived since Reset()
 	bool ready_ = false;
 };

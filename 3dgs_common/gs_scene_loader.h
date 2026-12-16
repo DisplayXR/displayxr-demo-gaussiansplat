@@ -204,6 +204,9 @@ bool ValidatePlyFile(const std::string& path);
 // Validate that a file path points to a valid 3DGS scene file (.ply, .spz or
 // .sog). Returns true if the file exists and has a supported extension.
 bool ValidateSceneFile(const std::string& path);
+// ValidateSceneFile, and the file opens for reading now (a Recent entry whose file was
+// moved, deleted or locked away fails here, before any load starts).
+bool SceneFileReadable(const std::string& path);
 
 // Extract the filename (without directory) from a full path.
 std::string GetPlyFilename(const std::string& path);

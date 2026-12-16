@@ -462,6 +462,19 @@ class SceneLibrary(
         return r
     }
 
+    // A Recent scene opened again from its kept copy: to the top of Recent, as any open.
+    fun toTop(uri: String) {
+        synchronized(this) {
+            val i = recent.indexOfFirst { it.uri == uri }
+            if (i <= 0) return
+            recent.add(0, recent.removeAt(i))
+            save()
+        }
+    }
+
+    // A Recent scene's display name (null when it is not in Recent).
+    fun recentName(uri: String): String? = synchronized(this) { recent.firstOrNull { it.uri == uri }?.name }
+
     // Forget a Recent scene that cannot be read any more, and give back its own read
     // permission (a document deleted after "Other files..." keeps one otherwise).
     fun dropRecent(uri: String) {

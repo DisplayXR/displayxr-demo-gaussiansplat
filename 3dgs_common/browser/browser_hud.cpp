@@ -96,6 +96,7 @@ std::atomic<bool> g_reduced_motion{false};    // chrome_reduced_motion()
 std::mutex g_mutex;  // the pick, and the desktop input queue
 std::string g_pick;
 bool g_picked = false;
+std::string g_notice;  // show_notice(), for the page's next frame (under g_mutex)
 
 struct InputEvent {
 	enum Type { Move, Button, Wheel, Leave, KeyEvent } type;
@@ -555,6 +556,21 @@ note_opened(const std::string &path)
 }
 
 void
+forget_recent(const std::string &path)
+{
+	Hud *hud = g_hud;
+	if (hud == nullptr || hud->init.places == nullptr) return;
+	if (hud->init.places->ForgetRecent(path)) g_relist.store(true, std::memory_order_relaxed);
+}
+
+void
+show_notice(const std::string &text)
+{
+	std::lock_guard<std::mutex> lock(g_mutex);
+	g_notice = text;
+}
+
+void
 thumbnails_changed()
 {
 	g_relist.store(true, std::memory_order_relaxed);
@@ -922,6 +938,14 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 		hud->provider->Refresh();
 	}
 	if (page && g_places_close.exchange(false, std::memory_order_relaxed)) hud->browser.ClosePlaces();
+	if (page) {
+		std::string notice;
+		{
+			std::lock_guard<std::mutex> lock(g_mutex);
+			notice.swap(g_notice);
+		}
+		if (!notice.empty()) hud->browser.ShowNotice(notice);
+	}
 
 	const uint32_t f = hud->frame;
 	hud->frame = (hud->frame + 1) % kFramesInFlight;

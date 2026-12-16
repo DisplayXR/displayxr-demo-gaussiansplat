@@ -49,6 +49,8 @@ public:
 
 	// A scene was opened: put it at the top of Recent and save.
 	void NoteOpened(const std::string &path);
+	// A scene could not be opened: it leaves Recent (saved). False: it was not there.
+	bool ForgetRecent(const std::string &path);
 	// Add a folder to the list (no-op if it is there already); false if it is not a folder.
 	bool AddFolder(const std::string &path);
 	void RemoveFolder(size_t index);
