@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <string>
 #include <cstdint>
 #include <vector>
@@ -154,6 +155,24 @@ struct GsSceneViewpoint {
     //! `thumbnail`: a zip entry name, kept for the UI of a later slice.
     std::string thumbnail;
 };
+
+// ── Stopping a parse that is no longer wanted (gs_load_queue.h) ─────────────
+// A thread that parses a scene in the background installs its cancel flag for the
+// duration of the call (GsLoadCancelScope). The parsers check it where they can stop
+// cheaply (PLY: every block of records; SOG: before and after each texture plane;
+// SPZ: before and after the decode) and then fail with the error "cancelled". The
+// flag is per thread: a parse on any other thread never sees it.
+class GsLoadCancelScope {
+public:
+    explicit GsLoadCancelScope(const std::atomic<bool>* cancel);
+    ~GsLoadCancelScope();
+    GsLoadCancelScope(const GsLoadCancelScope&) = delete;
+    GsLoadCancelScope& operator=(const GsLoadCancelScope&) = delete;
+private:
+    const std::atomic<bool>* prev_;
+};
+// True when this thread's parse was cancelled.
+bool GsLoadCancelled();
 
 // Parse a binary PLY file and return GPU-ready vertices.
 // Applies: sigmoid(opacity), exp(scale), normalize(rotation), SH de-interleave.

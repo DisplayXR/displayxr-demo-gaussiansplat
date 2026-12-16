@@ -103,6 +103,34 @@ bool GsAutoRenderer::init(VkInstance instance,
 
 bool GsAutoRenderer::loadScene(const char* scenePath) { GS_AUTO_FWD(loadScene(scenePath), false); }
 
+GsPrepareConfig GsAutoRenderer::prepareConfig() const
+{
+    if (graphics_) return graphics_->prepareConfig();
+    if (compute_) return compute_->prepareConfig();
+    GsPrepareConfig c;
+    c.kind = kind_ == GsRendererKind::Graphics ? GsPrepareKind::Graphics : GsPrepareKind::Compute;
+    return c;
+}
+
+std::unique_ptr<GsPreparedScene> GsAutoRenderer::prepareScene(const char* path, const GsPrepareConfig& config,
+                                                              std::string* error)
+{
+    return config.kind == GsPrepareKind::Graphics ? GsAdrenoRenderer::prepareScene(path, config, error)
+                                                  : GsRenderer::prepareScene(path, config, error);
+}
+
+bool GsAutoRenderer::beginAdopt(std::unique_ptr<GsPreparedScene> prepared)
+{
+    if (graphics_) return graphics_->beginAdopt(std::move(prepared));
+    if (compute_) return compute_->beginAdopt(std::move(prepared));
+    return false;
+}
+
+int GsAutoRenderer::adoptStep(uint64_t byteBudget) { GS_AUTO_FWD(adoptStep(byteBudget), -1); }
+void GsAutoRenderer::abortAdopt() { GS_AUTO_FWD_VOID(abortAdopt()); }
+bool GsAutoRenderer::adopting() const { GS_AUTO_FWD(adopting(), false); }
+uint64_t GsAutoRenderer::sceneGpuBytes() const { GS_AUTO_FWD(sceneGpuBytes(), (uint64_t)0); }
+
 bool GsAutoRenderer::loadDebugScene(float x, float y, float z, float radius)
 {
     return compute_ ? compute_->loadDebugScene(x, y, z, radius) : false;

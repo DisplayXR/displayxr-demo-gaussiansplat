@@ -41,6 +41,9 @@
 #include "gs_camera_rig.h"  // GsSceneMeasurements
 #include "gs_scene_fit.h"   // GsFitBounds  // GsVertex, GsSceneCamera
 #include "gs_raycast.h"     // GsSplatRayCaster (depth-aware cursor)
+#include "gs_scene_prepare.h" // GsPreparedScene
+
+#include <memory>
 
 #include <vulkan/vulkan.h>
 #include <string>
@@ -62,9 +65,22 @@ struct GsAdrenoRenderer {
               uint32_t renderWidth,
               uint32_t renderHeight);
 
-    // Load a .spz or .ply Gaussian-splat scene: parse, upload, precompute 3D
-    // covariance, build the per-scene GPU pipeline.
+    // Load a .spz / .ply / .sog scene synchronously, on the render thread:
+    // prepareScene() + beginAdopt() + adoptStep() in one call. Kept for the MCP tool,
+    // deterministic runs and tests; the legs load through GsLoadQueue.
     bool loadScene(const char* scenePath);
+
+    // ── Loading in two halves (gs_scene_prepare.h, gs_load_queue.h) ──────────
+    // The same contract as GsRenderer's: prepareScene() on any thread, then
+    // beginAdopt() + adoptStep() on the render thread, outside beginFrame/endFrame.
+    GsPrepareConfig prepareConfig() const;
+    static std::unique_ptr<GsPreparedScene> prepareScene(const char* path, const GsPrepareConfig& config,
+                                                         std::string* error = nullptr);
+    bool beginAdopt(std::unique_ptr<GsPreparedScene> prepared);
+    int adoptStep(uint64_t byteBudget);
+    void abortAdopt();
+    bool adopting() const { return adoptScene_ != nullptr; }
+    uint64_t sceneGpuBytes() const;
 
     bool hasScene() const { return sceneLoaded_; }
     const std::string& scenePath() const { return loadedScenePath_; }
@@ -448,6 +464,7 @@ private:
 
     // ── CPU-side scene data (auto-framing + depth-quant range) ──
     std::vector<float> posX_, posY_, posZ_;  // gaussian centers
+    std::vector<GsPreparedScene::RobustBounds> robust_;  // measured at prepare
     bool cursorRayCast_ = false;             // see setCursorRayCast()
     GsSplatRayCaster rayCaster_;
     float sceneBBoxMin_[3] = {0, 0, 0};
@@ -465,6 +482,11 @@ private:
                         uint32_t vpWidth, uint32_t vpHeight,
                         float clipNear, float clipFar, float clipFadeFrac);
     void cleanupScene();
+    // ── An adoption in progress (beginAdopt / adoptStep) ──
+    std::unique_ptr<GsPreparedScene> adoptScene_;
+    GsBuffer adoptVertex_;
+    GsChunkedUpload adoptUpload_;
+    bool commitAdopt();
     // Present pass (#143).
     bool usePresentPass(VkFormat swapchainFormat);
     bool ensurePresentPipeline(VkFormat attachmentFormat);

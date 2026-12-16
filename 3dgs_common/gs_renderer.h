@@ -26,12 +26,9 @@
 #include "gs_camera_rig.h"  // GsSceneMeasurements
 #include "gs_scene_fit.h"   // GsFitBounds  // GsVertex (used by filterFloaters signature)
 #include "gs_raycast.h"     // GsSplatRayCaster (depth-aware cursor)
+#include "gs_scene_prepare.h" // GsPreparedScene, GsPickData
 
-struct GsPickData {
-    float px, py, pz;   // world-space position
-    float maxScale;      // max(sx, sy, sz) — sphere radius for ray test
-    float opacity;       // for scoring (favor visible splats)
-};
+#include <memory>
 
 struct GsRenderer {
     // Initialize with the OpenXR runtime's Vulkan resources.
@@ -43,9 +40,31 @@ struct GsRenderer {
               uint32_t renderWidth,
               uint32_t renderHeight);
 
-    // Load a .ply Gaussian splatting scene file.
-    // Parses PLY, uploads vertex data, creates compute pipelines & buffers.
+    // Load a scene file synchronously, on the render thread: prepareScene() +
+    // beginAdopt() + adoptStep() in one call. Kept for the MCP tool, deterministic
+    // runs and tests; the legs load through GsLoadQueue (gs_load_queue.h).
     bool loadScene(const char* plyPath);
+
+    // ── Loading in two halves (gs_scene_prepare.h, gs_load_queue.h) ──────────
+    // 1. prepareScene(), ANY thread: parse + every CPU derivation, into a
+    //    GsPreparedScene. `config` is prepareConfig() of the renderer that will
+    //    adopt it, taken on the render thread. Null on failure, with `error` set.
+    // 2. beginAdopt() + adoptStep(), render thread, outside a frame: upload the
+    //    vertices into a new buffer, at most `byteBudget` bytes a call, while the old
+    //    scene keeps rendering (unless the memory rule frees it first:
+    //    GsKeepOldSceneWhileLoading), then swap the new scene in. adoptStep: 1 = the
+    //    new scene is loaded, 0 = call again (next frame), -1 = failed
+    //    (lastLoadError()). A failure before the swap leaves the old scene. abortAdopt()
+    //    drops an adoption in progress; cleanup() does too.
+    GsPrepareConfig prepareConfig() const;
+    static std::unique_ptr<GsPreparedScene> prepareScene(const char* path, const GsPrepareConfig& config,
+                                                         std::string* error = nullptr);
+    bool beginAdopt(std::unique_ptr<GsPreparedScene> prepared);
+    int adoptStep(uint64_t byteBudget);
+    void abortAdopt();
+    bool adopting() const { return adoptScene_ != nullptr; }
+    //! About what the loaded scene holds on the GPU (0: none).
+    uint64_t sceneGpuBytes() const;
 
     // Load a debug scene: single red splat at the given position/radius.
     bool loadDebugScene(float x, float y, float z, float radius);
@@ -475,4 +494,10 @@ private:
                         float clipNear = 0.0f, float clipFar = 0.0f,
                         float clipFadeFrac = 0.0f);
     void cleanupScene();
+
+    // ── An adoption in progress (beginAdopt / adoptStep) ─────────────────
+    std::unique_ptr<GsPreparedScene> adoptScene_;
+    GsBuffer adoptVertex_;
+    GsChunkedUpload adoptUpload_;
+    bool commitAdopt();
 };

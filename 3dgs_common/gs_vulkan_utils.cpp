@@ -396,6 +396,105 @@ bool gsUploadBuffer(VkDevice device,
     return true;
 }
 
+uint64_t gsLargestDeviceLocalHeap(VkPhysicalDevice physDevice)
+{
+    if (physDevice == VK_NULL_HANDLE) return 0;
+    VkPhysicalDeviceMemoryProperties mp = {};
+    vkGetPhysicalDeviceMemoryProperties(physDevice, &mp);
+    uint64_t best = 0;
+    for (uint32_t i = 0; i < mp.memoryHeapCount; i++) {
+        if ((mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mp.memoryHeaps[i].size > best)
+            best = mp.memoryHeaps[i].size;
+    }
+    return best;
+}
+
+bool GsChunkedUpload::begin(VkDevice device, VkPhysicalDevice physDevice, VkQueue queue, uint32_t queueFamily,
+                            VkBuffer dst, const void* src, VkDeviceSize bytes, VkDeviceSize chunkBytes)
+{
+    destroy();
+    if (device == VK_NULL_HANDLE || dst == VK_NULL_HANDLE || src == nullptr || bytes == 0) return false;
+    device_ = device;
+    queue_ = queue;
+    dst_ = dst;
+    src_ = static_cast<const unsigned char*>(src);
+    bytes_ = bytes;
+    done_ = 0;
+    chunk_ = chunkBytes < bytes ? chunkBytes : bytes;
+    if (chunk_ == 0) chunk_ = bytes;
+    staging_ = gsCreateBuffer(device, physDevice, chunk_, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT | VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+    pci.queueFamilyIndex = queueFamily;
+    bool ok = staging_.buffer != VK_NULL_HANDLE &&
+              vkMapMemory(device, staging_.memory, 0, chunk_, 0, &mapped_) == VK_SUCCESS &&
+              vkCreateCommandPool(device, &pci, nullptr, &pool_) == VK_SUCCESS;
+    if (ok) {
+        VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        ai.commandPool = pool_;
+        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ai.commandBufferCount = 1;
+        VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        ok = vkAllocateCommandBuffers(device, &ai, &cmd_) == VK_SUCCESS &&
+             vkCreateFence(device, &fci, nullptr, &fence_) == VK_SUCCESS;
+    }
+    if (!ok) destroy();
+    return ok;
+}
+
+int GsChunkedUpload::step(VkDeviceSize budget)
+{
+    if (device_ == VK_NULL_HANDLE) return -1;
+    VkDeviceSize moved = 0;
+    while (done_ < bytes_ && (moved == 0 || moved < budget)) {
+        const VkDeviceSize n = (bytes_ - done_) < chunk_ ? (bytes_ - done_) : chunk_;
+        memcpy(mapped_, src_ + done_, (size_t)n);
+        vkResetCommandBuffer(cmd_, 0);
+        VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (vkBeginCommandBuffer(cmd_, &bi) != VK_SUCCESS) return -1;
+        VkBufferCopy region = {0, done_, n};
+        vkCmdCopyBuffer(cmd_, staging_.buffer, dst_, 1, &region);
+        if (vkEndCommandBuffer(cmd_) != VK_SUCCESS) return -1;
+        VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd_;
+        vkResetFences(device_, 1, &fence_);
+        if (vkQueueSubmit(queue_, 1, &si, fence_) != VK_SUCCESS) return -1;
+        // Only this copy: the staging buffer is reused by the next one.
+        if (vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return -1;
+        done_ += n;
+        moved += n;
+    }
+    return done_ >= bytes_ ? 1 : 0;
+}
+
+void GsChunkedUpload::destroy()
+{
+    if (device_ == VK_NULL_HANDLE) return;
+    if (fence_ != VK_NULL_HANDLE) {
+        // A copy is only ever in flight inside step(); nothing to wait for here.
+        vkDestroyFence(device_, fence_, nullptr);
+        fence_ = VK_NULL_HANDLE;
+    }
+    if (pool_ != VK_NULL_HANDLE) {
+        vkDestroyCommandPool(device_, pool_, nullptr);  // frees cmd_
+        pool_ = VK_NULL_HANDLE;
+    }
+    cmd_ = VK_NULL_HANDLE;
+    if (mapped_ != nullptr) {
+        vkUnmapMemory(device_, staging_.memory);
+        mapped_ = nullptr;
+    }
+    gsDestroyBuffer(device_, staging_);
+    device_ = VK_NULL_HANDLE;
+    queue_ = VK_NULL_HANDLE;
+    dst_ = VK_NULL_HANDLE;
+    src_ = nullptr;
+    bytes_ = done_ = chunk_ = 0;
+}
+
 // ── Radix-sort subgroup-size precondition ──────────────────────────────────
 // Contract and rationale: gs_vulkan_utils.h.
 

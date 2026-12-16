@@ -255,6 +255,10 @@ add_library(gs_renderer STATIC
     gs_renderer_choice.h
     gs_scene_loader.h
     gs_scene_loader.cpp
+    gs_scene_prepare.h
+    gs_scene_prepare.cpp
+    gs_load_queue.h
+    gs_load_queue.cpp
     gs_spz_loader.h
     gs_spz_loader.cpp
     gs_sog_loader.h
@@ -409,6 +413,20 @@ if(NOT ANDROID)
     set_target_properties(gs_library_cache_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     if(MSVC)
         set_target_properties(gs_library_cache_test PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        )
+    endif()
+
+    # gs_load_queue_test: loading in the background (gs_load_queue.h) with a stand-in
+    # renderer: a newer request drops the older (its `done` never runs), a failure keeps
+    # the scene on screen, the old-scene memory rule (gs_scene_prepare.h), and a PLY
+    # parse that stops when cancelled. Links gs_renderer for the queue and the loaders;
+    # calls no Vulkan entry point. CI runs it on Linux; exit 0 = pass.
+    add_executable(gs_load_queue_test gs_load_queue_test.cpp)
+    target_link_libraries(gs_load_queue_test PRIVATE gs_renderer ${SPZ_ZLIB_TARGET})
+    set_target_properties(gs_load_queue_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    if(MSVC)
+        set_target_properties(gs_load_queue_test PROPERTIES
             MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
         )
     endif()

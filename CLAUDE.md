@@ -167,6 +167,28 @@ both sides share one implementation. The touch Library's places sheet (title + c
 can be seen on macOS with `DXR_GS_BROWSER_TOUCH=1` and `DXR_GS_VIEW_PROBE` `tap@FX/FY`. displayxr-common is pinned to a COMMIT while its UI kit PR (#106) is open; move
 the pin to the tag it ships in.
 
+## Loading a scene (`3dgs_common/gs_load_queue.h`, `gs_scene_prepare.h`)
+
+Every load on every leg goes through `GsLoadQueue` (same names and shape as the Model
+Viewer's `ModelLoadQueue`): a worker reads, parses and prepares the scene
+(`<Renderer>::prepareScene`, static, CPU only: decode, cull, decimation, fit, pick set,
+bounds; Android's APK sample copy is its `Stage`), and the render thread uploads the
+vertices in pieces (`Pump`, 48 MB a call, outside `beginFrame`/`endFrame`) and swaps the
+scene in (`beginAdopt` / `adoptStep` / `commitAdopt`). What depends on "loaded" (framing,
+viewpoints, Recent, the thumbnail's arming, the title, the capture chip) runs in the
+load's `done`, on the render thread, after the swap. A newer `Load` drops an older one
+(the PLY, SOG and SPZ readers stop early through `GsLoadCancelled()`). The old scene stays
+on screen until the swap unless `GsKeepOldSceneWhileLoading` says the two do not fit
+(Android/unified: 40% of the device heap, desktop: 75%, and 512 MB of system memory left
+after the upload); then it is freed first and the leg shows the backdrop with
+"Loading..." (after 0.3 s, never in see-through). The MCP `load_splat` tool and capture /
+probe runs (`DXR_GS_CAPTURE_FRAME`, `DXR_GS_VIEW_PROBE`, ...) load at once with `LoadNow`
+so frame-counted scripts still see the scene; `DXR_GS_BACKGROUND_LOAD=1` loads in the
+background anyway (macOS, a test aid for interaction during a load). `loadScene()` stays
+as the synchronous form of the same two halves. Quit does not wait for a parse:
+`Shutdown(200)` detaches a worker that cannot stop yet and the desktop legs end with
+`GsQuitWithoutWaiting`.
+
 ## OpenXR + Vulkan integration notes
 
 - Uses `XR_KHR_vulkan_enable` (creates own VkInstance/Device).

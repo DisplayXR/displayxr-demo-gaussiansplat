@@ -213,6 +213,13 @@ jobs:
         if: needs.DetectChanges.outputs.docs_only != 'true'
         run: ./build/3dgs_common/gs_library_cache_test
 
+      # Loading in the background (3dgs_common/gs_load_queue_test.cpp): a newer request
+      # drops the older, a failure keeps the scene, the old-scene memory rule, a cancelled
+      # PLY parse. CPU-only.
+      - name: Load queue unit test
+        if: needs.DetectChanges.outputs.docs_only != 'true'
+        run: ./build/3dgs_common/gs_load_queue_test
+
       # Pinch-gesture math for Ultraleap / XR_EXT_hand_tracking hands
       # (3dgs_common/gs_hand_gestures_test.cpp, #179). CPU-only.
       - name: Hand gestures unit test
