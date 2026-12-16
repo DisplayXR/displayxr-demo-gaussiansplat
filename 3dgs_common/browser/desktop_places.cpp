@@ -30,9 +30,11 @@ namespace fs = std::filesystem;
 
 namespace gsbrowser {
 
+using namespace dxr::library;  // library_cache.h
+
 namespace {
 
-// kMaxRecent, kMaxFolders (source bits 2..17), kMaxFolderDepth, kMaxFolderScenes: the
+// kMaxRecent, kMaxFolders (source bits 2..17), kMaxFolderDepth, kMaxFolderFiles: the
 // Library's limits, shared with Android (library_cache.h).
 
 constexpr int kBitSamples = 0;
@@ -409,7 +411,7 @@ DesktopPlaces::List(std::vector<SplatEntry> &entries, std::vector<dxr::browser::
 		std::error_code ec;
 		fs::recursive_directory_iterator it(fs::path(folders[f]), fs::directory_options::skip_permission_denied, ec);
 		const fs::recursive_directory_iterator end;
-		while (!ec && it != end && found.size() < kMaxFolderScenes) {
+		while (!ec && it != end && found.size() < kMaxFolderFiles) {
 			const fs::directory_entry &de = *it;
 			try {
 				// string() throws on Windows for a name the ANSI code page cannot hold; the

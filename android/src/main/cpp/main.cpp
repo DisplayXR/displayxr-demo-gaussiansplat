@@ -77,7 +77,7 @@
 #include "asset_splat_io.h"
 #include "android_places.h"  // the Library's Recent and added folders (SceneLibrary.kt)
 #include "desktop_places.h"  // kSourceFolder: the tag of an added folder's source
-#include "library_cache.h"  // gsbrowser::ThumbnailKey / TrimThumbnailCache — the thumbnail cache
+#include "library_cache.h"  // dxr::library::ThumbnailKey / TrimThumbnailCache — the thumbnail cache
 #include "gs_thumbnail.h"   // GsThumbnailMaker — the Library's picture of a user scene
 #include "sample_splats.h"
 #include "gs_capture_info.h"  // a photo-lifted scene's capture camera, for the Info panel
@@ -1275,7 +1275,7 @@ gs_init()
 		                                      g_swapchain_format, g_views[0].width, g_views[0].height)) {
 			g_thumb.setOnWritten([](bool ok, const std::string &path) {
 				if (!ok) return;
-				gsbrowser::TrimThumbnailCache(g_thumbs_dir);
+				dxr::library::TrimThumbnailCache(g_thumbs_dir);
 				gsbrowser::thumbnails_changed();
 				LOGI("Thumbnail written: %s", path.c_str());
 			});
@@ -3030,7 +3030,7 @@ Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeOpenScenePath(
 	// not tell a replaced file from the old one).
 	std::string thumb;
 	if (!g_thumbs_dir.empty() && !uri.empty() && size >= 0)
-		thumb = g_thumbs_dir + "/" + gsbrowser::ThumbnailFileName(gsbrowser::ThumbnailKey(uri, (int64_t)size, (int64_t)mtime));
+		thumb = g_thumbs_dir + "/" + dxr::library::ThumbnailFileName(dxr::library::ThumbnailKey(uri, (int64_t)size, (int64_t)mtime));
 	{
 		std::lock_guard<std::mutex> lock(g_picked_path_mutex);
 		g_picked_path = chars;
@@ -3072,8 +3072,8 @@ extern "C" JNIEXPORT jintArray JNICALL
 Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeLibraryLimits(
     JNIEnv *env, jobject /*thiz*/)
 {
-	const jint v[4] = {(jint)gsbrowser::kMaxRecent, (jint)gsbrowser::kMaxFolders, (jint)gsbrowser::kMaxFolderDepth,
-	                   (jint)gsbrowser::kMaxFolderScenes};
+	const jint v[4] = {(jint)dxr::library::kMaxRecent, (jint)dxr::library::kMaxFolders, (jint)dxr::library::kMaxFolderDepth,
+	                   (jint)dxr::library::kMaxFolderFiles};
 	jintArray out = env->NewIntArray(4);
 	if (out != nullptr) env->SetIntArrayRegion(out, 0, 4, v);
 	return out;
@@ -3083,7 +3083,7 @@ extern "C" JNIEXPORT jlongArray JNICALL
 Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeCopyLimits(
     JNIEnv *env, jobject /*thiz*/)
 {
-	const jlong v[2] = {(jlong)gsbrowser::kMaxCopyBytes, (jlong)gsbrowser::kMinFreeBytes};
+	const jlong v[2] = {(jlong)dxr::library::kMaxCopyBytes, (jlong)dxr::library::kMinFreeBytes};
 	jlongArray out = env->NewLongArray(2);
 	if (out != nullptr) env->SetLongArrayRegion(out, 0, 2, v);
 	return out;
@@ -3106,14 +3106,14 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeSanitizeName(
     JNIEnv *env, jobject /*thiz*/, jstring name)
 {
-	return env->NewStringUTF(gsbrowser::SanitizeDisplayName(JniString(env, name)).c_str());
+	return env->NewStringUTF(dxr::library::SanitizeDisplayName(JniString(env, name)).c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativeThumbnailKey(
     JNIEnv *env, jobject /*thiz*/, jstring uri, jlong size, jlong mtime)
 {
-	return env->NewStringUTF(gsbrowser::ThumbnailKey(JniString(env, uri), (int64_t)size, (int64_t)mtime).c_str());
+	return env->NewStringUTF(dxr::library::ThumbnailKey(JniString(env, uri), (int64_t)size, (int64_t)mtime).c_str());
 }
 
 extern "C" JNIEXPORT jintArray JNICALL
@@ -3121,7 +3121,7 @@ Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativePlanCopyEviction(
     JNIEnv *env, jobject /*thiz*/, jobjectArray paths, jlongArray bytes, jlongArray last_used, jlong incoming,
     jlong free_bytes, jlong max_total, jlong min_free, jstring keep)
 {
-	std::vector<gsbrowser::CachedCopy> copies;
+	std::vector<dxr::library::CachedCopy> copies;
 	const jsize n = paths != nullptr ? env->GetArrayLength(paths) : 0;
 	if (n > 0 && bytes != nullptr && last_used != nullptr && env->GetArrayLength(bytes) == n &&
 	    env->GetArrayLength(last_used) == n) {
@@ -3130,7 +3130,7 @@ Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativePlanCopyEviction(
 		env->GetLongArrayRegion(last_used, 0, n, u.data());
 		for (jsize i = 0; i < n; ++i) {
 			jstring p = (jstring)env->GetObjectArrayElement(paths, i);
-			gsbrowser::CachedCopy c;
+			dxr::library::CachedCopy c;
 			c.path = JniString(env, p);
 			c.bytes = (int64_t)b[(size_t)i];
 			c.lastUsed = (int64_t)u[(size_t)i];
@@ -3138,7 +3138,7 @@ Java_com_displayxr_gausssplat_1vk_1android_MainActivity_nativePlanCopyEviction(
 			if (p != nullptr) env->DeleteLocalRef(p);
 		}
 	}
-	const std::vector<size_t> plan = gsbrowser::PlanCopyEviction(copies, (int64_t)incoming, (int64_t)free_bytes,
+	const std::vector<size_t> plan = dxr::library::PlanCopyEviction(copies, (int64_t)incoming, (int64_t)free_bytes,
 	                                                              (int64_t)max_total, (int64_t)min_free,
 	                                                              JniString(env, keep));
 	jintArray out = env->NewIntArray((jsize)plan.size());
