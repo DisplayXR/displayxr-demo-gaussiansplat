@@ -207,20 +207,9 @@ class SceneLibrary(
             fs = folders.toList()
             rs = recent.toList()
         }
-        val out = StringBuilder()
-        // Recent: a scene that has a copy, or can be read again.
-        var dropped = false
-        for (r in rs) {
-            val readable = (r.copy.isNotEmpty() && File(r.copy).isFile) || (r.folder && inFolder(r.uri)) ||
-                hasPersistedRead(r.uri)
-            if (!readable) {
-                synchronized(this) { dropped = recent.remove(r) || dropped }
-                continue
-            }
-            out.append("R\t").append(r.uri).append('\t').append(r.size).append('\t').append(r.mtime)
-                .append('\t').append(field(r.name)).append('\n')
-        }
-        if (dropped) save()
+        // The folders first: their scan gives each scene's size and modified time now.
+        val folderOut = StringBuilder()
+        val now = HashMap<String, Pair<Long, Long>>()
         for (f in fs) {
             val scenes = mutableListOf<Array<String>>()
             val tree = Uri.parse(f.uri)
@@ -233,15 +222,46 @@ class SceneLibrary(
                     false
                 }
             }
-            out.append("F\t").append(if (available) 1 else 0).append('\t').append(field(f.name)).append('\n')
+            folderOut.append("F\t").append(if (available) 1 else 0).append('\t').append(field(f.name)).append('\n')
             // By path, case-insensitively, as the desktop lists a folder.
             scenes.sortBy { it[4].lowercase() }
             for (s in scenes) {
-                out.append("S\t").append(s[0]).append('\t').append(s[1]).append('\t').append(s[2])
+                now[s[0]] = Pair(s[1].toLongOrNull() ?: -1L, s[2].toLongOrNull() ?: 0L)
+                folderOut.append("S\t").append(s[0]).append('\t').append(s[1]).append('\t').append(s[2])
                     .append('\t').append(field(s[3])).append('\n')
             }
             Log.i(TAG, "browser: folder ${f.name}: ${scenes.size} scene(s)${if (available) "" else " (unavailable)"}")
         }
+        val out = StringBuilder()
+        // Recent: a scene that has a copy, or can be read again. One found in a folder takes
+        // its size and modified time from the scan, so a file replaced under the same name
+        // shows its own picture (the thumbnail key) here too.
+        var changed = false
+        for (r0 in rs) {
+            var r = r0
+            val readable = (r.copy.isNotEmpty() && File(r.copy).isFile) || (r.folder && inFolder(r.uri)) ||
+                hasPersistedRead(r.uri)
+            if (!readable) {
+                synchronized(this) { changed = recent.remove(r) || changed }
+                continue
+            }
+            val stamp = now[r.uri]
+            if (stamp != null && (stamp.first != r.size || stamp.second != r.mtime)) {
+                val updated = r.copy(size = stamp.first, mtime = stamp.second)
+                synchronized(this) {
+                    val at = recent.indexOf(r)
+                    if (at >= 0) {
+                        recent[at] = updated
+                        changed = true
+                    }
+                }
+                r = updated
+            }
+            out.append("R\t").append(r.uri).append('\t').append(r.size).append('\t').append(r.mtime)
+                .append('\t').append(field(r.name)).append('\n')
+        }
+        if (changed) save()
+        out.append(folderOut)
         return out.toString()
     }
 
@@ -442,11 +462,17 @@ class SceneLibrary(
         return r
     }
 
-    // Forget a Recent scene that cannot be read any more.
+    // Forget a Recent scene that cannot be read any more, and give back its own read
+    // permission (a document deleted after "Other files..." keeps one otherwise).
     fun dropRecent(uri: String) {
+        val persisted: Boolean
         synchronized(this) {
-            if (!recent.removeAll { it.uri == uri }) return
+            val gone = recent.filter { it.uri == uri }
+            if (gone.isEmpty()) return
+            recent.removeAll(gone.toSet())
             save()
+            persisted = gone.any { it.persisted }
         }
+        if (persisted) releaseIfUnused(uri, alsoRecent = true)
     }
 }
