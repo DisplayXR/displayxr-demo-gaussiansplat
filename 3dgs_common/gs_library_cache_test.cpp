@@ -49,7 +49,7 @@ size_t CountPngs(const fs::path &dir)
 
 int main()
 {
-	using namespace gsbrowser;
+	using namespace dxr::library;
 
 	std::printf("ThumbnailKey\n");
 	{
@@ -98,9 +98,9 @@ int main()
 		Check(SanitizeDisplayName("My Scene (2).spz") == "My Scene (2).spz", "spaces and brackets are kept");
 		Check(SanitizeDisplayName("../../etc/passwd") == "_.._etc_passwd", "no path can leave the dir");
 		Check(SanitizeDisplayName("a/b\\c.ply") == "a_b_c.ply", "separators become _");
-		Check(SanitizeDisplayName("..") == "scene", "\"..\" is not a name");
-		Check(SanitizeDisplayName(".") == "scene", "\".\" is not a name");
-		Check(SanitizeDisplayName("") == "scene", "never empty");
+		Check(SanitizeDisplayName("..") == "file", "\"..\" is not a name");
+		Check(SanitizeDisplayName(".") == "file", "\".\" is not a name");
+		Check(SanitizeDisplayName("") == "file", "never empty");
 		Check(SanitizeDisplayName(".hidden.ply") == "hidden.ply", "no hidden files");
 		Check(SanitizeDisplayName("bad:*?\"<>|\x01name.sog") == "bad________name.sog", "reserved and control characters");
 		Check(SanitizeDisplayName("caf\xc3\xa9.ply") == "caf\xc3\xa9.ply", "UTF-8 is kept whole");

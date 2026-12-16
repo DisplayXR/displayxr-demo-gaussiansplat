@@ -63,7 +63,7 @@
 #include "mode_keys.h"      // dxr::ApplyModeKey / kModeChordHint (input_handler.cpp resolves Ctrl+Shift+3/2/1)
 #include "browser_hud.h"    // gsbrowser:: — the Library + the viewer chrome (displayxr::ui), one HUD layer
 #include "desktop_places.h" // gsbrowser::DesktopPlaces / FileSplatIo — samples, recents, folders
-#include "library_cache.h"  // gsbrowser::TrimThumbnailCache — the thumbnail cache's limit
+#include "library_cache.h"  // dxr::library::TrimThumbnailCache — the thumbnail cache's limit
 #include "gs_thumbnail.h"   // GsThumbnailMaker — the Library's picture of a user scene
 #include "sample_splats.h"  // gsbrowser::SampleOpenYawRad — a sample's opening turn
 #include "gs_capture_info.h" // a photo-lifted scene's capture camera, for the Info panel
@@ -5606,7 +5606,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                 g_thumb.setOnWritten([](bool ok, const std::string& path) {
                     if (!ok) return;
                     const size_t slash = path.find_last_of("/\\");
-                    gsbrowser::TrimThumbnailCache(slash == std::string::npos ? std::string() : path.substr(0, slash));
+                    dxr::library::TrimThumbnailCache(slash == std::string::npos ? std::string() : path.substr(0, slash));
                     gsbrowser::thumbnails_changed();
                     LOG_INFO("Thumbnail written: %s", path.c_str());
                 });

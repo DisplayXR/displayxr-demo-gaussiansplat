@@ -9,7 +9,7 @@
 
 namespace fs = std::filesystem;
 
-namespace gsbrowser {
+namespace dxr::library {
 
 namespace {
 
@@ -120,7 +120,7 @@ SanitizeDisplayName(const std::string &displayName)
 		while (keep > 0 && ((unsigned char)s[keep] & 0xC0) == 0x80) --keep;  // a continuation byte
 		s = s.substr(0, keep) + ext;
 	}
-	if (s.empty() || s[0] == '.') s = "scene" + s;
+	if (s.empty() || s[0] == '.') s = "file" + s;
 	return s;
 }
 
@@ -148,4 +148,4 @@ PlanCopyEviction(const std::vector<CachedCopy> &copies, int64_t incomingBytes, i
 	return out;
 }
 
-} // namespace gsbrowser
+} // namespace dxr::library

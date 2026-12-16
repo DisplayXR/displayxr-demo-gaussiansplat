@@ -16,6 +16,8 @@
 #define PLACES_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "gausssplat_vk_android", __VA_ARGS__)
 
 namespace gsbrowser {
+
+using namespace dxr::library;  // library_cache.h
 namespace {
 
 // The Item::sources bits, as on the desktop (desktop_places.cpp).

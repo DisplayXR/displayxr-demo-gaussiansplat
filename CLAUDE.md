@@ -152,9 +152,11 @@ through draws nothing; the display-rig fit frames the safe rect (`common/splat_s
 the camera rig never does. Samples: `sample_splats.h` + `thumbs/<stem>_2x1.png` (1024x512
 view pair) under `android/src/main/assets/thumbs/`, installed beside the binary on every
 platform. A user scene's picture is made on its first open (`3dgs_common/gs_thumbnail.h`:
-one offscreen view pair of the opening rig, encoded off the render thread) and stored as
+one offscreen view pair of the opening rig; the render thread only records and submits it,
+the writer thread reads it back and encodes it) and stored as
 `<ThumbnailKey(path or URI, size, mtime)>_2x1.png` (`browser/library_cache.h`, the ONE key
-function the writer and the Library share, same name as the Model Viewer's); cache limit
+function the writer and the Library share; namespace `dxr::library`, the same files byte
+for byte as the Model Viewer's); cache limit
 500, oldest out. Off: `DXR_GS_THUMBS=0`, and by default in capture / probe runs. Android
 places: `SceneLibrary.kt` keeps the folders (document trees, persisted read) + Recent in
 SharedPreferences and the copies in `<cache>/library/<key>/<sanitized name>`; the native
