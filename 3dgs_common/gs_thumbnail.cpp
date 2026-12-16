@@ -31,6 +31,19 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// Memory for the readback: host-cached where the device has it. A CPU read of uncached
+// (write-combined) memory is slow, and the copy out of it runs on the render thread.
+VkMemoryPropertyFlags ReadbackMemoryFlags(VkPhysicalDevice phys)
+{
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+    const VkMemoryPropertyFlags cached = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    for (uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
+        if ((mp.memoryTypes[i].propertyFlags & cached) == cached) return cached;
+    }
+    return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+}
+
 // The live path's matrices (common/view_rig_math.h: mat4_view_from_xr_pose,
 // mat4_from_xr_fov), over displayxr-common's plain types.
 void Identity(float* m)
@@ -229,6 +242,12 @@ bool GsThumbnailMaker::init(VkPhysicalDevice physicalDevice, VkDevice device, Vk
 
 void GsThumbnailMaker::shutdown()
 {
+    // A picture still in flight: let its readback finish, so the writer can take it and
+    // nothing is destroyed under the GPU.
+    if (pending_ && device_ != VK_NULL_HANDLE && fence_ != VK_NULL_HANDLE) {
+        vkWaitForFences(device_, 1, &fence_, VK_TRUE, 2000ull * 1000 * 1000);
+        pollPending();
+    }
     if (writer_.joinable()) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -253,6 +272,8 @@ void GsThumbnailMaker::shutdown()
     image_ = VK_NULL_HANDLE;
     imageMem_ = VK_NULL_HANDLE;
     ready_ = false;
+    pending_ = false;
+    readbackInUse_.store(false);
     path_.clear();
     haveRig_ = false;
 }
@@ -337,9 +358,14 @@ bool GsThumbnailMaker::ensureTarget()
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(device_, &bci, nullptr, &readback_) != VK_SUCCESS) return false;
     vkGetBufferMemoryRequirements(device_, readback_, &req);
-    if (!gsTryFindMemoryType(phys_, req.memoryTypeBits,
-                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &type))
-        return false;
+    VkMemoryPropertyFlags want = ReadbackMemoryFlags(phys_);
+    if (!gsTryFindMemoryType(phys_, req.memoryTypeBits, want, &type)) {
+        want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        if (!gsTryFindMemoryType(phys_, req.memoryTypeBits, want, &type)) return false;
+    }
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(phys_, &mp);
+    readbackCoherent_ = (mp.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
     mai.allocationSize = req.size;
     mai.memoryTypeIndex = type;
     if (vkAllocateMemory(device_, &mai, nullptr, &readbackMem_) != VK_SUCCESS) return false;
@@ -362,6 +388,9 @@ bool GsThumbnailMaker::ensureTarget()
 bool GsThumbnailMaker::tick(const RenderFn& render)
 {
     takeArm();
+    pollPending();
+    // One picture at a time: the last one's readback is still in flight or being copied.
+    if (pending_ || readbackInUse_.load()) return false;
     if (!armed() || !haveRig_) return false;
     if (++frames_ < kGsThumbnailSettleFrames) return false;
     const std::string path = path_;
@@ -422,40 +451,73 @@ bool GsThumbnailMaker::tick(const RenderFn& render)
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd_;
-    if (vkQueueSubmit(queue_, 1, &si, fence_) != VK_SUCCESS ||
-        vkWaitForFences(device_, 1, &fence_, VK_TRUE, 2000ull * 1000 * 1000) != VK_SUCCESS) {
-        // A fence that never signalled may still have work in flight on the buffer:
-        // stop using it for the rest of the run.
-        THUMB_LOG("thumbnail: %s skipped and thumbnails off for this run (the readback did not finish)", path.c_str());
+    if (vkQueueSubmit(queue_, 1, &si, fence_) != VK_SUCCESS) {
+        THUMB_LOG("thumbnail: %s skipped and thumbnails off for this run (the readback was not submitted)", path.c_str());
         failed_ = true;
         return true;
     }
-    Job job;
-    job.path = path;
-    job.width = target.width;
-    job.height = target.height;
-    job.rgba.resize((size_t)target.width * target.height * 4);
-    void* mapped = nullptr;
-    if (vkMapMemory(device_, readbackMem_, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS || mapped == nullptr) {
-        THUMB_LOG("thumbnail: %s skipped (could not map the readback)", path.c_str());
-        return true;
-    }
-    std::memcpy(job.rgba.data(), mapped, job.rgba.size());
-    vkUnmapMemory(device_, readbackMem_);
-    const bool bgra = format_ == VK_FORMAT_B8G8R8A8_UNORM;
-    for (size_t i = 0; i < job.rgba.size(); i += 4) {
-        if (bgra) std::swap(job.rgba[i], job.rgba[i + 2]);
-        job.rgba[i + 3] = 255;  // opaque, whatever the window does
-    }
-    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    // The render thread does not wait for it: later ticks poll the fence (pollPending), and
+    // the writer thread copies the pixels out and encodes them.
+    pending_ = true;
+    pendingPath_ = path;
+    pendingWidth_ = target.width;
+    pendingHeight_ = target.height;
+    pendingSince_ = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(pendingSince_ - t0).count();
     THUMB_LOG("thumbnail: rendered %ux%u (%s rig) in %.1f ms -> %s", target.width, target.height,
               target.displayRig ? "display" : "camera", ms, path.c_str());
+    return true;
+}
+
+void GsThumbnailMaker::pollPending()
+{
+    if (!pending_) return;
+    const VkResult r = vkGetFenceStatus(device_, fence_);
+    if (r == VK_NOT_READY) {
+        if (std::chrono::steady_clock::now() - pendingSince_ < std::chrono::seconds(2)) return;
+    }
+    pending_ = false;
+    if (r != VK_SUCCESS) {
+        // A fence that never signalled may still have work in flight on the buffer:
+        // stop using it for the rest of the run.
+        THUMB_LOG("thumbnail: %s skipped and thumbnails off for this run (the readback did not finish)",
+                  pendingPath_.c_str());
+        failed_ = true;
+        return;
+    }
+    Job job;
+    job.path = pendingPath_;
+    job.width = pendingWidth_;
+    job.height = pendingHeight_;
+    job.bgra = format_ == VK_FORMAT_B8G8R8A8_UNORM;
+    job.fromReadback = true;
+    readbackInUse_.store(true);  // the writer copies it out, then clears this
     {
         std::lock_guard<std::mutex> lock(mutex_);
         jobs_.push_back(std::move(job));
     }
     wake_.notify_all();
-    return true;
+}
+
+// Writer thread: the pixels of a finished readback, out of the mapped buffer.
+bool GsThumbnailMaker::copyReadback(Job& job)
+{
+    job.rgba.resize((size_t)job.width * job.height * 4);
+    void* mapped = nullptr;
+    bool ok = vkMapMemory(device_, readbackMem_, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS && mapped != nullptr;
+    if (ok) {
+        if (!readbackCoherent_) {
+            VkMappedMemoryRange range = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+            range.memory = readbackMem_;
+            range.offset = 0;
+            range.size = VK_WHOLE_SIZE;
+            vkInvalidateMappedMemoryRanges(device_, 1, &range);
+        }
+        std::memcpy(job.rgba.data(), mapped, job.rgba.size());
+        vkUnmapMemory(device_, readbackMem_);
+    }
+    readbackInUse_.store(false);
+    return ok;
 }
 
 void GsThumbnailMaker::writerLoop()
@@ -472,6 +534,17 @@ void GsThumbnailMaker::writerLoop()
         WrittenFn done = onWritten_;
         lock.unlock();
 
+        // Off the render thread: the pixels, RGBA, opaque whatever the window does.
+        if (job.fromReadback && !copyReadback(job)) {
+            THUMB_LOG("thumbnail: %s skipped (could not map the readback)", job.path.c_str());
+            if (done) done(false, job.path);
+            lock.lock();
+            continue;
+        }
+        for (size_t i = 0; i + 3 < job.rgba.size(); i += 4) {
+            if (job.bgra) std::swap(job.rgba[i], job.rgba[i + 2]);
+            job.rgba[i + 3] = 255;
+        }
         bool ok = false;
         std::error_code ec;
         const fs::path dst(job.path);

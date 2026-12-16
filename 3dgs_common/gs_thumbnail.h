@@ -20,14 +20,17 @@
  *   - a square crop of the window's canvas about its centre, framed like the window;
  *   - opaque, with the normal backdrop, also when the app runs see-through. No UI.
  *
- * Flow, all on the render thread except the PNG encode:
+ * Flow, all on the render thread except the read-back and the PNG encode:
  *   arm(path)     a user scene loaded; its picture is missing: make one at `path`.
  *                 Replaces a pending one (the file was replaced before it settled).
  *   offerRig(r)   each frame while wantsRig(): the first one offered is kept.
  *   tick(render)  each frame after xrEndFrame: once kGsThumbnailSettleFrames have passed
  *                 since the rig was taken, `render` draws the two views into this class's
- *                 image, the pixels are read back, and a worker thread encodes the PNG
- *                 (written to a temp name, then renamed). One try per arm: a failure
+ *                 image and the copy into a host buffer is submitted; the render thread
+ *                 never waits for it. A later tick sees its fence signalled and hands it
+ *                 to a worker thread, which copies the pixels out, makes them RGBA and
+ *                 opaque, and encodes the PNG (written to a temp name, then renamed). One
+ *                 picture is in flight at a time. One try per arm: a failure
  *                 leaves the plain icon, logged once, never retried in that run.
  *   cancel()      the scene was closed or replaced before it settled.
  */
@@ -37,6 +40,8 @@
 
 #include "dxr_view_math.h"  // dxr_rig (displayxr-common)
 
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -139,6 +144,7 @@ private:
     VkDeviceMemory imageMem_ = VK_NULL_HANDLE;
     VkBuffer readback_ = VK_NULL_HANDLE;
     VkDeviceMemory readbackMem_ = VK_NULL_HANDLE;
+    bool readbackCoherent_ = true;  // else the mapping is invalidated before it is read
     VkCommandPool pool_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
@@ -153,9 +159,19 @@ private:
 
     struct Job {
         std::string path;
-        std::vector<uint8_t> rgba;
+        std::vector<uint8_t> rgba;  // as read back; the writer makes it RGBA and opaque
         uint32_t width = 0, height = 0;
+        bool bgra = false;
+        bool fromReadback = false;  // the writer copies `rgba` out of the readback buffer first
     };
+    // The picture in flight: submitted, its fence not yet seen signalled (render thread).
+    bool pending_ = false;
+    std::string pendingPath_;
+    uint32_t pendingWidth_ = 0, pendingHeight_ = 0;
+    std::chrono::steady_clock::time_point pendingSince_;
+    std::atomic<bool> readbackInUse_{false};  // the writer has not copied the readback out yet
+    void pollPending();
+    bool copyReadback(Job& job);
     std::mutex mutex_;
     std::condition_variable wake_;
     std::deque<Job> jobs_;
