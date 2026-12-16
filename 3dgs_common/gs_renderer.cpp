@@ -882,6 +882,10 @@ std::unique_ptr<GsPreparedScene> GsRenderer::prepareScene(const char* plyPath, c
     // copy is dropped) and BEFORE any decimation, so no number here moves with
     // a perf knob. See GsSceneMeasurements.
     p->measurements = GsMeasureScene(vertices);
+    if (GsLoadCancelled()) {
+        if (errorOut) *errorOut = "cancelled";
+        return nullptr;
+    }
 
     // Load-time opacity cull (perf): compact out near-transparent gaussians
     // before upload. scale_opacity[3] is the sigmoid'd opacity in [0,1]. These
@@ -947,6 +951,10 @@ std::unique_ptr<GsPreparedScene> GsRenderer::prepareScene(const char* plyPath, c
     // reasons, both load-bearing.)
     p->fitBounds = GsResolveFitBounds(vertices.data(), vertices.size(), 64u);
     GsBackdropTint(vertices.data(), vertices.size(), p->backdropTint);
+    if (GsLoadCancelled()) {
+        if (errorOut) *errorOut = "cancelled";
+        return nullptr;
+    }
     // This leg shipped the flood-fill, so `--fit=legacy` and `--fit=flood`
     // are the same picture here. Kept explicit so the A/B means the same
     // thing on both legs.
