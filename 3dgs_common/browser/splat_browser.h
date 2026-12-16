@@ -79,6 +79,9 @@ public:
 	int RemovedFolder() const { return removedFolder_; }
 	// Show the source whose Source::tag is `tag` once the next list arrives (a folder just added).
 	void SelectTagWhenListed(int tag) { selectTag_ = tag; }
+	//! Touch: the places sheet under the title (Back closes it before the Library).
+	bool PlacesOpen() const { return placesOpen_; }
+	void ClosePlaces() { placesOpen_ = false; }
 
 	// Before Build: `available` shows the "2D | 3D" switch (the panel has a 3D mode); `on`
 	// is its state, and makes Build() list the pair tiles in Frame3D(); `seeThrough` leaves

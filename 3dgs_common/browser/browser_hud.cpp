@@ -80,6 +80,8 @@ std::atomic<bool> g_showing{false};
 std::atomic<bool> g_show_request{false};
 std::atomic<bool> g_hide_request{false};
 std::atomic<bool> g_other_files{false};
+std::atomic<bool> g_places_open{false};   // touch: the places sheet is open (Back closes it)
+std::atomic<bool> g_places_close{false};
 std::atomic<bool> g_add_folder{false};
 std::atomic<bool> g_relist{false};         // thumbnails_changed() / refresh(): list again while showing
 std::atomic<int> g_select_tag{-1};         // refresh(tag): the source to show once listed
@@ -444,6 +446,10 @@ request_back()
 {
 	if (!g_showing.load(std::memory_order_relaxed) && !g_show_request.load(std::memory_order_relaxed)) {
 		return false;
+	}
+	if (g_places_open.load(std::memory_order_relaxed)) {
+		g_places_close.store(true, std::memory_order_relaxed);  // Back closes the places sheet first
+		return true;
 	}
 	g_show_request.store(false, std::memory_order_relaxed);
 	g_hide_request.store(true, std::memory_order_relaxed);
@@ -861,6 +867,7 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 	}
 	if (g_hide_request.exchange(false, std::memory_order_relaxed)) {
 		g_showing.store(false, std::memory_order_relaxed);
+		g_places_open.store(false, std::memory_order_relaxed);
 	}
 	const bool show = g_show_request.exchange(false, std::memory_order_relaxed);
 	const bool page = g_showing.load(std::memory_order_relaxed) || show;
@@ -914,6 +921,7 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 		if (tag >= 0) hud->browser.SelectTagWhenListed(tag);
 		hud->provider->Refresh();
 	}
+	if (page && g_places_close.exchange(false, std::memory_order_relaxed)) hud->browser.ClosePlaces();
 
 	const uint32_t f = hud->frame;
 	hud->frame = (hud->frame + 1) % kFramesInFlight;
@@ -941,6 +949,7 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 		hud->browser.SetGrid3D(have3D, have3D && g_grid3d.load(std::memory_order_relaxed), hud->gridDrawn);
 		hud->gridDrawn = false;
 		action = hud->browser.Build((float)hud->w, (float)hud->h, now_s());
+		g_places_open.store(hud->browser.PlacesOpen(), std::memory_order_relaxed);
 		hud->built = true;
 		// The chrome is off while the page shows: no sheet left open, no hit rects.
 		dxr::ui::ChromeFrame off;
