@@ -3350,12 +3350,13 @@ android_main(struct android_app *app)
 						const size_t slash = path.find_last_of('/');
 						JavaVM *vm = app->activity->vm;
 						jobject activity = app->activity->clazz;
+						// The Library closed when the pick was made (a tile and "Other files..."
+						// alike), so the load runs behind the viewer. Landing does not close it
+						// again: a Library the user opened during the load stays open.
 						load_scene_path(path, slash == std::string::npos ? path : path.substr(slash + 1), thumb,
 						                [vm, activity, uri](bool ok) {
-							                // A scene opened from the Library's "Other files...".
-							                if (ok) gsbrowser::request_back();
 							                // A document that could not be opened leaves Recent.
-							                else if (!uri.empty())
+							                if (!ok && !uri.empty())
 								                gsbrowser::CallActivityStringMethod(vm, activity, "libraryLoadFailed", uri);
 						                });
 					}
