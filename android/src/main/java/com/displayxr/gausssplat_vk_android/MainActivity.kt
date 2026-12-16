@@ -467,6 +467,9 @@ class MainActivity : NativeActivity() {
         super.onResume()
         pushRotation()
         pushReducedMotion()
+        // Back from the background with the Library up: its folders may have changed while
+        // the app was away, so it lists again (a no-op when the page is not showing).
+        try { nativeLibraryChanged(-1) } catch (_: Throwable) {}
     }
 
     override fun onDestroy() {
