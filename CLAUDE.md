@@ -155,7 +155,14 @@ platform. A user scene's picture is made on its first open (`3dgs_common/gs_thum
 one offscreen view pair of the opening rig, encoded off the render thread) and stored as
 `<ThumbnailKey(path or URI, size, mtime)>_2x1.png` (`browser/library_cache.h`, the ONE key
 function the writer and the Library share, same name as the Model Viewer's); cache limit
-500, oldest out. Off: `DXR_GS_THUMBS=0`, and by default in capture / probe runs. displayxr-common is pinned to a COMMIT while its UI kit PR (#106) is open; move
+500, oldest out. Off: `DXR_GS_THUMBS=0`, and by default in capture / probe runs. Android
+places: `SceneLibrary.kt` keeps the folders (document trees, persisted read) + Recent in
+SharedPreferences and the copies in `<cache>/library/<key>/<sanitized name>`; the native
+catalog (`android/src/main/cpp/browser/android_places.h`) asks it for a tab-separated
+listing on the provider thread each time the Library opens. The limits, the safe file
+name, the copy-eviction plan and the key come from `library_cache.h` through JNI, so
+both sides share one implementation. The touch Library's places sheet (title + chevron)
+can be seen on macOS with `DXR_GS_BROWSER_TOUCH=1` and `DXR_GS_VIEW_PROBE` `tap@FX/FY`. displayxr-common is pinned to a COMMIT while its UI kit PR (#106) is open; move
 the pin to the tag it ships in.
 
 ## OpenXR + Vulkan integration notes

@@ -83,7 +83,12 @@ On **Android** the Library's title opens its places: Samples, Recent and your fo
 access to it (up to 16 folders, each listed 4 levels deep, at most 1000 scenes) and
 lists it again each time the Library opens. A folder that is gone, or whose access was
 taken back, shows as unavailable; its ✕ removes it from the list (the folder itself is
-untouched). A scene opens from a copy in the app's cache.
+untouched). Scenes opened with **Other files...** or from a folder go to **Recent**
+(newest first, 24 at most) and stay there across restarts. A scene opens from a copy in
+the app's cache: the copies total at most 2 GB and never leave the device with less
+than 1 GB free, oldest removed first, never the one open. A removed copy is made again
+the next time its scene opens when it can still be read; a Recent scene that cannot is
+dropped from the list.
 
 On the **camera rig** (below) some of these mean something else, because the
 viewpoint is the photograph's and is not the user's to move: a left-click drag

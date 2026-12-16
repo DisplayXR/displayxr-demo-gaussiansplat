@@ -2,23 +2,29 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The Library's user places on Android: the folders added with "Add folder..." (document
-// trees, ACTION_OPEN_DOCUMENT_TREE, with a persisted read permission), kept across restarts
-// in SharedPreferences; and the copies the scene loaders read (they need a file path; a
-// document is only a content URI), in the app's cache.
+// trees, ACTION_OPEN_DOCUMENT_TREE, with a persisted read permission) and Recent (the scenes
+// opened, newest first), kept across restarts in SharedPreferences; and the copies the
+// scene loaders read (they need a file path; a document is only a content URI), in the
+// app's cache.
 //
 // The native catalog (cpp/browser/android_places.h) asks for a listing each time the
 // Library opens, on its own thread; libraryListing() scans the folders there, never on the
 // UI or the render thread. The limits are the desktop's (library_cache.h, read through JNI):
-// at most 16 folders, each listed 4 levels deep and at most 1000 scenes.
+// at most 16 folders, each listed 4 levels deep and at most 1000 scenes; Recent keeps 24.
 //
 // Copies: one per document, <cache>/library/<key>/<name>, where <key> is the document's
-// thumbnail key and <name> its display name made safe (SanitizeDisplayName).
+// thumbnail key and <name> its display name made safe (SanitizeDisplayName). They total at
+// most 2 GB and never leave the device with less than 1 GB free: before a copy, the oldest
+// are removed first (PlanCopyEviction), never the one open. A removed copy of a scene that
+// can be read again (it is in an added folder, or its read permission was persisted) is
+// copied again when it is next opened; otherwise its Recent entry goes with it.
 
 package com.displayxr.gausssplat_vk_android
 
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Log
@@ -49,18 +55,39 @@ class SceneLibrary(
 
     data class Folder(val uri: String, val name: String)
 
+    // A scene opened once. `copy` is its file in the cache ("" when there is none now);
+    // `persisted`: its own read permission was persisted ("Other files..."); `folder`: it
+    // was opened from an added folder.
+    data class Recent(
+        val uri: String,
+        val name: String,
+        val size: Long,
+        val mtime: Long,
+        var copy: String,
+        val persisted: Boolean,
+        val folder: Boolean,
+    )
+
     // What a document is now: its display name, size (-1 unknown) and modified time (ms, 0 unknown).
     data class DocInfo(val name: String, val size: Long, val mtime: Long)
 
+    private val maxRecent get() = limits.getOrElse(0) { 24 }
     private val maxFolders get() = limits.getOrElse(1) { 16 }
     private val maxDepth get() = limits.getOrElse(2) { 4 }
     private val maxScenes get() = limits.getOrElse(3) { 1000 }
 
     private val folders = mutableListOf<Folder>()
+    private val recent = mutableListOf<Recent>()
     private val copiesDir = File(context.cacheDir, "library")
+
+    // The copy the viewer has open: never evicted.
+    @Volatile var openCopy: String = ""
 
     init {
         load()
+        // The old flow kept one picked scene in <files>/picked and wiped it on every pick;
+        // copies live in the cache now.
+        try { File(context.filesDir, "picked").deleteRecursively() } catch (_: Throwable) {}
     }
 
     // ── State ───────────────────────────────────────────────────────────────
@@ -73,17 +100,36 @@ class SceneLibrary(
                 val o = fa.getJSONObject(i)
                 if (folders.size < maxFolders) folders.add(Folder(o.getString("uri"), o.optString("name")))
             }
+            val ra = JSONArray(prefs.getString("recent", "[]"))
+            for (i in 0 until ra.length()) {
+                val o = ra.getJSONObject(i)
+                if (recent.size >= maxRecent) break
+                recent.add(
+                    Recent(
+                        o.getString("uri"), o.optString("name"), o.optLong("size", -1), o.optLong("mtime", 0),
+                        o.optString("copy"), o.optBoolean("persisted"), o.optBoolean("folder"),
+                    )
+                )
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "library state unreadable, starting empty", t)
             folders.clear()
+            recent.clear()
         }
     }
 
     @Synchronized private fun save() {
         val fa = JSONArray()
         for (f in folders) fa.put(JSONObject().put("uri", f.uri).put("name", f.name))
+        val ra = JSONArray()
+        for (r in recent) {
+            ra.put(
+                JSONObject().put("uri", r.uri).put("name", r.name).put("size", r.size).put("mtime", r.mtime)
+                    .put("copy", r.copy).put("persisted", r.persisted).put("folder", r.folder)
+            )
+        }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString("folders", fa.toString()).apply()
+            .putString("folders", fa.toString()).putString("recent", ra.toString()).apply()
     }
 
     private fun hasPersistedRead(uri: String): Boolean = try {
@@ -109,7 +155,7 @@ class SceneLibrary(
             if (at >= 0) return at
             if (folders.size >= maxFolders) {
                 Log.w(TAG, "folder not added: already $maxFolders")
-                releaseIfUnused(tree.toString())
+                releaseIfUnused(tree.toString(), alsoRecent = false)
                 return -1
             }
             folders.add(Folder(tree.toString(), name))
@@ -126,12 +172,13 @@ class SceneLibrary(
             gone = folders.removeAt(index)
             save()
         }
-        releaseIfUnused(gone.uri)
+        releaseIfUnused(gone.uri, alsoRecent = false)
     }
 
-    private fun releaseIfUnused(uri: String) {
+    private fun releaseIfUnused(uri: String, alsoRecent: Boolean) {
         synchronized(this) {
             if (folders.any { it.uri == uri }) return
+            if (alsoRecent && recent.any { it.uri == uri && it.persisted }) return
         }
         try {
             context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -152,10 +199,28 @@ class SceneLibrary(
 
     // ── Listing (the native catalog's thread) ───────────────────────────────
 
-    // The listing android_places.h parses: each folder and its scenes.
+    // The listing android_places.h parses: Recent, then each folder and its scenes.
     fun listing(): String {
-        val fs = synchronized(this) { folders.toList() }
+        val fs: List<Folder>
+        val rs: List<Recent>
+        synchronized(this) {
+            fs = folders.toList()
+            rs = recent.toList()
+        }
         val out = StringBuilder()
+        // Recent: a scene that has a copy, or can be read again.
+        var dropped = false
+        for (r in rs) {
+            val readable = (r.copy.isNotEmpty() && File(r.copy).isFile) || (r.folder && inFolder(r.uri)) ||
+                hasPersistedRead(r.uri)
+            if (!readable) {
+                synchronized(this) { dropped = recent.remove(r) || dropped }
+                continue
+            }
+            out.append("R\t").append(r.uri).append('\t').append(r.size).append('\t').append(r.mtime)
+                .append('\t').append(field(r.name)).append('\n')
+        }
+        if (dropped) save()
         for (f in fs) {
             val scenes = mutableListOf<Array<String>>()
             val tree = Uri.parse(f.uri)
@@ -245,8 +310,9 @@ class SceneLibrary(
     }
 
     // A file to load for `uri`: its copy, made now if there is none (or it is stale). Any
-    // thread but the UI's (a copy can be large). Null when it cannot be read. `key` is its
-    // thumbnail key (the copy's folder).
+    // thread but the UI's (a copy can be large). Null when it cannot be read or does not
+    // fit. `key` is its thumbnail key (the copy's folder); `persisted` / `fromFolder` say
+    // how it can be read again later.
     fun copyFor(uri: Uri, info: DocInfo, key: String, persisted: Boolean, fromFolder: Boolean): File? {
         val dir = File(copiesDir, key)
         val dst = File(dir, sanitize(info.name))
@@ -257,7 +323,13 @@ class SceneLibrary(
             return null
         }
         if (dst.isFile && (info.size < 0 || dst.length() == info.size)) {
+            dst.setLastModified(System.currentTimeMillis())  // last used: the eviction's order
+            note(uri, info, dst.absolutePath, persisted, fromFolder)
             return dst
+        }
+        if (!makeRoom(if (info.size > 0) info.size else 0L)) {
+            Log.w(TAG, "no room for a copy of ${info.name} (${info.size} bytes)")
+            return null
         }
         dir.mkdirs()
         val tmp = File(dir, dst.name + ".part")
@@ -276,7 +348,74 @@ class SceneLibrary(
         } finally {
             if (tmp.exists()) tmp.delete()
         }
+        note(uri, info, dst.absolutePath, persisted, fromFolder)
         return dst
+    }
+
+    // Remove the oldest copies until `incoming` more bytes fit the limits. False if even
+    // without every other copy it would not.
+    private fun makeRoom(incoming: Long): Boolean {
+        val files = (copiesDir.listFiles() ?: emptyArray()).flatMap { d -> (d.listFiles() ?: emptyArray()).filter { it.isFile } }
+        val paths = files.map { it.absolutePath }.toTypedArray()
+        val bytes = files.map { it.length() }.toLongArray()
+        val used = files.map { it.lastModified() }.toLongArray()
+        val free = try { StatFs(context.cacheDir.path).availableBytes } catch (_: Throwable) { Long.MAX_VALUE / 4 }
+        val maxTotal = copyLimits.getOrElse(0) { 2L shl 30 }
+        val minFree = copyLimits.getOrElse(1) { 1L shl 30 }
+        val evict = planEviction(paths, bytes, used, incoming, free, maxTotal, minFree, openCopy)
+        var total = bytes.sum()
+        var freeAfter = free
+        for (i in evict) {
+            val f = files[i]
+            Log.i(TAG, "library: removing the copy ${f.path} (${f.length()} bytes) to make room")
+            total -= f.length()
+            freeAfter += f.length()
+            f.delete()
+            f.parentFile?.delete()
+            forgetCopy(f.absolutePath)
+        }
+        return total + incoming <= maxTotal && freeAfter - incoming >= minFree
+    }
+
+    // A copy is gone: a scene that can be read again keeps its Recent entry (it is copied
+    // again on open); any other entry goes with it.
+    @Synchronized private fun forgetCopy(path: String) {
+        val it = recent.iterator()
+        while (it.hasNext()) {
+            val r = it.next()
+            if (r.copy != path) continue
+            if ((r.folder && inFolder(r.uri)) || (r.persisted && hasPersistedRead(r.uri))) {
+                r.copy = ""
+            } else {
+                it.remove()
+            }
+        }
+        save()
+    }
+
+    // `uri` was opened: to the top of Recent (newest first, at most maxRecent).
+    private fun note(uri: Uri, info: DocInfo, copy: String, persisted: Boolean, fromFolder: Boolean) {
+        val dropped = mutableListOf<Recent>()
+        synchronized(this) {
+            val old = recent.firstOrNull { it.uri == uri.toString() }
+            if (old != null) recent.remove(old)
+            recent.add(
+                0,
+                Recent(
+                    uri.toString(), info.name, info.size, info.mtime, copy,
+                    persisted || (old?.persisted ?: false), fromFolder || (old?.folder ?: false),
+                )
+            )
+            while (recent.size > maxRecent) dropped.add(recent.removeAt(recent.size - 1))
+            save()
+        }
+        for (r in dropped) {
+            if (r.copy.isNotEmpty() && r.copy != openCopy) {
+                File(r.copy).delete()
+                File(r.copy).parentFile?.delete()
+            }
+            if (r.persisted) releaseIfUnused(r.uri, alsoRecent = true)
+        }
     }
 
     // Was `uri` opened from an added folder (a scene under one of the trees)?
@@ -289,6 +428,25 @@ class SceneLibrary(
             fs.any { DocumentsContract.getTreeDocumentId(Uri.parse(it.uri)) == treeId && Uri.parse(it.uri).authority == u.authority }
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    fun isPersisted(uri: String): Boolean = synchronized(this) { recent.any { it.uri == uri && it.persisted } } || hasPersistedRead(uri)
+
+    // A Recent scene's copy, if it still exists: it opens even when the document cannot be
+    // read any more (its permission was not kept).
+    fun recentCopy(uri: String): Recent? {
+        val r = synchronized(this) { recent.firstOrNull { it.uri == uri }?.copy() } ?: return null
+        if (r.copy.isEmpty() || !File(r.copy).isFile) return null
+        File(r.copy).setLastModified(System.currentTimeMillis())
+        return r
+    }
+
+    // Forget a Recent scene that cannot be read any more.
+    fun dropRecent(uri: String) {
+        synchronized(this) {
+            if (!recent.removeAll { it.uri == uri }) return
+            save()
         }
     }
 }
