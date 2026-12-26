@@ -462,7 +462,10 @@ and `dxr`. Rules:
   scale of the capture baseline, on the display rig as a reduction only (clamped to
   [0, 1], multiplied onto the user's own depth setting). On the display rig
   `dxr.parallax_factor` reduces the head movement the same way; give both the same
-  value to keep depth and look-around in proportion.
+  value to keep depth and look-around in proportion. A file rarely needs them: when a
+  view is framed on the display rig, the viewer measures how far behind the screen its
+  visible, detailed background lies, and lowers both just enough to keep it comfortable
+  (`3dgs_common/gs_comfort.h`, one limit for every scene; the lower of the two wins).
 - **Authoring.** `P` (Windows, macOS, Linux) prints the current pose to the log as a
   ready-to-paste `views` entry, in the current view's rig. The viewer never writes the
   file.

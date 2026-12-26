@@ -81,6 +81,7 @@
 #include <string>
 #include <vector>
 
+#include "gs_comfort.h"
 #include "gs_scene_loader.h"  // GsVertex, GsSceneCamera
 #include "gs_scene_fit.h"     // GsFitBounds — the photo-lift signature reads the object blob
 
@@ -443,6 +444,9 @@ struct GsSceneMeasurements {
     //! and 0.0226 / 0.6999 on the two object scans — see
     //! kGsPhotoLiftMinForwardFrac.
     float forwardFraction = 0.0f;
+
+    //! What the display rig's comfort rule looks at (gs_comfort.h).
+    std::vector<GsDepthSample> depthSamples;
 };
 
 //! Why a cloud does or does not look like a photo lift.

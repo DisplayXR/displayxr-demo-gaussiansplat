@@ -267,6 +267,8 @@ add_library(gs_renderer STATIC
     gs_camera_rig.cpp
     gs_viewpoints.h
     gs_viewpoints.cpp
+    gs_comfort.h
+    gs_comfort.cpp
     gs_scene_fit.h
     gs_scene_fit.cpp
     gs_raycast.h
@@ -400,6 +402,17 @@ if(NOT ANDROID)
     set_target_properties(gs_viewpoints_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     if(MSVC)
         set_target_properties(gs_viewpoints_test PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        )
+    endif()
+
+    # gs_comfort_test: the display rig's comfort rule (gs_comfort.h) on synthetic
+    # scenes; with scene files as arguments, its result for each opening view.
+    add_executable(gs_comfort_test gs_comfort_test.cpp)
+    target_link_libraries(gs_comfort_test PRIVATE gs_renderer ${SPZ_ZLIB_TARGET})
+    set_target_properties(gs_comfort_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    if(MSVC)
+        set_target_properties(gs_comfort_test PROPERTIES
             MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
         )
     endif()

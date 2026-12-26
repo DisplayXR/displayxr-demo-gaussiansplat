@@ -1609,6 +1609,13 @@ place_display_view(const GsSceneCamera &cam, bool is_default)
 		     "vHeight %.3f", is_default ? "opening viewpoint" : "viewpoint", dv.center[0],
 		     dv.center[1], dv.center[2], dv.yaw * 57.2957795f, dv.pitch * 57.2957795f, dv.vHeight);
 	}
+	// Calm it when its visible background lies far behind the display (gs_comfort.h).
+	const GsComfortResult calm = GsCalmDisplayRig(
+	    g_gs.sceneMeasurements().depthSamples, g_scene_center, g_open_yaw.load(std::memory_order_relaxed),
+	    g_open_pitch.load(std::memory_order_relaxed), g_rig_vh.load(std::memory_order_relaxed), g_display_h_m,
+	    g_nominal_z, g_display_file_ipd, g_display_file_parallax);
+	LOGI("Display rig: visible background %.3f behind the display (%.2f deg at full depth), ipd %.2f parallax %.2f",
+	     calm.backgroundM, calm.separationDeg, g_display_file_ipd, g_display_file_parallax);
 	g_orbit_yaw.store(g_open_yaw.load(std::memory_order_relaxed), std::memory_order_relaxed);
 	g_orbit_pitch.store(g_open_pitch.load(std::memory_order_relaxed), std::memory_order_relaxed);
 	g_zoom.store(1.0f, std::memory_order_relaxed);

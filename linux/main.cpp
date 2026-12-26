@@ -811,6 +811,12 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
                  dv.center[0], dv.center[1], dv.center[2], dv.yaw * 57.2957795f,
                  dv.pitch * 57.2957795f, g_fitVHeight);
     }
+    // Calm it when its visible background lies far behind the display (gs_comfort.h).
+    const GsComfortResult calm = GsCalmDisplayRig(
+        g_gsRenderer.sceneMeasurements().depthSamples, g_fitCenter, g_fitYaw, g_fitPitch,
+        g_fitVHeight, g_displayHeightM, g_nominalViewerZ, g_displayFileIpd, g_displayFileParallax);
+    LOG_INFO("Display rig: visible background %.3f behind the display (%.2f deg at full depth), "
+             "ipd %.2f parallax %.2f", calm.backgroundM, calm.separationDeg, g_displayFileIpd, g_displayFileParallax);
 }
 
 // The chrome's Object | Scene switch: a scene the waterfall framed with the

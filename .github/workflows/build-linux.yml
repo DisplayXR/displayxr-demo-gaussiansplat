@@ -201,6 +201,11 @@ jobs:
         if: needs.DetectChanges.outputs.docs_only != 'true'
         run: ./build/3dgs_common/gs_viewpoints_test
 
+      # The display rig's comfort rule (3dgs_common/gs_comfort.h) on synthetic scenes.
+      - name: Comfort rule test
+        if: needs.DetectChanges.outputs.docs_only != 'true'
+        run: ./build/3dgs_common/gs_comfort_test
+
       # Camera-rig rest anchor math (3dgs_common/gs_rest_anchor_test.cpp, #162):
       # the rest eye's offset from the CURRENT canvas centre. CPU-only.
       - name: Rest anchor unit test

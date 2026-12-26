@@ -935,8 +935,6 @@ static void ApplyRigForCamera_locked(const GsSceneCamera& cam, bool isDefaultVie
     }
     g_cameraRigActive.store(false, std::memory_order_relaxed);
     g_viewPlaced.store(false, std::memory_order_relaxed);
-    g_displayFileIpd.store(GsDisplayRigFileIpd(cam), std::memory_order_relaxed);
-    g_displayFileParallax.store(GsDisplayRigFileParallax(cam), std::memory_order_relaxed);
     ApplyAutoFitForLoadedScene_locked();
 
     // A view that names its viewpoint (a viewpoint entry, or a `camera` with rig
@@ -972,6 +970,15 @@ static void ApplyRigForCamera_locked(const GsSceneCamera& cam, bool isDefaultVie
                  dv.center[0], dv.center[1], dv.center[2], dv.yaw * 57.2957795f,
                  dv.pitch * 57.2957795f, g_fitVHeight);
     }
+    // Calm it when its visible background lies far behind the display (gs_comfort.h).
+    float ipd = GsDisplayRigFileIpd(cam), parallax = GsDisplayRigFileParallax(cam);
+    const GsComfortResult calm = GsCalmDisplayRig(
+        g_gsRenderer.sceneMeasurements().depthSamples, g_fitCenter, g_fitYaw, g_fitPitch,
+        g_fitVHeight, ViewDisplayHeightM(), ViewNominalZ(), ipd, parallax);
+    g_displayFileIpd.store(ipd, std::memory_order_relaxed);
+    g_displayFileParallax.store(parallax, std::memory_order_relaxed);
+    LOG_INFO("Display rig: visible background %.3f behind the display (%.2f deg at full depth), "
+             "ipd %.2f parallax %.2f", calm.backgroundM, calm.separationDeg, ipd, parallax);
 }
 
 // The chrome's View switch (Object | Scene): a scene the waterfall framed with the
