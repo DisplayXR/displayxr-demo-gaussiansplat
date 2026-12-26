@@ -97,6 +97,22 @@ std::string Join(const std::string &dir, const std::string &name)
 #endif
 }
 
+// One spelling per file, to compare two paths to it: absolute, normalized, and on Windows
+// with one kind of slash and one case.
+std::string SamePathKey(const std::string &path)
+{
+	std::error_code ec;
+	const fs::path abs = fs::absolute(fs::path(path), ec);
+	std::string k = ec ? path : abs.lexically_normal().string();
+#if defined(_WIN32)
+	for (char &c : k) {
+		if (c == '/') c = '\\';
+		else if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+	}
+#endif
+	return k;
+}
+
 bool IsFile(const std::string &path)
 {
 	std::error_code ec;
@@ -358,6 +374,13 @@ DesktopPlaces::List(std::vector<SplatEntry> &entries, std::vector<dxr::browser::
 		return IsFile(cached) ? cached : std::string();
 	};
 
+	// A bundled sample opened before is also in Recent: there it keeps its title and its
+	// shipped thumbnail (no thumbnail is made for a sample, so the cache has none).
+	struct SampleLook {
+		std::string key, title, thumb;
+	};
+	std::vector<SampleLook> samples;
+
 	// Samples: the bundled scenes, in their authored order.
 	{
 		dxr::browser::Source s;
@@ -376,6 +399,7 @@ DesktopPlaces::List(std::vector<SplatEntry> &entries, std::vector<dxr::browser::
 			e.uri = path;
 			const std::string thumb = Join(Join(samplesDir, "thumbs"), Stem(file) + "_2x1.png");  // a view pair
 			e.thumb = IsFile(thumb) ? thumb : thumbFor(path);
+			samples.push_back({SamePathKey(path), e.title, e.thumb});
 			e.sources = 1ull << kBitSamples;
 			e.order = order++;
 			e.key = "samples";
@@ -402,6 +426,13 @@ DesktopPlaces::List(std::vector<SplatEntry> &entries, std::vector<dxr::browser::
 			e.name = ToUtf8(FileName(path));
 			e.uri = path;
 			e.thumb = thumbFor(path);
+			const std::string key = SamePathKey(path);
+			for (const SampleLook &m : samples) {
+				if (m.key != key) continue;
+				e.title = m.title;
+				if (e.thumb.empty()) e.thumb = m.thumb;
+				break;
+			}
 			e.sources = 1ull << kBitRecent;
 			e.order = order++;
 			e.key = "recent";
