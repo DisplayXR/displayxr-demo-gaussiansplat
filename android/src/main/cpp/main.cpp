@@ -266,8 +266,6 @@ bool        g_camera_rig_active = false;
 float       g_display_file_ipd = 1.0f;
 //! The same for dxr.parallax_factor (GsDisplayRigFileParallax).
 float       g_display_file_parallax = 1.0f;
-//! The placement's perspectiveFactor (GsDisplayViewPose::perspective).
-float       g_display_file_persp = 1.0f;
 //! Eye spread the runtime last reported (the raw channel's rawEyes[]). The
 //! camera rig's ipdFactor is an ABSOLUTE multiplier on THAT, so measuring it is
 //! what makes the rendered pair exactly the capture baseline rather than
@@ -1598,11 +1596,9 @@ place_display_view(const GsSceneCamera &cam, bool is_default)
 	g_open_yaw.store(g_load_yaw, std::memory_order_relaxed);
 	g_open_pitch.store(0.0f, std::memory_order_relaxed);
 	g_view_placed = false;
-	g_display_file_persp = 1.0f;
 	GsDisplayViewPose dv;
 	if (GsDisplayRigPlacement(cam, is_default, g_display_h_m, g_nominal_z, dv, g_load_center)) {
 		for (int i = 0; i < 3; i++) g_scene_center[i] = g_scene_center_orig[i] = dv.center[i];
-		g_display_file_persp = dv.perspective;
 		g_open_yaw.store(dv.yaw, std::memory_order_relaxed);
 		g_open_pitch.store(dv.pitch, std::memory_order_relaxed);
 		if (dv.vHeight > 1e-4f) {
@@ -2238,7 +2234,7 @@ render_frame()
 			                                                       // (g_depth when idle in 3D),
 			                                                       // times the view's file factor
 			display_rig.parallaxFactor = g_ms_parallax * g_display_file_parallax; // g_depth when idle in 3D
-			display_rig.perspectiveFactor = g_display_file_persp;
+			display_rig.perspectiveFactor = 1.0f;
 			locate_info.next = &display_rig;
 			view_state.next = &view_raw;
 		}

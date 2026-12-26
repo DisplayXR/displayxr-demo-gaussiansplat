@@ -2587,8 +2587,6 @@ static GsPhotoLiftSignature g_lastPhotoSig;  // the loaded scene's, for the view
 static float g_displayFileIpd = 1.0f;
 //! The same for dxr.parallax_factor (GsDisplayRigFileParallax).
 static float g_displayFileParallax = 1.0f;
-//! The placement's perspectiveFactor (GsDisplayViewPose::perspective).
-static float g_displayFilePersp = 1.0f;
 
 // `cam` is the block that frames the view: the file's `camera` for the opening
 // (default) view, or a viewpoint's (gs_viewpoints.h GsViewCamera).
@@ -2693,7 +2691,6 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
     g_cameraRigActive = false;
     g_displayFileIpd = GsDisplayRigFileIpd(cam);
     g_displayFileParallax = GsDisplayRigFileParallax(cam);
-    g_displayFilePersp = 1.0f;
     if (g_displayFileIpd < 1.0f)
         LOG_INFO("Display rig: depth scaled by the block's dxr.ipd_factor %.2f", g_displayFileIpd);
     ApplyAutoFitForLoadedScene();
@@ -2723,7 +2720,6 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
     if (GsDisplayRigPlacement(cam, isDefaultView, g_displayHeightM, g_nominalViewerZ, dv,
                               g_boundsCenterValid ? g_boundsCenter : nullptr)) {
         for (int i = 0; i < 3; i++) g_fitCenter[i] = dv.center[i];
-        g_displayFilePersp = dv.perspective;
         g_fitValid = true;
         g_fitYaw = dv.yaw;
         g_fitPitch = dv.pitch;
@@ -3804,7 +3800,7 @@ int main(int argc, char** argv) {
                         displayRig.virtualDisplayHeight = rigVH;
                         displayRig.ipdFactor = g_input.viewParams.ipdFactor * g_displayFileIpd;
                         displayRig.parallaxFactor = g_input.viewParams.parallaxFactor * g_displayFileParallax;
-                        displayRig.perspectiveFactor = g_input.viewParams.perspectiveFactor * g_displayFilePersp;
+                        displayRig.perspectiveFactor = g_input.viewParams.perspectiveFactor;
                         locateInfo.next = &displayRig;
                         eyeTrackingState.next = &viewRigRaw;
                     }

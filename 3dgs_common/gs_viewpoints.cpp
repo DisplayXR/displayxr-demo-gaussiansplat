@@ -175,15 +175,13 @@ bool GsDisplayRigPlacement(const GsSceneCamera& cam, bool isDefaultView, float d
         return false;
     if (!GsDisplayViewPlacement(cam, displayHeightM, nominalDistanceM, out, sceneCenter)) return false;
     // An authored opening view that carries a lens was framed through it: the display
-    // is as tall as that lens sees at the focus, whatever panel the file opens on, and
-    // the eye of a viewer at the nominal distance of a full-screen window is the camera.
-    out.perspective = 1.0f;
+    // is as tall as that lens sees at the focus, whatever panel the file opens on.
+    // The eye distance stays the panel's own (perspectiveFactor 1): the display rig shows
+    // natural proportions; matching the taking camera is for photo captures.
     if (isDefaultView && cam.authored && cam.hasFocus && cam.fy > 0.0f && cam.height > 0) {
         const float* p = cam.focusPoint;
         const float dist = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
         out.vHeight = dist * (float)cam.height / cam.fy;
-        const float eye = GsDisplayEyeDistance(out.vHeight, displayHeightM, nominalDistanceM);
-        if (eye > 0.0f) out.perspective = std::fmin(10.0f, std::fmax(0.1f, dist / eye));
         // The rest pose is the LEFT camera; the view is centred between the two, as on
         // the camera rig.
         float rp[3], rq[4], w[3];
