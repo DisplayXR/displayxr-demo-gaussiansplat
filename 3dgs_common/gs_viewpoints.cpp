@@ -173,7 +173,14 @@ bool GsDisplayRigPlacement(const GsSceneCamera& cam, bool isDefaultView, float d
     if (!cam.present) return false;
     if (isDefaultView && !(cam.hasRigHint && cam.rigHint == GsRigKind::Display && cam.hasRest))
         return false;
-    return GsDisplayViewPlacement(cam, displayHeightM, nominalDistanceM, out, sceneCenter);
+    if (!GsDisplayViewPlacement(cam, displayHeightM, nominalDistanceM, out, sceneCenter)) return false;
+    // An authored opening view that carries a lens was framed through it: the display
+    // is as tall as that lens sees at the focus, whatever panel the file opens on.
+    if (isDefaultView && cam.authored && cam.hasFocus && cam.fy > 0.0f && cam.height > 0) {
+        const float* p = cam.focusPoint;
+        out.vHeight = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) * (float)cam.height / cam.fy;
+    }
+    return true;
 }
 
 void GsBlockFocusWorldRub(const GsSceneCamera& cam, float out[3]) {
@@ -566,6 +573,7 @@ void GsViewpoints::OnLoad(const GsSceneCamera& scene, const GsRigFlags& cliFlags
                           const GsPhotoLiftSignature& sceneSig, bool cameraRigActive,
                           const GsCameraRig& camRig, float fitVHeight, float displayHeightM,
                           float nominalDistanceM, const GsRigResolveInput& in) {
+    wall = !(scene.present && scene.authored);
     nav.Reset(scene);
     trans.Cancel();
     rigLabels.clear();
@@ -653,6 +661,7 @@ float GsViewpoints::CameraNear(float ownNear) const {
 }
 
 float GsViewpoints::BackdropWeight(bool displayRigNow) const {
+    if (!wall) return 0.0f;
     const float target = displayRigNow ? 1.0f : 0.0f;
     if (!trans.Moving()) return target;
     const float from = trans.FromDisplay() ? 1.0f : 0.0f;

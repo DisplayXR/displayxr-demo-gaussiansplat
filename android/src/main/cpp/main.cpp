@@ -2696,8 +2696,8 @@ render_frame()
 		g_thumb.tick([](const GsThumbnailTarget &t) {
 			Mat4 model{};
 			std::memcpy(model.m, g_thumb_model, sizeof(model.m));
-			g_gs.setBackdrop(t.displayRig);
-			g_gs.setBackdropStrength(t.displayRig ? 1.0f : 0.0f);
+			g_gs.setBackdrop(t.displayRig && g_viewpoints.wall);
+			g_gs.setBackdropStrength(t.displayRig && g_viewpoints.wall ? 1.0f : 0.0f);
 			g_gs.beginFrame();
 			for (uint32_t v = 0; v < 2; v++) {
 				Mat4 view{};

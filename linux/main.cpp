@@ -3633,8 +3633,8 @@ int main(int argc, char** argv) {
         // views offscreen, opaque, with the backdrop on the display rig.
         if (g_gsRenderer.hasScene()) {
             g_thumb.tick([](const GsThumbnailTarget& t) {
-                g_gsRenderer.setBackdrop(t.displayRig);
-                g_gsRenderer.setBackdropStrength(t.displayRig ? 1.0f : 0.0f);
+                g_gsRenderer.setBackdrop(t.displayRig && g_views.wall);
+                g_gsRenderer.setBackdropStrength(t.displayRig && g_views.wall ? 1.0f : 0.0f);
                 g_gsRenderer.beginFrame();
                 for (uint32_t v = 0; v < 2; v++)
                     g_gsRenderer.renderEye(t.image, t.format, t.width, t.height, v * t.viewSize, 0, t.viewSize,

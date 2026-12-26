@@ -420,11 +420,12 @@ keys) behaves exactly as it always did:
   viewpoint someone chose on a scene no camera framed that way, such as the opening view
   of a site scan: it drives the rig exactly like a capture (rest pose, field of view,
   focus, baseline), but describes no device, so the Info panel and the opening chip show
-  no capture information for it. The Library's Zafra Castle and Stonehenge carry one:
-  `rig: "camera"`, because only the camera rig honours a stored viewpoint and a stored
-  convergence point on every platform; `focus.point` is the point that sits at the
-  screen (the castle's keep, the ground in the middle of the stone circle), and
-  `stereo.baseline_m` (in the scene's units) sets how deep the scene reads.
+  no capture information for it. The Library's Zafra Castle and Stonehenge carry one with
+  `rig: "display"`: a site is looked at and turned like a model, and on the display rig
+  stereo and head movement keep the same scale whatever the scene's size. The view opens
+  as tall as the block's lens sees at `focus.point` (distance * height / fy), the point
+  that sits at the screen (the castle's keep, the ground in the middle of the stone
+  circle), and without the backdrop wall an object scene gets.
 
 A SOG v3 file (the gallery's since 2026-12-01) carries the same block at
 `meta.json.extras.displayxr.camera`; the viewer reads it there first, then at the

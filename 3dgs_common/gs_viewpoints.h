@@ -167,7 +167,10 @@ bool GsDisplayViewPlacement(const GsSceneCamera& eff, float displayHeightM, floa
 //!   vHeight = rest-to-focus distance * displayHeight / nominalDistance, which
 //!             puts the virtual eye exactly at the stored rest position.
 //! The frame is the DISPLAY's field of view from that eye, not the block's lens:
-//! a display rig has no lens (gs_viewpoints.h, "Rig per view").
+//! a display rig has no lens (gs_viewpoints.h, "Rig per view"). One exception: an
+//! opening view with `kind: "authored"`, a focus and intrinsics. Its author framed the
+//! scene through that lens, so vHeight = distance * height / fy, what the lens sees at
+//! the focus: the same framing on every panel.
 //! A block with no `focus` of its own turns about `sceneCenter` (the scene's fit
 //! centre, RUB) with the stored heading and returns vHeight 0: the leg keeps its
 //! fit size (today's framing, turned). Without a centre, the pivot is
@@ -328,6 +331,10 @@ public:
     dxr_rig lastRig{};                    //!< the descriptor submitted last frame
     bool lastRigValid = false;
     GsPhotoLiftSignature sig;             //!< the loaded scene's (the views' rig labels)
+    //! The scene may have the backdrop wall on the display rig. False when its camera
+    //! block is `kind: "authored"`: that is a place, not an object, and thin splats
+    //! (grass) let the pale wall through.
+    bool wall = true;
 
     //! A new scene, right after its opening view was framed. `fitVHeight` is the
     //! display rig's base virtual height (ignored on the camera rig); `in` resolves
@@ -383,7 +390,8 @@ public:
     float CameraNear(float ownNear) const;
     //! The display rig's backdrop wall this frame, 0..1 (GsRenderer::
     //! setBackdropStrength): 1 under the display rig, 0 under the camera rig, and
-    //! during a move between the two, eased with it so the wall crossfades.
+    //! during a move between the two, eased with it so the wall crossfades. Always 0
+    //! for a scene without a wall (`wall`).
     float BackdropWeight(bool displayRigNow) const;
 
 private:
