@@ -2235,9 +2235,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         double newW = sqrt(area * aspect), newH = newW / aspect;
         MONITORINFO mi = { sizeof(mi) };
         GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
-        RECT frame = {0, 0, 0, 0};
-        AdjustWindowRectEx(&frame, (DWORD)style, FALSE, (DWORD)GetWindowLong(hwnd, GWL_EXSTYLE));
-        const double padW = (double)(frame.right - frame.left), padH = (double)(frame.bottom - frame.top);
+        // The frame as it is on this screen. AdjustWindowRectEx does not know the screen's
+        // scaling: on a scaled one it is too small, and the window shrank with every scene.
+        RECT outer{};
+        GetWindowRect(hwnd, &outer);
+        const double padW = (double)((outer.right - outer.left) - (client.right - client.left));
+        const double padH = (double)((outer.bottom - outer.top) - (client.bottom - client.top));
         const double maxW = 0.9 * (double)(mi.rcWork.right - mi.rcWork.left) - padW;
         const double maxH = 0.9 * (double)(mi.rcWork.bottom - mi.rcWork.top) - padH;
         if (maxW > 16.0 && newW > maxW) { newW = maxW; newH = newW / aspect; }
@@ -2246,8 +2249,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (abs(cw - (int)(client.right - client.left)) < 2 && abs(ch - (int)(client.bottom - client.top)) < 2) {
             return 0;
         }
-        RECT outer{};
-        GetWindowRect(hwnd, &outer);
         const int ow = cw + (int)padW, oh = ch + (int)padH;
         int ox = outer.left, oy = outer.top;
         if (ox + ow > mi.rcWork.right) ox = mi.rcWork.right - ow;
