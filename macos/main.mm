@@ -2585,6 +2585,8 @@ static GsPhotoLiftSignature g_lastPhotoSig;  // the loaded scene's, for the view
 //! The framing block's dxr.ipd_factor as the display rig takes it (GsDisplayRigFileIpd):
 //! multiplied onto the user's depth setting in the display-rig descriptor.
 static float g_displayFileIpd = 1.0f;
+//! The same for dxr.parallax_factor (GsDisplayRigFileParallax).
+static float g_displayFileParallax = 1.0f;
 
 // `cam` is the block that frames the view: the file's `camera` for the opening
 // (default) view, or a viewpoint's (gs_viewpoints.h GsViewCamera).
@@ -2688,6 +2690,7 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
 
     g_cameraRigActive = false;
     g_displayFileIpd = GsDisplayRigFileIpd(cam);
+    g_displayFileParallax = GsDisplayRigFileParallax(cam);
     if (g_displayFileIpd < 1.0f)
         LOG_INFO("Display rig: depth scaled by the block's dxr.ipd_factor %.2f", g_displayFileIpd);
     ApplyAutoFitForLoadedScene();
@@ -3796,7 +3799,7 @@ int main(int argc, char** argv) {
                         displayRig.pose = cameraPose;
                         displayRig.virtualDisplayHeight = rigVH;
                         displayRig.ipdFactor = g_input.viewParams.ipdFactor * g_displayFileIpd;
-                        displayRig.parallaxFactor = g_input.viewParams.parallaxFactor;
+                        displayRig.parallaxFactor = g_input.viewParams.parallaxFactor * g_displayFileParallax;
                         displayRig.perspectiveFactor = g_input.viewParams.perspectiveFactor;
                         locateInfo.next = &displayRig;
                         eyeTrackingState.next = &viewRigRaw;

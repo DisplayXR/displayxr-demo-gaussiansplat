@@ -189,6 +189,14 @@ inline float GsDisplayRigFileIpd(const GsSceneCamera& cam) {
     return std::fmin(1.0f, std::fmax(0.0f, cam.dxrIpdFactor));
 }
 
+//! The same for `dxr.parallax_factor`: how far the scene follows the head. Its own
+//! field, so a block that calms only the depth keeps the full look-around; give both
+//! the same value to keep the two in proportion.
+inline float GsDisplayRigFileParallax(const GsSceneCamera& cam) {
+    if (!cam.present || !cam.hasDxrParallax) return 1.0f;
+    return std::fmin(1.0f, std::fmax(0.0f, cam.dxrParallaxFactor));
+}
+
 //! A block's focus point in app space (RUB): rest pose * focus.point (the point
 //! is in the rest camera's OpenCV frame, so the rest ROTATION applies too).
 void GsBlockFocusWorldRub(const GsSceneCamera& cam, float out[3]);

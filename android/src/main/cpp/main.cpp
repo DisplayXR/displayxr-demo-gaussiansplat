@@ -264,6 +264,8 @@ bool        g_camera_rig_active = false;
 //! The framing block's dxr.ipd_factor as the display rig takes it (GsDisplayRigFileIpd):
 //! multiplied onto the depth setting in the display-rig descriptor.
 float       g_display_file_ipd = 1.0f;
+//! The same for dxr.parallax_factor (GsDisplayRigFileParallax).
+float       g_display_file_parallax = 1.0f;
 //! Eye spread the runtime last reported (the raw channel's rawEyes[]). The
 //! camera rig's ipdFactor is an ABSOLUTE multiplier on THAT, so measuring it is
 //! what makes the rendered pair exactly the capture baseline rather than
@@ -1341,6 +1343,7 @@ apply_rig_for_camera(const GsSceneCamera &view_cam)
 	g_camera_rig_active = false;
 	// The view's dxr.ipd_factor as the display rig takes it (read on that rig only).
 	g_display_file_ipd = GsDisplayRigFileIpd(view_cam);
+	g_display_file_parallax = GsDisplayRigFileParallax(view_cam);
 	{
 		const GsSceneCamera &cam = view_cam;
 		// The last step of the waterfall: when nothing has declared a rig,
@@ -2230,7 +2233,7 @@ render_frame()
 			display_rig.ipdFactor = g_ms_ipd * g_display_file_ipd; // dxr::ModeSwitch this frame
 			                                                       // (g_depth when idle in 3D),
 			                                                       // times the view's file factor
-			display_rig.parallaxFactor = g_ms_parallax; // g_depth when idle in 3D
+			display_rig.parallaxFactor = g_ms_parallax * g_display_file_parallax; // g_depth when idle in 3D
 			display_rig.perspectiveFactor = 1.0f;
 			locate_info.next = &display_rig;
 			view_state.next = &view_raw;

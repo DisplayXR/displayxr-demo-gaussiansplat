@@ -197,6 +197,8 @@ static bool            g_cameraRigActive = false;
 //! The framing block's dxr.ipd_factor as the display rig takes it (GsDisplayRigFileIpd):
 //! multiplied onto the depth setting in the display-rig descriptor.
 static float           g_displayFileIpd = 1.0f;
+//! The same for dxr.parallax_factor (GsDisplayRigFileParallax).
+static float           g_displayFileParallax = 1.0f;
 // Stored viewpoints (extras.displayxr.views; 3dgs_common/gs_viewpoints.h).
 static GsViewpoints    g_views;
 static GsPhotoLiftSignature g_lastPhotoSig;  //!< the loaded scene's, for the views' rig labels
@@ -785,6 +787,7 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
     }
     g_cameraRigActive = false;
     g_displayFileIpd = GsDisplayRigFileIpd(cam);
+    g_displayFileParallax = GsDisplayRigFileParallax(cam);
     ApplyAutoFitForLoadedScene();
 
     // A view that names its viewpoint (a viewpoint entry, or a `camera` with rig
@@ -3032,7 +3035,7 @@ int main(int argc, char** argv) {
                 // subject.
                 displayRig.virtualDisplayHeight = virtualDisplayHeight / g_scaleFactor;
                 displayRig.ipdFactor = g_ipdFactor * g_displayFileIpd;
-                displayRig.parallaxFactor = 1.0f;
+                displayRig.parallaxFactor = g_displayFileParallax;
                 displayRig.perspectiveFactor = 1.0f;
                 locateInfo.next = &displayRig;
             } else if (camRig) {

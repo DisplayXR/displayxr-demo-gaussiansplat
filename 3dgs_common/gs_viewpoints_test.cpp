@@ -499,6 +499,17 @@ void TestPlacement() {
     CHECK_NEAR(dv.center[2], 0.0, 1e-5);
     CHECK(GsDisplayRigPlacement(lens, true, 2.0f * H, N, dv));
     CHECK_NEAR(dv.vHeight, 2.0 * 1080.0 / 1800.0, 1e-5);
+    // The file's depth and head-movement factors: separate, and they only calm.
+    CHECK(GsDisplayRigFileParallax(lens) == 1.0f);
+    lens.hasDxrIpd = true;
+    lens.dxrIpdFactor = 0.3f;
+    CHECK(GsDisplayRigFileIpd(lens) == 0.3f);
+    CHECK(GsDisplayRigFileParallax(lens) == 1.0f);
+    lens.hasDxrParallax = true;
+    lens.dxrParallaxFactor = 0.3f;
+    CHECK(GsDisplayRigFileParallax(lens) == 0.3f);
+    lens.dxrParallaxFactor = 3.0f;
+    CHECK(GsDisplayRigFileParallax(lens) == 1.0f);
     // An opening view without rig "display" is not placed (today's fit stands).
     GsSceneCamera noHint = Block(0, 0, -2, true, 2.0f);
     noHint.hasRigHint = false;
