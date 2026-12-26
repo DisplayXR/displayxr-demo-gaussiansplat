@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "browser/sample_splats.h"
 #include "gs_comfort.h"
 #include "gs_scene_fit.h"
 #include "gs_scene_loader.h"
@@ -146,7 +147,9 @@ int Report(const std::string& path) {
     } else {
         const GsFitBounds b = GsResolveFitBounds(v.data(), v.size(), 64u);
         for (int k = 0; k < 3; k++) view.center[k] = b.center[k];
-        view.vHeight = GsFitFrameEx(b, 1280.0f, 720.0f, 0.88f, 0.0f, 0.0f, GsFitComfort()).vHeight;
+        // A bundled sample may open turned, which changes what lies behind it.
+        view.yaw = gsbrowser::SampleOpenYawRad(path.substr(path.find_last_of("/\\") + 1).c_str());
+        view.vHeight = GsFitFrameEx(b, 1280.0f, 720.0f, 0.88f, view.yaw, 0.0f, GsFitComfort()).vHeightFlat;  // the viewer's default
     }
     const auto t0 = std::chrono::steady_clock::now();
     const std::vector<GsDepthSample> s = GsSampleDepth(v);
