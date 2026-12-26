@@ -131,6 +131,8 @@ static std::atomic<bool> g_viewPlaced{false};
 static std::atomic<float> g_displayFileIpd{1.0f};
 //! The same for dxr.parallax_factor (GsDisplayRigFileParallax).
 static std::atomic<float> g_displayFileParallax{1.0f};
+//! The placement's perspectiveFactor (GsDisplayViewPose::perspective).
+static std::atomic<float> g_displayFilePersp{1.0f};
 //! The scene bounds' centre from the load fit: where a display-rig view with no
 //! focus looks (GsDisplayRigPlacement).
 static float g_boundsCenter[3] = {0.0f, 0.0f, 0.0f};
@@ -937,6 +939,7 @@ static void ApplyRigForCamera_locked(const GsSceneCamera& cam, bool isDefaultVie
     g_viewPlaced.store(false, std::memory_order_relaxed);
     g_displayFileIpd.store(GsDisplayRigFileIpd(cam), std::memory_order_relaxed);
     g_displayFileParallax.store(GsDisplayRigFileParallax(cam), std::memory_order_relaxed);
+    g_displayFilePersp.store(1.0f, std::memory_order_relaxed);
     ApplyAutoFitForLoadedScene_locked();
 
     // A view that names its viewpoint (a viewpoint entry, or a `camera` with rig
@@ -947,6 +950,7 @@ static void ApplyRigForCamera_locked(const GsSceneCamera& cam, bool isDefaultVie
     if (GsDisplayRigPlacement(cam, isDefaultView, ViewDisplayHeightM(), ViewNominalZ(), dv,
                               g_boundsCenterValid ? g_boundsCenter : nullptr)) {
         for (int i = 0; i < 3; i++) g_fitCenter[i] = dv.center[i];
+        g_displayFilePersp.store(dv.perspective, std::memory_order_relaxed);
         g_fitYaw = dv.yaw;
         g_fitPitch = dv.pitch;
         g_fitZoom = 1.0f;
@@ -3759,7 +3763,8 @@ static void RenderThreadFunc(
                                                    g_displayFileIpd.load(std::memory_order_relaxed);
                             displayRig.parallaxFactor = inputSnapshot.viewParams.parallaxFactor *
                                                         g_displayFileParallax.load(std::memory_order_relaxed);
-                            displayRig.perspectiveFactor = inputSnapshot.viewParams.perspectiveFactor;
+                            displayRig.perspectiveFactor = inputSnapshot.viewParams.perspectiveFactor *
+                                                           g_displayFilePersp.load(std::memory_order_relaxed);
                             locateInfo.next = &displayRig;
                             viewState.next = &viewRigRaw;
                         }

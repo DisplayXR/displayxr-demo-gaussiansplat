@@ -150,6 +150,10 @@ struct GsDisplayViewPose {
     float center[3] = {0.0f, 0.0f, 0.0f};  //!< the orbit centre = the focus point
     float yaw = 0.0f, pitch = 0.0f;        //!< the display faces along the rest rotation
     float vHeight = 0.0f;                  //!< from the rest-to-focus distance
+    //! The rig's perspectiveFactor (multiply onto the user's): below 1 the nominal eye
+    //! stands nearer than the panel's own geometry puts it. Only an authored opening
+    //! view with a lens sets it, so the eye rests where its camera stood.
+    float perspective = 1.0f;
 };
 //! False when the block cannot place the display (focus on the rest point).
 bool GsDisplayViewPlacement(const GsSceneCamera& eff, float displayHeightM, float nominalDistanceM,

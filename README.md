@@ -423,7 +423,8 @@ keys) behaves exactly as it always did:
   no capture information for it. The Library's Zafra Castle and Stonehenge carry one with
   `rig: "display"`: a site is looked at and turned like a model, and on the display rig
   stereo and head movement keep the same scale whatever the scene's size. The view opens
-  as tall as the block's lens sees at `focus.point` (distance * height / fy), the point
+  as tall as the block's lens sees at `focus.point` (distance * height / fy), with the
+  resting eye at the block's camera when the window fills the screen; that is the point
   that sits at the screen (the castle's keep, the ground in the middle of the stone
   circle), and without the backdrop wall an object scene gets.
 

@@ -497,6 +497,12 @@ void TestPlacement() {
     CHECK(GsDisplayRigPlacement(lens, true, H, N, dv));
     CHECK_NEAR(dv.vHeight, 2.0 * 1080.0 / 1800.0, 1e-5);
     CHECK_NEAR(dv.center[2], 0.0, 1e-5);
+    lens.baselineM = 0.5f;  // the rest pose is the left camera: centred between the two
+    CHECK(GsDisplayRigPlacement(lens, true, H, N, dv));
+    CHECK_NEAR(dv.center[0], 0.25, 1e-5);
+    CHECK_NEAR(dv.perspective * GsDisplayEyeDistance(dv.vHeight, H, N), 2.0, 1e-5);  // the eye is the camera
+    CHECK(GsDisplayRigPlacement(lens, false, H, N, dv));
+    CHECK(dv.perspective == 1.0f);
     CHECK(GsDisplayRigPlacement(lens, true, 2.0f * H, N, dv));
     CHECK_NEAR(dv.vHeight, 2.0 * 1080.0 / 1800.0, 1e-5);
     // The file's depth and head-movement factors: separate, and they only calm.

@@ -199,6 +199,8 @@ static bool            g_cameraRigActive = false;
 static float           g_displayFileIpd = 1.0f;
 //! The same for dxr.parallax_factor (GsDisplayRigFileParallax).
 static float           g_displayFileParallax = 1.0f;
+//! The placement's perspectiveFactor (GsDisplayViewPose::perspective).
+static float           g_displayFilePersp = 1.0f;
 // Stored viewpoints (extras.displayxr.views; 3dgs_common/gs_viewpoints.h).
 static GsViewpoints    g_views;
 static GsPhotoLiftSignature g_lastPhotoSig;  //!< the loaded scene's, for the views' rig labels
@@ -788,6 +790,7 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
     g_cameraRigActive = false;
     g_displayFileIpd = GsDisplayRigFileIpd(cam);
     g_displayFileParallax = GsDisplayRigFileParallax(cam);
+    g_displayFilePersp = 1.0f;
     ApplyAutoFitForLoadedScene();
 
     // A view that names its viewpoint (a viewpoint entry, or a `camera` with rig
@@ -797,6 +800,7 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
     if (GsDisplayRigPlacement(cam, isDefaultView, g_displayHeightM, g_nominalViewerZ, dv,
                               g_boundsCenterValid ? g_boundsCenter : nullptr)) {
         for (int i = 0; i < 3; i++) g_fitCenter[i] = dv.center[i];
+        g_displayFilePersp = dv.perspective;
         g_fitValid = true;
         g_fitYaw = g_dispOrbitYaw = dv.yaw;
         g_fitPitch = g_dispOrbitPitch = dv.pitch;
@@ -3036,7 +3040,7 @@ int main(int argc, char** argv) {
                 displayRig.virtualDisplayHeight = virtualDisplayHeight / g_scaleFactor;
                 displayRig.ipdFactor = g_ipdFactor * g_displayFileIpd;
                 displayRig.parallaxFactor = g_displayFileParallax;
-                displayRig.perspectiveFactor = 1.0f;
+                displayRig.perspectiveFactor = g_displayFilePersp;
                 locateInfo.next = &displayRig;
             } else if (camRig) {
                 // No XR_DXR_view_rig on this runtime: the rig cannot be declared
