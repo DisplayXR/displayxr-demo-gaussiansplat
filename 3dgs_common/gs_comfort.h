@@ -29,6 +29,7 @@ struct GsVertex;
 //! The one tunable: the largest uncrossed separation of the background, degrees of
 //! visual angle at the nominal viewing distance, full screen. 1 is the
 //! usual guideline, 2.1 a figure scan with paintings on the wall behind it at full depth.
+//! Chosen by eye on a 15.6" 3D display with a castle scan: its full depth is 3.5.
 constexpr float kGsComfortBackgroundDeg = 1.5f;
 //! The share of the picture that may lie further back than the measured background,
 //! so a sliver of sky does not flatten the scene.
