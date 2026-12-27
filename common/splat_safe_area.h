@@ -9,7 +9,8 @@
  * right rail (landscape) -- flat UI drawn over splats standing in front of it. So the
  * load-time display-rig fit (gs_scene_fit.h) runs on the part of the window the chrome
  * leaves free (gsbrowser::chrome_content_area: under the top bar, above the dock / left
- * of the rail), and the scene is centred in that rect:
+ * of the rail), with the same margin on the opposite side, so the scene is in the middle
+ * of the screen (SafeAreaFrom; the offset below is then zero):
  *
  *     viewport  = safe.w x safe.h                (the fit's input: only its aspect counts)
  *     vH        = fit(safe) x window.h / safe.h  (the rig's vH still spans the WINDOW)
@@ -56,11 +57,13 @@ struct SafeArea
 	}
 };
 
-//! From gsbrowser::chrome_content_area's out[4]; anything degenerate is the whole window.
+//! From gsbrowser::chrome_content_area's out[4], with equal margins left and right and top
+//! and bottom; anything degenerate is the whole window.
 inline SafeArea
 SafeAreaFrom(const float f[4])
 {
-	SafeArea a{f[0], f[1], f[2], f[3]};
+	const float mx = std::fmax(f[0], 1.0f - f[2]), my = std::fmax(f[1], 1.0f - f[3]);
+	SafeArea a{mx, my, 1.0f - mx, 1.0f - my};
 	return a.Valid() ? a : SafeArea{};
 }
 
