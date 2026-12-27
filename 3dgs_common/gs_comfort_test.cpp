@@ -172,9 +172,9 @@ int Report(const std::string& path) {
     const auto t2 = std::chrono::steady_clock::now();
     const auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
     std::printf("%s (%s): vHeight %.2f, background %.2f behind, %.2f deg, detail %.0f%% -> factor "
-                "%.2f at 1.0, %.2f at 1.5, %.2f at 2.0 deg; sample %.0f ms, rule %.0f ms\n",
+                "%.2f at 1.0, %.2f at 1.5 deg, %.2f by the rule; sample %.0f ms, rule %.0f ms\n",
                 path.c_str(), how, view.vHeight, r.backgroundM, r.separationDeg, r.detail * 100.0f, r.factor,
-                GsDisplayRigComfort(s, view, 1.5f).factor, GsDisplayRigComfort(s, view, 2.0f).factor,
+                GsDisplayRigComfort(s, view, 1.5f).factor, GsDisplayRigComfort(s, view).factor,
                 ms(t0, t1), ms(t1, t2));
     return 0;
 }

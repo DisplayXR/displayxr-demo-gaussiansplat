@@ -31,9 +31,10 @@ struct GsVertex;
 //! as Percival's does. That difference times the eye spacing is the background's
 //! separation in radians, so one value holds for every display: size and nominal
 //! distance come from the display info. A background at infinity is 1/N away: 1.7 on a
-//! laptop display at 0.6 m (factor 0.25), and within the zone, so at full depth, from 2.4 m on.
-//! Chosen by eye on a 15.6" 3D display with a castle scan (0.97 at full depth); 1.5 degrees.
-constexpr float kGsComfortFarDioptres = 0.415f;
+//! laptop display at 0.6 m (factor 0.35), and within the zone, so at full depth, from 1.7 m on.
+//! Chosen by eye on a 15.6" 3D display at 0.6 m with a castle scan (0.97 at full depth),
+//! over 0.415 and full depth; 2.1 degrees.
+constexpr float kGsComfortFarDioptres = 0.58f;
 //! The share of the picture that may lie further back than the measured background,
 //! so a sliver of sky does not flatten the scene.
 constexpr float kGsComfortFarShare = 0.05f;
