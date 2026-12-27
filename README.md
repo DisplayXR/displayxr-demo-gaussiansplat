@@ -39,6 +39,7 @@ A test scene, `butterfly.spz`, is bundled and auto-loads at startup.
 | F1 or `?` | Keyboard shortcuts sheet |
 | One-finger drag (Android) | Orbit the splat |
 | Two-finger pinch (Android) | Zoom |
+| **View** > **Scene** (Android) | Walk around in a scene that has ground to stand on: one finger looks, two fingers dragged up walk forward (further is faster), a long press returns to the start |
 | Double-tap (Android) | Focus: recenter the orbit on the tapped point |
 | Long-press (Android) | Reset orbit / zoom / focus |
 | One-hand pinch + drag (Ultraleap, Windows) | Rotate, like a left-click drag |

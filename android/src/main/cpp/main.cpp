@@ -288,6 +288,16 @@ float       g_cam_rig_rest_tan[2] = {0.0f, 0.0f};
 //! intrinsics for it.
 bool        g_scene_rig_available = false;
 
+// Roaming (gs_roam.h): the Scene choice of a scene no camera stands in. It drives
+// g_cam_rig, one pose per frame, so everything the camera rig does applies;
+// g_orbit_yaw / g_orbit_pitch are where the user LOOKS, not an orbit of the scene.
+std::atomic<bool> g_roam_active{false};
+std::atomic<float> g_walk_forward{0.0f};  //!< the two-finger drag, -2..2 (past 1: faster)
+std::atomic<float> g_walk_right{0.0f};
+GsRoamer    g_roamer;
+std::shared_ptr<const GsWalkScene> g_roam_scene;
+float       g_roam_eye_scale = 1.0f;
+
 // ── Display rendering modes (XR_DXR_display_info) ─────────────────────────────
 // The chrome's 2D | 3D switch and the Library's mode borrow request modes; every
 // request goes through dxr::ModeSwitch on android_main, which eases the display
@@ -358,6 +368,7 @@ float g_thumb_model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 //   double-tap     → focus: raycast the splat; the picked 3D point becomes the
 //                    orbit/spin PIVOT (g_scene_center), so orbit AND the auto-spin
 //                    rotate about the tapped feature, at its true depth.
+//   walking (View > Scene): 1 finger looks, 2 fingers dragged walk (roam_step)
 //   long-press     → reset (orbit/zoom + pivot back to the framed centroid)
 std::atomic<float> g_orbit_yaw{0.0f};   // 1-finger drag, 0.005 rad/px, -= convention
 std::atomic<float> g_open_yaw{0.0f};    // the loaded scene's opening yaw (sample_splats.h); reset returns here
@@ -1341,6 +1352,7 @@ apply_rig_for_camera(const GsSceneCamera &view_cam)
 	// the auto-fit (fit_loaded_scene). A camera rig that cannot be resolved falls
 	// back to the display rig with a WARN rather than inventing intrinsics.
 	g_camera_rig_active = false;
+	g_roam_active.store(false, std::memory_order_relaxed);  // any framing ends a walk
 	// The view's dxr.ipd_factor as the display rig takes it (read on that rig only).
 	g_display_file_ipd = GsDisplayRigFileIpd(view_cam);
 	g_display_file_parallax = GsDisplayRigFileParallax(view_cam);
@@ -1635,6 +1647,77 @@ view_rig_info()
 	return info;
 }
 
+bool
+scene_rig_available()
+{
+	return (g_camera_rig_active && !g_roam_active.load(std::memory_order_relaxed)) ||
+	       g_gs.sceneMeasurements().walk != nullptr;
+}
+
+void
+roam_place()
+{
+	const dxr_rig_display_info info = view_rig_info();
+	const GsRoamRig r = g_roamer.Rig(info.physical_height_m, info.nominal_distance_m);
+	GsRoamToCameraRig(r, g_cam_rig);
+	g_roam_eye_scale = r.eyeScale;
+}
+
+void
+roam_start()
+{
+	g_roamer.Enter(g_roam_scene->grid, g_roam_scene->spot);
+	g_walk_forward.store(0.0f, std::memory_order_relaxed);
+	g_walk_right.store(0.0f, std::memory_order_relaxed);
+	g_orbit_yaw.store(g_roam_scene->spot.yaw, std::memory_order_relaxed);
+	g_orbit_pitch.store(0.0f, std::memory_order_relaxed);
+}
+
+void
+roam_enter()
+{
+	g_roam_scene = g_gs.sceneMeasurements().walk;
+	if (!g_roam_scene) return;
+	g_viewpoints.trans.Cancel();
+	roam_start();
+	g_cam_rig = GsCameraRig();
+	g_cam_rig.focusSource = "roaming";
+	roam_place();
+	g_cam_rig_rest_sampled = false;
+	g_spin_angle = 0.0f;
+	g_pivot_transitioning = false;
+	g_camera_rig_active = true;
+	g_roam_active.store(true, std::memory_order_relaxed);
+	const float *e = g_roamer.Eye();
+	LOGI("Roaming: eye (%.3f, %.3f, %.3f), eye height %.3f, enclosure %.2f, plane at %.3f, eye scale %.3f",
+	     e[0], e[1], e[2], g_roam_scene->grid.EyeHeight(), g_roam_scene->spot.enclosure,
+	     g_roamer.Convergence(), g_roam_eye_scale);
+}
+
+// One frame: the look and the two-finger drag move the rig.
+void
+roam_step(float dt)
+{
+	if (!g_roam_scene) return;
+	if (g_reset_pending.exchange(false, std::memory_order_acquire)) roam_start();
+	if (gsbrowser::showing()) {  // the fingers' release goes to the Library
+		g_walk_forward.store(0.0f, std::memory_order_relaxed);
+		g_walk_right.store(0.0f, std::memory_order_relaxed);
+	}
+	const float f = g_walk_forward.load(std::memory_order_relaxed);
+	const float r = g_walk_right.load(std::memory_order_relaxed);
+	const float mag = std::sqrt(f * f + r * r);
+	const float k = mag > 1.0f ? 1.0f / mag : 1.0f;
+	GsRoamInput in;
+	in.forward = f * k;
+	in.right = r * k;
+	in.fast = mag > 1.6f;
+	in.yaw = g_orbit_yaw.load(std::memory_order_relaxed);
+	in.pitch = g_orbit_pitch.load(std::memory_order_relaxed);
+	g_roamer.Step(g_roam_scene->grid, in, dt);
+	roam_place();
+}
+
 // Frame view `i` now, with no move (the transition, if any, is already running).
 void
 apply_view(int i)
@@ -1648,7 +1731,7 @@ apply_view(int i)
 		g_orbit_yaw.store(0.0f, std::memory_order_relaxed);  // the scene orbit's rest
 		g_orbit_pitch.store(0.0f, std::memory_order_relaxed);
 	}
-	g_scene_rig_available = g_camera_rig_active;
+	g_scene_rig_available = scene_rig_available();
 	g_viewpoints.nav.SetCurrent(i);
 }
 
@@ -1656,8 +1739,10 @@ apply_view(int i)
 void
 go_to_view(int target, const char *why)
 {
-	const float yaw = g_orbit_yaw.load(std::memory_order_relaxed);
-	const float pitch = g_orbit_pitch.load(std::memory_order_relaxed);
+	// Walking, the look is already in the rig: no orbit to unwind.
+	const bool roaming = g_roam_active.load(std::memory_order_relaxed);
+	const float yaw = roaming ? 0.0f : g_orbit_yaw.load(std::memory_order_relaxed);
+	const float pitch = roaming ? 0.0f : g_orbit_pitch.load(std::memory_order_relaxed);
 	float cur_q[4];
 	if (g_camera_rig_active) for (int k = 0; k < 4; k++) cur_q[k] = g_cam_rig.restRotation[k];
 	else GsQuatFromYawPitch(yaw, pitch, cur_q);
@@ -1697,7 +1782,7 @@ frame_loaded_scene(const std::string &path, const std::string &title, const std:
 
 	g_rig_flags = GsRigFlags();  // the file decides the first framing
 	apply_rig_for_loaded_scene();
-	g_scene_rig_available = g_camera_rig_active;
+	g_scene_rig_available = scene_rig_available();
 	{
 		std::lock_guard<std::mutex> lk(g_capture_mutex);
 		g_capture_lines = GsCaptureInfoLines(g_gs.sceneCamera());
@@ -1787,6 +1872,15 @@ switch_rig(bool scene_rig)
 {
 	if (!g_scene_rig_available || scene_rig == g_camera_rig_active) {
 		return;
+	}
+	if (scene_rig && g_gs.sceneMeasurements().walk) {
+		roam_enter();
+		show_toast("Two fingers to walk, one to look", 4000);
+		return;
+	}
+	if (g_roam_active.load(std::memory_order_relaxed)) {  // the look must not become the object's turn
+		g_orbit_yaw.store(g_open_yaw.load(std::memory_order_relaxed), std::memory_order_relaxed);
+		g_orbit_pitch.store(g_open_pitch.load(std::memory_order_relaxed), std::memory_order_relaxed);
 	}
 	g_rig_flags = GsRigFlags();
 	g_rig_flags.hasRig = true;
@@ -1912,6 +2006,7 @@ build_viewer_state(float hud_w, float hud_h)
 	v.auto_rotate_available = !cam_rig;  // no turntable on a photo-lifted scene
 	v.rig_available = g_scene_rig_available && scene;
 	v.scene_rig = cam_rig;
+	v.roam_rig = v.rig_available && g_gs.sceneMeasurements().walk != nullptr;
 	v.see_through_available = false;     // the Android window has no see-through mode
 	if (!cam_rig) {
 		// The camera rig's ipdFactor is the capture baseline, not a comfort factor.
@@ -2125,6 +2220,8 @@ render_frame()
 				g_orbit_pitch.store(op, std::memory_order_relaxed);
 			}
 		}
+		const bool roaming = g_roam_active.load(std::memory_order_relaxed);
+		if (roaming) roam_step(refit_dt);
 		const float rig_vh = g_rig_vh.load(std::memory_order_relaxed) /
 		                     g_zoom.load(std::memory_order_relaxed);
 		const bool cam_rig = g_camera_rig_active && g_cam_rig.valid;
@@ -2141,14 +2238,15 @@ render_frame()
 			// SCENE (folded into the model matrix below), never the camera,
 			// whose eyes are the tracker's.
 			float rig_pos[3], rig_rot[4];
-			g_cam_rig.RigPose(/*monoView=*/false, rig_pos, rig_rot);
+			// Roaming, the head centre IS the stored pose: no photograph to match.
+			g_cam_rig.RigPose(/*monoView=*/roaming, rig_pos, rig_rot);
 			rig_pose.orientation = {rig_rot[0], rig_rot[1], rig_rot[2], rig_rot[3]};
 			thumb_pose.orientation = rig_pose.orientation;
 			thumb_pose.position = {rig_pos[0], rig_pos[1], rig_pos[2]};
 			// Move the declared camera by MINUS the rest eye offset, expressed
 			// in the camera's own frame, so the rest eye lands back on the
 			// capture camera. See g_cam_rig_rest_eye_xy.
-			if (g_cam_rig_rest_sampled) {
+			if (g_cam_rig_rest_sampled && !roaming) {
 				// q * (vx, vy, 0) — the anchor is a shift in the image plane,
 				// so vz is identically zero and drops out of the cross products.
 				const float vx = -g_cam_rig_rest_eye_xy[0];
@@ -2228,7 +2326,7 @@ render_frame()
 			}
 			camera_rig.pose = rig_pose;
 			camera_rig.ipdFactor = g_cam_rig.IpdScale(g_cam_rig_measured_ipd_m);
-			camera_rig.parallaxFactor = 1.0f;
+			camera_rig.parallaxFactor = roaming ? g_roam_eye_scale : 1.0f;
 			camera_rig.convergenceDiopters = g_cam_rig.ConvergenceDiopters();
 			camera_rig.verticalFov = g_cam_rig.VerticalFovRad(canvas_aspect);
 			camera_rig.metersToVirtual = 1.0f;
@@ -2353,7 +2451,8 @@ render_frame()
 				// as if it were the photograph's viewpoint.
 				// Not during a viewpoint move either: the locate then answers the
 				// interpolated descriptor, not this rig.
-				if (!g_cam_rig_rest_sampled && g_has_view_rig &&
+				// Nor while roaming: there is no photograph to land on.
+				if (!roaming && !g_cam_rig_rest_sampled && g_has_view_rig &&
 				    view_raw.isTracking != XR_TRUE && !g_viewpoints.trans.Active()) {
 					float sx = 0.0f, sy = 0.0f;
 					uint32_t n = 0;
@@ -2385,8 +2484,10 @@ render_frame()
 				// is exactly zero for the centred principal point assets have
 				// today. The rest frustum centre is cancelled in the same term.
 				g_cam_rig.PrincipalShiftTan(cam_shift_u, cam_shift_v);
-				cam_shift_u -= g_cam_rig_rest_tan[0];
-				cam_shift_v -= g_cam_rig_rest_tan[1];
+				if (!roaming) {
+					cam_shift_u -= g_cam_rig_rest_tan[0];
+					cam_shift_v -= g_cam_rig_rest_tan[1];
+				}
 			}
 
 			// Auto-spin idle gate: only advance the turntable after 10 s of no touch
@@ -2496,8 +2597,8 @@ render_frame()
 			// origin IS the capture camera, so there is nothing to recenter on.
 			Mat4 splat_model{};
 			if (cam_rig) {
-				float orbit_yaw = -g_orbit_yaw.load(std::memory_order_relaxed);
-				float orbit_pitch = -g_orbit_pitch.load(std::memory_order_relaxed);
+				float orbit_yaw = roaming ? 0.0f : -g_orbit_yaw.load(std::memory_order_relaxed);
+				float orbit_pitch = roaming ? 0.0f : -g_orbit_pitch.load(std::memory_order_relaxed);
 				g_cam_rig.ClampOrbit(orbit_yaw, orbit_pitch);
 				g_cam_rig.SceneOrbitMatrix(orbit_yaw, orbit_pitch, splat_model.m);
 			} else {
@@ -2892,6 +2993,11 @@ process_touch_event(int32_t action, int32_t count, float x0, float y0, float x1,
 	static float pinch_last = 0.0f;                        // last 2-finger distance
 	static bool two_finger = false;                        // a 2-finger gesture is active
 	static bool drag_valid = false;                        // a clean 1-finger drag
+	static float walk_x = 0.0f, walk_y = 0.0f;             // where the walking drag began
+	auto walk = [](float forward, float right) {
+		g_walk_forward.store(forward, std::memory_order_relaxed);
+		g_walk_right.store(right, std::memory_order_relaxed);
+	};
 
 	if (count >= 2) {
 		// ── two fingers: pinch-to-zoom ── (suppresses orbit). Two-finger pan was
@@ -2910,6 +3016,33 @@ process_touch_event(int32_t action, int32_t count, float x0, float y0, float x1,
 		if (count != 2) {
 			two_finger = false;
 			pinch_last = 0.0f;
+			walk(0.0f, 0.0f);
+			return;
+		}
+		if (g_roam_active.load(std::memory_order_relaxed)) {
+			// Walking: two fingers are a joystick. How far they moved from where
+			// they landed is the speed, held until one lifts. It starts on
+			// POINTER_DOWN only, like the pinch below.
+			const float mx = 0.5f * (x0 + x1), my = 0.5f * (y0 + y1);
+			pinch_last = 0.0f;
+			if (action == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+				walk_x = mx;
+				walk_y = my;
+				two_finger = true;
+				walk(0.0f, 0.0f);
+			} else if (action == AMOTION_EVENT_ACTION_MOVE && two_finger) {
+				const float ww = (float)g_win_px_w.load(std::memory_order_relaxed);
+				const float wh = (float)g_win_px_h.load(std::memory_order_relaxed);
+				const float full = 0.12f * std::fmax(1.0f, std::fmin(ww, wh));  // full speed
+				auto axis = [full](float d) {
+					const float v = d / full;
+					if (std::fabs(v) < 0.12f) return 0.0f;  // two resting fingers stand still
+					return v < -2.0f ? -2.0f : v > 2.0f ? 2.0f : v;
+				};
+				walk(axis(walk_y - my), axis(mx - walk_x));
+			} else {
+				walk(0.0f, 0.0f);  // a finger lifted
+			}
 			return;
 		}
 		const float ex = x0 - x1, ey = y0 - y1;
@@ -2947,6 +3080,7 @@ process_touch_event(int32_t action, int32_t count, float x0, float y0, float x1,
 
 	// ── fewer than two fingers ──
 	pinch_last = 0.0f;
+	walk(0.0f, 0.0f);
 	switch (action) {
 	case AMOTION_EVENT_ACTION_DOWN:
 		last_x = x0;
