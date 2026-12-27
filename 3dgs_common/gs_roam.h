@@ -117,6 +117,9 @@ public:
 
 private:
     bool  Blocked(const GsWalkGrid& g, float x, float feetY, float z) const;
+    //! The ground around the feet rises steeper than a walker climbs; `up`: the unit
+    //! direction it rises in, x and z.
+    bool  Steep(const GsWalkGrid& g, float up[2]) const;
     float NearDepth(const GsWalkGrid& g) const;
     float eye_[3] = {0, 0, 0};
     float vel_[2] = {0, 0};

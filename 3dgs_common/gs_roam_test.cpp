@@ -108,6 +108,67 @@ int SelfTest() {
     for (int i = 0; i < 200; i++) r.Step(h, in, 1.0f / 60.0f);
     CHECK(r.Eye()[2] < -16.5f);
 
+    // Slopes: 30 degrees is walked up, 60 is not, neither straight nor by creeping up at an
+    // angle, but it is walked along and down. Stairs are no slope, and grass is no wall.
+    const auto ramp = [&](float degrees) {
+        std::vector<GsVertex> s;
+        Plate(s, 1, 0.0f, -3, 20, -20, 20, 0.05f);
+        const float t = std::tan(degrees * 0.0174533f);
+        for (float z = -3.0f; z > -9.0f; z -= 0.04f * std::cos(degrees * 0.0174533f)) {
+            std::vector<GsVertex> row;
+            Plate(row, 1, (-3.0f - z) * t, 0, 0.01f, -20, 20, 0.05f);
+            for (GsVertex& q : row) q.position[2] = z;
+            s.insert(s.end(), row.begin(), row.end());
+        }
+        return GsWalkGrid::Build(s, Box(0, 2, 0, 40, 30, 40));
+    };
+    const auto walk = [&](const GsWalkGrid& on, float yaw, int frames) {
+        in = GsRoamInput();
+        in.forward = 1.0f;
+        in.yaw = yaw;
+        for (int i = 0; i < frames; i++) r.Step(on, in, 1.0f / 60.0f);
+    };
+    const GsWalkGrid easy = ramp(30.0f), steep = ramp(60.0f);
+    r.Enter(easy, at);
+    walk(easy, 0.0f, 240);
+    CHECK(r.Eye()[2] < -6.5f && r.Eye()[1] > 2.5f);
+    r.Enter(steep, at);
+    walk(steep, 0.0f, 400);
+    CHECK(r.Eye()[2] > -3.7f && r.Eye()[1] < 1.9f);
+    const float side = r.Eye()[0];
+    walk(steep, 0.6f, 400);
+    CHECK(r.Eye()[0] < side - 3.0f && r.Eye()[1] < 1.9f);
+    GsWalkGrid::Spot up = at;
+    up.eye[1] = 6.2f;
+    up.eye[2] = -6.0f;
+    r.Enter(steep, up);
+    float drop = 0.0f, was = r.Eye()[1];
+    for (int i = 0; i < 300; i++) {
+        walk(steep, 3.14159f, 1);
+        drop = std::max(drop, was - r.Eye()[1]);
+        was = r.Eye()[1];
+    }
+    CHECK(r.Eye()[2] > -2.0f && r.Eye()[1] < 1.4f && drop < 0.06f);
+
+    std::vector<GsVertex> stairs;
+    Plate(stairs, 1, 0.0f, -3, 20, -20, 20);
+    for (int k = 0; k < 6; k++) Plate(stairs, 1, 0.3f * (float)(k + 1), -3.0f - 0.5f * (float)(k + 1), -3.0f - 0.5f * (float)k, -20, 20, 0.05f);
+    Plate(stairs, 1, 1.8f, -20, -6, -20, 20);
+    const GsWalkGrid st = GsWalkGrid::Build(stairs, b);
+    r.Enter(st, at);
+    walk(st, 0.0f, 300);
+    CHECK(r.Eye()[2] < -7.0f && std::fabs(r.Eye()[1] - 2.9f) < 0.2f);
+
+    std::vector<GsVertex> grass;
+    Plate(grass, 1, 0.0f, -20, 20, -20, 20);
+    for (float x = -5.0f; x < 5.0f; x += 0.6f)  // blades up to 0.6
+        for (float z = -15.0f; z < -2.0f; z += 0.6f) Plate(grass, 0, x, 0, 0.6f, z, z + 0.05f, 0.03f);
+    const GsWalkGrid gr = GsWalkGrid::Build(grass, b);
+    CHECK(gr.Solid(-4.99f, 0.5f, -14.98f));
+    r.Enter(gr, at);
+    walk(gr, 0.0f, 300);
+    CHECK(r.Eye()[2] < -8.5f);
+
     // The rig: infinity lands on the comfort limit of any display, never beyond parallel.
     r.Enter(g, at);
     for (const float n : {0.4f, 0.6f, 1.0f, 3.0f}) {
