@@ -145,6 +145,21 @@ int Report(const std::string& path, const std::string& map) {
                 name.c_str(), b.extent[0], b.extent[1], b.extent[2], g.EyeHeight(), (double)g.Bytes() / 1048576.0,
                 s.valid ? "yes" : "NO", s.enclosure, s.area, s.eye[0], s.eye[1], s.eye[2], s.yaw * 57.3f,
                 ms(t0, t1), ms(t1, t2));
+    if (s.valid) {
+        // How far three seconds of walking go, in eye heights (6 when nothing is in the way),
+        // ahead and then every 45 degrees to the left.
+        std::printf("   walks");
+        for (int k = 0; k < 8; k++) {
+            GsRoamer r;
+            r.Enter(g, s);
+            GsRoamInput in;
+            in.forward = 1.0f;
+            in.yaw = s.yaw + 0.785398f * (float)k;
+            for (int i = 0; i < 180; i++) r.Step(g, in, 1.0f / 60.0f);
+            std::printf(" %.1f", std::hypot(r.Eye()[0] - s.eye[0], r.Eye()[2] - s.eye[2]) / g.EyeHeight());
+        }
+        std::printf("\n");
+    }
     if (!map.empty()) {
         // Heights from above, dark = low; the spot white with a tail where it looks.
         const int n = 480;
