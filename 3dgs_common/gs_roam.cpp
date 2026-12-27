@@ -25,7 +25,7 @@ constexpr int   kLowCells = 4;
 constexpr float kMaxSlope = 1.0f;      // rise over run a walker climbs: 45 degrees
 constexpr float kRise = 2.5f;          // the most the ground lifts the eye, eye heights a second
 constexpr float kHead = 1.15f;         // free height a walker needs
-constexpr float kBodyRadius = 0.18f;
+constexpr float kBodyRadius = 0.125f;  // 0.2 m
 constexpr float kGravity = 9.81f;      // metres a second squared
 constexpr float kFocusM = 2.0f;        // the display's plane, 0.5 dioptres; it never moves with the view
 constexpr float kNearIpd = 0.5f;       // in front of the display, at most this share of the eyes' distance
@@ -37,16 +37,18 @@ GsWalkGrid GsWalkGrid::Build(const std::vector<GsVertex>& vertices, const GsFitB
     const float size = std::max(b.extent[0], b.extent[2]);
     if (vertices.empty() || !b.valid || !(size > 0.0f) || !std::isfinite(size)) return g;
     g.eye_ = eyeHeight > 0.0f ? eyeHeight : size >= kGsRoamMetricSize ? kGsRoamEyeM : size * kGsRoamEyeShare;
-    g.res_ = g.eye_ / kGsRoamVoxelsPerEye;
-    // At most 640 cells across, around the object's middle.
-    const float half = std::min(0.5f * size * kReachOfObject, 320.0f * g.res_);
+    const float coarse = g.eye_ / kGsRoamVoxelsPerEye;
+    // At most 640 coarse cells across, around the object's middle.
+    const float half = std::min(0.5f * size * kReachOfObject, 320.0f * coarse);
     // The ground is often below the main object (a statue on a square); trees and towers above.
     const float below = 0.5f * b.extent[1] + 4.0f * g.eye_, above = 0.5f * b.extent[1] + 4.0f * g.eye_;
     const float lo[3] = {b.center[0] - half, b.center[1] - below, b.center[2] - half};
     const float hi[3] = {b.center[0] + half, b.center[1] + above, b.center[2] + half};
+    const float budget = std::cbrt((hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]) / kGsRoamMaxVoxels);
+    g.res_ = std::max(g.eye_ / kGsRoamFineVoxelsPerEye, std::min(coarse, budget));
     for (int k = 0; k < 3; k++) {
         g.min_[k] = lo[k];
-        g.n_[k] = std::max(1, std::min(640, (int)std::ceil((hi[k] - lo[k]) / g.res_)));
+        g.n_[k] = std::max(1, std::min(1600, (int)std::ceil((hi[k] - lo[k]) / g.res_)));
     }
     g.object_[0] = b.center[0];
     g.object_[1] = b.center[2];
@@ -135,7 +137,7 @@ GsWalkGrid::Spot GsWalkGrid::FindSpot() const {
     // The ground: per column of `c` cells, the lowest surface with room to stand on it.
     // Lowest, so a roof does not win from the street; the cells under it are no floor,
     // because nothing was scanned beneath the ground.
-    const int c = 2;
+    const int c = std::max(2, (int)std::lround(0.25f * eye_ / res_));
     const int W = n_[0] / c, D = n_[2] / c;
     const int head = (int)std::ceil(kHead * eye_ / res_);
     const int step = std::max(1, (int)(kStep * eye_ / res_));
@@ -266,6 +268,21 @@ std::shared_ptr<const GsWalkScene> GsMeasureWalk(const std::vector<GsVertex>& ve
         w->spot = w->grid.FindSpot();
     }
     if (!w->spot.valid) return nullptr;
+    // Forward has to lead somewhere: turn to the nearest direction with three eye heights to walk.
+    for (int k = 0; k <= 12; k++) {
+        GsWalkGrid::Spot to = w->spot;
+        to.yaw += (float)((k + 1) / 2) * (k % 2 ? 1.0f : -1.0f) * kPi / 12.0f;
+        GsRoamer r;
+        r.Enter(w->grid, to);
+        GsRoamInput in;
+        in.forward = 1.0f;
+        in.yaw = to.yaw;
+        for (int i = 0; i < 60; i++) r.Step(w->grid, in, 1.0f / 30.0f);
+        const float dx = r.Eye()[0] - to.eye[0], dz = r.Eye()[2] - to.eye[2];
+        if (-std::sin(to.yaw) * dx - std::cos(to.yaw) * dz < 3.0f * w->grid.EyeHeight()) continue;
+        w->spot = to;
+        break;
+    }
     return w;
 }
 
@@ -410,6 +427,22 @@ void GsRoamer::Step(const GsWalkGrid& g, const GsRoamInput& in, float dt) {
             if (!stuck && Blocked(g, nx, feet, nz)) { vel_[a] = 0.0f; continue; }
             eye_[0] = nx;
             eye_[2] = nz;
+        }
+    }
+
+    // Caught on an edge, such as a door's frame: slip sideways when it is open just beside.
+    const float wish = std::sqrt(want[0] * want[0] + want[1] * want[1]);
+    const float along = wish > 0.0f ? (vel_[0] * want[0] + vel_[1] * want[1]) / wish : 0.0f;
+    if (!stuck && wish > 0.0f && along < 0.3f * wish) {
+        const float d[2] = {want[0] / wish, want[1] / wish}, ahead = 0.25f * e;
+        for (int i = 2; i <= 9; i++) {
+            const float off = 0.0125f * e * (float)i * (i % 2 ? -1.0f : 1.0f) * 2.0f;
+            const float x = eye_[0] - d[1] * off, z = eye_[2] + d[0] * off;
+            if (Blocked(g, x, feet, z) || Blocked(g, x + d[0] * ahead, feet, z + d[1] * ahead)) continue;
+            const float t = std::min(1.0f, 0.5f * wish * dt / std::fabs(off));
+            const float sx = eye_[0] - d[1] * off * t, sz = eye_[2] + d[0] * off * t;
+            if (!Blocked(g, sx, feet, sz)) { eye_[0] = sx; eye_[2] = sz; }
+            break;
         }
     }
 

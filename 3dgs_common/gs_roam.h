@@ -36,7 +36,10 @@ constexpr float kGsRoamEyeM = 1.6f;           //!< a standing eye, metres
 //! object this wide is taken for one. Below it the eye height is a share of the object's size.
 constexpr float kGsRoamMetricSize = 15.0f;
 constexpr float kGsRoamEyeShare = 0.025f;
+//! Voxels per eye height: fine enough for a doorway where the memory allows, else coarser.
 constexpr float kGsRoamVoxelsPerEye = 8.0f;
+constexpr float kGsRoamFineVoxelsPerEye = 20.0f;
+constexpr float kGsRoamMaxVoxels = 128.0e6f;  //!< a byte each while building, a bit after
 constexpr float kGsRoamVFovDeg = 50.0f;
 constexpr float kGsRoamSpeed = 2.0f;          //!< eye heights per second
 

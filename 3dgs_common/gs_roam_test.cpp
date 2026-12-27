@@ -68,6 +68,43 @@ int SelfTest() {
     CHECK(std::fabs(GsWalkGrid::Build(v, b).EyeHeight() - 1.6f) < 1e-4f);
     CHECK(std::fabs(GsWalkGrid::Build(v, Box(0, 2, 0, 10, 4, 10)).EyeHeight() - 0.25f) < 1e-4f);
 
+    // A 0.8 m door in a thin wall, straight and turned: through it, also from beside its middle.
+    for (float turn : {0.0f, 0.35f, 0.785f}) {
+        std::vector<GsVertex> h;
+        const float n = 0.05f, c = std::cos(turn), q = std::sin(turn);
+        Plate(h, 1, 0.0f, -6, 6, -6, 6, n);
+        Plate(h, 1, 2.6f, -6, 6, -6, 6, n);
+        for (float z : {-0.05f, 0.09f}) {
+            Plate(h, 2, z, -6, -0.38f, 0, 2.6f, n);
+            Plate(h, 2, z, 0.42f, 6, 0, 2.6f, n);
+            Plate(h, 2, z, -0.38f, 0.42f, 2.0f, 2.6f, n);
+        }
+        for (GsVertex& p : h) {
+            const float x = p.position[0], z = p.position[2];
+            p.position[0] = c * x + q * z;
+            p.position[2] = c * z - q * x;
+            p.rotation[0] = std::cos(0.5f * turn);
+            p.rotation[2] = std::sin(0.5f * turn);
+        }
+        const GsWalkGrid door = GsWalkGrid::Build(h, Box(0, 1.3f, 0, 20, 3, 20));
+        for (float x : {-0.06f, 0.02f, 0.1f, 1.6f}) {
+            GsWalkGrid::Spot from;
+            from.valid = true;
+            from.eye[0] = c * x + q * 2.5f;
+            from.eye[1] = 1.6f;
+            from.eye[2] = c * 2.5f - q * x;
+            from.yaw = turn;
+            GsRoamer w;
+            w.Enter(door, from);
+            GsRoamInput go;
+            go.forward = 1.0f;
+            go.yaw = turn;
+            for (int i = 0; i < 180; i++) w.Step(door, go, 1.0f / 60.0f);
+            const float z = q * w.Eye()[0] + c * w.Eye()[2];
+            CHECK(x < 1.0f ? z < -1.0f : z > 0.1f);  // the last one meets the wall
+        }
+    }
+
     // Walk into the wall ahead: stopped before it. At an angle: slid along it.
     GsRoamer r;
     GsWalkGrid::Spot at = s;
@@ -248,17 +285,18 @@ int Report(const std::string& path, const std::string& map) {
     if (!GsParseSceneFile(path, v, cam, err)) { std::printf("FAIL %s: %s\n", path.c_str(), err.c_str()); return 1; }
     const GsFitBounds b = GsResolveFitBounds(v.data(), v.size(), 64u);
     const auto t0 = std::chrono::steady_clock::now();
-    const GsWalkGrid g = GsWalkGrid::Build(v, b);
+    const auto scene = GsMeasureWalk(v, cam, GsSceneMeasurements());
     const auto t1 = std::chrono::steady_clock::now();
-    const GsWalkGrid::Spot s = g.FindSpot();
-    const auto t2 = std::chrono::steady_clock::now();
+    if (!scene) { std::printf("%s: no walk here\n", path.c_str()); return 0; }
+    const GsWalkGrid& g = scene->grid;
+    const GsWalkGrid::Spot s = scene->spot;
     const auto ms = [](auto a, auto c) { return std::chrono::duration<double, std::milli>(c - a).count(); };
     const std::string name = path.substr(path.find_last_of("/\\") + 1);
     std::printf("%s: size %.1f x %.1f x %.1f, eye %.3f, grid %.1f MB; spot %s enclosure %.2f area %.0f at "
-                "(%.2f %.2f %.2f) yaw %.0f; build %.0f ms, spot %.0f ms\n",
+                "(%.2f %.2f %.2f) yaw %.0f; %.0f ms\n",
                 name.c_str(), b.extent[0], b.extent[1], b.extent[2], g.EyeHeight(), (double)g.Bytes() / 1048576.0,
                 s.valid ? "yes" : "NO", s.enclosure, s.area, s.eye[0], s.eye[1], s.eye[2], s.yaw * 57.3f,
-                ms(t0, t1), ms(t1, t2));
+                ms(t0, t1));
     if (s.valid) {
         // How far three seconds of walking go, in eye heights (6 when nothing is in the way),
         // ahead and then every 45 degrees to the left.
