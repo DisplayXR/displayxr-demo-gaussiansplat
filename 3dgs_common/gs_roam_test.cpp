@@ -114,7 +114,7 @@ int SelfTest() {
         const GsRoamRig rig = r.Rig(0.194f, n);
         const float onDisplay = rig.eyeScale * 0.063f * 0.194f /
                                 (2.0f * std::tan(0.5f * rig.verticalFov) * rig.convergence);
-        CHECK(std::fabs(onDisplay - 0.063f * std::min(1.0f, kGsComfortFarDioptres * n)) < 1e-4f);
+        CHECK(std::fabs(onDisplay - 0.063f * std::min(1.0f, GsComfortFarDioptres(n) * n)) < 1e-4f);
     }
 
     // Open ground with nothing on it, and nothing at all.
