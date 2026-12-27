@@ -64,6 +64,38 @@ int SelfTest() {
     CHECK(s.valid && s.enclosure > 0.9f);
     CHECK(std::fabs(s.eye[1] - 1.1f) < 0.15f && std::fabs(s.eye[0]) < 17 && std::fabs(s.eye[2]) < 17);
 
+    // A click walks to the place seen there, turning towards it, and stops at a wall.
+    {
+        GsRoamer w;
+        GsWalkGrid::Spot from = s;
+        from.eye[0] = from.eye[2] = 0.0f;
+        from.yaw = 0.0f;
+        const auto follow = [&](int frames) {
+            GsRoamInput go;
+            go.yaw = w.LookYaw();
+            for (int i = 0; i < frames && w.Following(); i++) {
+                go.forward = 0.0f;
+                w.Follow(g, go, 1.0f / 60.0f);
+                w.Step(g, go, 1.0f / 60.0f);
+            }
+        };
+        w.Enter(g, from);
+        CHECK(w.WalkTo(g, 0.6f, -0.3f, 1.78f, false));  // the floor, ahead on the right
+        follow(600);
+        CHECK(!w.Following() && std::fabs(w.Eye()[0] - 3.55f) < 0.6f && std::fabs(w.Eye()[2] + 7.1f) < 0.9f);
+        w.Enter(g, from);
+        CHECK(w.WalkTo(g, 0.0f, 0.05f, 1.78f, true));  // the wall
+        follow(900);
+        CHECK(!w.Following() && w.Eye()[2] < -16.0f && w.Eye()[2] > -18.0f);
+        w.Enter(g, from);
+        CHECK(!w.WalkTo(g, 0.0f, 0.9f, 1.78f, false));  // the sky
+        CHECK(w.WalkTo(g, 0.0f, -0.3f, 1.78f, false));
+        GsRoamInput key;
+        key.right = 1.0f;
+        w.Follow(g, key, 1.0f / 60.0f);
+        CHECK(!w.Following());  // the user takes over
+    }
+
     // The scale: a place in metres has an eye at 1.6, a small or unitless one by its size.
     CHECK(std::fabs(GsWalkGrid::Build(v, b).EyeHeight() - 1.6f) < 1e-4f);
     CHECK(std::fabs(GsWalkGrid::Build(v, Box(0, 2, 0, 10, 4, 10)).EyeHeight() - 0.25f) < 1e-4f);

@@ -328,7 +328,10 @@ void GsRoamer::Grow(float factor) {
 void GsRoamer::Enter(const GsWalkGrid& grid, const GsWalkGrid::Spot& spot) {
     for (int k = 0; k < 3; k++) eye_[k] = spot.eye[k];
     vel_[0] = vel_[1] = lift_ = fall_ = 0.0f;
+    going_ = false;
     size_ = 1.0f;
+    yaw_ = spot.yaw;
+    pitch_ = 0.0f;
     metre_ = grid.EyeHeight() / kGsRoamEyeM;
     ground_ = spot.eye[1] - grid.EyeHeight();
     yaw_ = spot.yaw;
@@ -422,6 +425,52 @@ float GsRoamer::NearDepth(const GsWalkGrid& g) const {
     }
     std::nth_element(d, d + 1, d + kCols * kRows);
     return std::max(0.05f * g.EyeHeight() * size_, d[1]);
+}
+
+bool GsRoamer::WalkTo(const GsWalkGrid& g, float x, float y, float aspect, bool fast) {
+    if (!g.Valid()) return false;
+    const float t = std::tan(0.5f * kGsRoamVFovDeg * kPi / 180.0f);
+    float v[3] = {x * t * aspect, y * t, -1.0f}, q[4];
+    const float n = 1.0f / std::sqrt(v[0] * v[0] + v[1] * v[1] + 1.0f);
+    for (float& c : v) c *= n;
+    GsQuatFromYawPitch(yaw_, pitch_, q);
+    const float tx = 2 * (q[1] * v[2] - q[2] * v[1]), ty = 2 * (q[2] * v[0] - q[0] * v[2]),
+                tz = 2 * (q[0] * v[1] - q[1] * v[0]);
+    const float dir[3] = {v[0] + q[3] * tx + q[1] * tz - q[2] * ty, v[1] + q[3] * ty + q[2] * tx - q[0] * tz,
+                          v[2] + q[3] * tz + q[0] * ty - q[1] * tx};
+    const float reach = 80.0f * g.EyeHeight() * size_, d = g.Ray(eye_, dir, reach);
+    if (!(d < reach)) return false;
+    goal_[0] = eye_[0] + dir[0] * d;
+    goal_[1] = eye_[2] + dir[2] * d;
+    going_ = true;
+    goFast_ = fast;
+    turn_ = still_ = 0.0f;
+    left_ = 1.0e30f;
+    return true;
+}
+
+void GsRoamer::Follow(const GsWalkGrid& g, GsRoamInput& in, float dt) {
+    if (!going_ || !(dt > 0.0f)) return;
+    dt = std::min(0.1f, dt);
+    const float e = g.EyeHeight() * size_;
+    const float dx = goal_[0] - eye_[0], dz = goal_[1] - eye_[2], left = std::sqrt(dx * dx + dz * dz);
+    const bool own = in.forward != 0.0f || in.right != 0.0f || in.up != 0.0f ||
+                     std::fabs(in.yaw - yaw_) > 1e-4f || std::fabs(in.pitch - pitch_) > 1e-4f;
+    if (own || left < 0.3f * e) { going_ = false; return; }
+
+    float to = std::remainder(std::atan2(-dx, -dz) - in.yaw, 2.0f * kPi);
+    // At most a quarter turn a second, starting and ending gently.
+    const float rate = std::max(-0.5f * kPi, std::min(0.5f * kPi, 3.0f * to));
+    turn_ += (rate - turn_) * (1.0f - std::exp(-dt / 0.1f));
+    const float step = turn_ * dt;
+    in.yaw += std::fabs(step) > std::fabs(to) && step * to > 0.0f ? to : step;
+    // Turn first, then go; slower for the last steps.
+    in.forward = std::max(0.0f, std::cos(to)) * std::min(1.0f, 0.2f + left / (1.5f * e));
+    in.fast = goFast_;
+    const bool facing = std::fabs(to) < 0.5f;
+    still_ = facing && left_ - left < 0.15f * kGsRoamSpeed * e * dt ? still_ + dt : 0.0f;
+    left_ = left;
+    if (still_ > 0.6f) { going_ = false; in.forward = 0.0f; }
 }
 
 void GsRoamer::Step(const GsWalkGrid& g, const GsRoamInput& in, float dt) {

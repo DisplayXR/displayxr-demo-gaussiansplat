@@ -119,6 +119,14 @@ public:
     //! One frame. `displayHeightM` and `nominalDistanceM` come from the display info.
     void Step(const GsWalkGrid& grid, const GsRoamInput& in, float dt);
     GsRoamRig Rig(float displayHeightM, float nominalDistanceM) const;
+    //! A click: walk to what is seen at this place of the window (-1..1, y up; `aspect` =
+    //! width / height). False when nothing is there.
+    bool  WalkTo(const GsWalkGrid& grid, float x, float y, float aspect, bool fast);
+    //! Before Step(): steers `in` towards the clicked place, yaw as well. Ends there, at an
+    //! obstacle, or as soon as the user moves or looks by themselves.
+    void  Follow(const GsWalkGrid& grid, GsRoamInput& in, float dt);
+    bool  Following() const { return going_; }
+    float LookYaw() const { return yaw_; }
     //! The user's size, 1 at Enter: twice as tall sees the place at half its size.
     void  Grow(float factor);
     float Size() const { return size_; }
@@ -143,4 +151,9 @@ private:
     float near_ = 1.0f;          //!< the nearest thing in view, smoothed
     float metre_ = 1.0f;         //!< a metre in scene units, for a walker of size 1
     float size_ = 1.0f;
+    bool  going_ = false, goFast_ = false;
+    float goal_[2] = {0, 0};     //!< x and z
+    float turn_ = 0.0f;          //!< radians a second
+    float still_ = 0.0f;         //!< seconds without getting closer
+    float left_ = 0.0f;          //!< distance to the goal a frame ago
 };
