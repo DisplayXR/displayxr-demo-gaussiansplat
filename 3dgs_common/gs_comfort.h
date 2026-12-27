@@ -15,7 +15,7 @@
  * where it is visible and has detail (a blank wall has nothing to see double, and a
  * scan does not know its depth), and lower the eye spread and the head movement together (ipdFactor
  * and parallaxFactor, both linear in that separation) just enough that it stays
- * within kGsComfortFarDioptres. A view within the limit keeps 1.
+ * within GsComfortFarDioptres. A view within the limit keeps 1.
  *
  * It is decided when a view is framed, never while the user turns or zooms: depth
  * that changes under the hand reads as a fault.
@@ -26,15 +26,14 @@
 
 struct GsVertex;
 
-//! The one tunable: the far side of the comfort zone, in dioptres. The eyes focus on
-//! the display (1/N) and converge on the background (1/V); the zone bounds 1/N - 1/V,
-//! as Percival's does. That difference times the eye spacing is the background's
-//! separation in radians, so one value holds for every display: size and nominal
-//! distance come from the display info. A background at infinity is 1/N away: 1.7 on a
-//! laptop display at 0.6 m (factor 0.35), and within the zone, so at full depth, from 1.7 m on.
-//! Chosen by eye on a 15.6" 3D display at 0.6 m with a castle scan (0.97 at full depth),
-//! over 0.415 and full depth; 2.1 degrees.
-constexpr float kGsComfortFarDioptres = 0.58f;
+//! The far side of the comfort zone at a display `nominalDistanceM` away, in dioptres.
+//! The eyes focus on the display (1/N) and converge on the background (1/V); the zone
+//! bounds 1/N - 1/V. That difference times the eye spacing is the background's
+//! separation in radians. Shibata et al. 2011's curve, with the same constants as the
+//! runtime's XR_DXR_stereo_comfort (u_stereo_comfort.c) and the web SDK: 0.63 at 0.6 m (2.3
+//! degrees; a background at infinity gets factor 0.38), 0.56 at 1 m, and from 2 m on no
+//! limit (infinity). Checked by eye at 0.6 m on a 15.6" 3D display with a castle scan.
+float GsComfortFarDioptres(float nominalDistanceM);
 //! The share of the picture that may lie further back than the measured background,
 //! so a sliver of sky does not flatten the scene.
 constexpr float kGsComfortFarShare = 0.05f;
@@ -70,7 +69,7 @@ struct GsComfortResult {
     float detail = 0.0f;          //!< share of the picture with detail at a known depth
 };
 
-//! The rule for one framed view. `limitDeg` <= 0 takes kGsComfortFarDioptres, or
+//! The rule for one framed view. `limitDeg` <= 0 takes GsComfortFarDioptres, or
 //! DXR_GS_COMFORT_DEG when that is set (for trying a limit on a panel).
 GsComfortResult GsDisplayRigComfort(const std::vector<GsDepthSample>& samples,
                                     const GsComfortView& view, float limitDeg = 0.0f);

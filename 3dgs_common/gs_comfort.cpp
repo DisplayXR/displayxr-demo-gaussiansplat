@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 
 #include "gs_scene_loader.h"
 #include "gs_viewpoints.h"  // GsQuatFromYawPitch
@@ -40,16 +41,23 @@ GsDepthSample Sample(const GsVertex& v, float weight) {
     return {{v.position[0], v.position[1], v.position[2]}, Sigma(v), v.scale_opacity[3], weight, Luma(v)};
 }
 
-float LimitDeg(float asked) {
+float LimitDeg(float asked, float nominalDistanceM) {
     if (asked > 0.0f) return asked;
     if (const char* e = std::getenv("DXR_GS_COMFORT_DEG")) {
         const float d = (float)std::atof(e);
         if (d > 0.0f) return d;
     }
-    return kGsComfortFarDioptres * kIpdM * kRadToDeg;
+    return GsComfortFarDioptres(nominalDistanceM) * kIpdM * kRadToDeg;
 }
 
 }  // namespace
+
+float GsComfortFarDioptres(float nominalDistanceM) {
+    if (!std::isfinite(nominalDistanceM) || nominalDistanceM <= 0.0f) nominalDistanceM = 0.6f;
+    const double focus = 1.0 / (double)nominalDistanceM;
+    const double far = focus / 1.129 - 0.442;
+    return far > 0.0 ? (float)(focus - far) : std::numeric_limits<float>::infinity();
+}
 
 std::vector<GsDepthSample> GsSampleDepth(const std::vector<GsVertex>& vertices) {
     std::vector<GsDepthSample> out;
@@ -176,7 +184,7 @@ GsComfortResult GsDisplayRigComfort(const std::vector<GsDepthSample>& samples,
     r.backgroundM = b;
     if (!(b > 0.0f)) return r;
     r.separationDeg = kIpdM * b / (D + b) / view.nominalDistanceM * kRadToDeg;
-    r.factor = std::max(kGsComfortMinFactor, std::min(1.0f, LimitDeg(limitDeg) / r.separationDeg));
+    r.factor = std::max(kGsComfortMinFactor, std::min(1.0f, LimitDeg(limitDeg, view.nominalDistanceM) / r.separationDeg));
     return r;
 }
 

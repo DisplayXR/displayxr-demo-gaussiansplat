@@ -361,7 +361,7 @@ GsRoamRig GsRoamer::Rig(float H, float N) const {
     // 2 tan(fov/2) convergence high in the scene and H high on the desk. The comfort
     // limit bounds that separation; a display at arm's length never gets more than the
     // separation of parallel eyes.
-    const float onDisplayM = std::min(1.0f, kGsComfortFarDioptres * N) * kIpdM;
+    const float onDisplayM = std::min(1.0f, GsComfortFarDioptres(N) * N) * kIpdM;
     const float baseline = onDisplayM * 2.0f * std::tan(0.5f * rig.verticalFov) * conv_ / H;
     rig.eyeScale = baseline / kIpdM;
     return rig;

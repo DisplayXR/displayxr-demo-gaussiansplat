@@ -466,9 +466,9 @@ and `dxr`. Rules:
   value to keep depth and look-around in proportion. A file rarely needs them: when a
   view is framed on the display rig, the viewer measures how far behind the screen its
   visible, detailed background lies, and lowers both just enough to keep it comfortable
-  (`3dgs_common/gs_comfort.h`; the lower of the two wins). There is one limit for every
-  scene and display: 0.58 dioptres between where the eyes focus and where they converge,
-  from the display's own size and nominal viewing distance.
+  (`3dgs_common/gs_comfort.h`; the lower of the two wins). The limit is the
+  same for every scene: Shibata's comfort curve for the display's nominal viewing
+  distance, as in the runtime and the web SDK (0.63 dioptres, 2.3 degrees, at 0.6 m).
 - **Authoring.** `P` (Windows, macOS, Linux) prints the current pose to the log as a
   ready-to-paste `views` entry, in the current view's rig. The viewer never writes the
   file.

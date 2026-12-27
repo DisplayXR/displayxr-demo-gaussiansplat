@@ -75,15 +75,20 @@ int SelfTest() {
     CHECK(Run(far, 100.0f).factor == 1.0f);
     CHECK(Run(far, 0.01f).factor == kGsComfortMinFactor);
 
-    // The default limit is one dioptre value for every display: a background at (nearly)
-    // infinity is 1/N away, so the factor there is limit * N, and 1 from 1/limit on.
+    // The default limit is the runtime's and the web SDK's Shibata curve.
+    CHECK(std::fabs(GsComfortFarDioptres(0.4f) - 0.728f) < 1e-3f);
+    CHECK(std::fabs(GsComfortFarDioptres(0.6f) - 0.632f) < 1e-3f);
+    CHECK(std::fabs(GsComfortFarDioptres(1.0f) - 0.556f) < 1e-3f);
+    CHECK(std::isinf(GsComfortFarDioptres(3.0f)));
+    CHECK(GsComfortFarDioptres(0.0f) == GsComfortFarDioptres(0.6f));
+    // A background at (nearly) infinity is 1/N away, so the factor there is limit * N.
     for (const float n : {0.6f, 1.0f, 2.0f, 3.0f}) {
         for (const float h : {0.194f, 0.8f}) {
             std::vector<GsVertex> inf;
             Wall(inf, -3000.0f * n / h, -1.0f, 1.0f, 0.9f, 60, n / h);
             GsComfortView view;
             view.vHeight = 1.0f; view.displayHeightM = h; view.nominalDistanceM = n;
-            const float want = std::min(1.0f, kGsComfortFarDioptres * n);
+            const float want = std::min(1.0f, GsComfortFarDioptres(n) * n);
             CHECK(std::fabs(GsDisplayRigComfort(GsSampleDepth(inf), view).factor - want) < 2e-3f);
         }
     }
