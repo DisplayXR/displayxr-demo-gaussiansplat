@@ -1,0 +1,368 @@
+// Copyright 2026, The DisplayXR Project and its contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#include "gs_roam.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "gs_camera_rig.h"
+#include "gs_comfort.h"
+#include "gs_scene_fit.h"
+#include "gs_scene_loader.h"
+#include "gs_viewpoints.h"  // GsQuatFromYawPitch
+
+namespace {
+
+constexpr float kPi = 3.14159265f;
+constexpr float kIpdM = 0.063f;
+constexpr float kMinAlpha = 0.1f;
+constexpr int   kSolid = 100;          // coverage of a voxel's face, of 255 = full
+constexpr float kReachOfObject = 1.5f; // the grid's width, of the main object's
+constexpr float kStep = 0.35f;         // what a walker steps onto, eye heights
+constexpr float kHead = 1.15f;         // free height a walker needs
+constexpr float kBodyRadius = 0.18f;
+constexpr float kConvNear = 1.5f, kConvFar = 40.0f;  // eye heights
+
+}  // namespace
+
+GsWalkGrid GsWalkGrid::Build(const std::vector<GsVertex>& vertices, const GsFitBounds& b) {
+    GsWalkGrid g;
+    const float size = std::max(b.extent[0], b.extent[2]);
+    if (vertices.empty() || !b.valid || !(size > 0.0f) || !std::isfinite(size)) return g;
+    g.eye_ = size * kGsRoamEyeShare;
+    g.res_ = g.eye_ / kGsRoamVoxelsPerEye;
+    const float half = 0.5f * size * kReachOfObject;
+    // The ground is often below the main object (a statue on a square); trees and towers above.
+    const float below = 0.5f * b.extent[1] + 4.0f * g.eye_, above = 0.5f * b.extent[1] + 4.0f * g.eye_;
+    const float lo[3] = {b.center[0] - half, b.center[1] - below, b.center[2] - half};
+    const float hi[3] = {b.center[0] + half, b.center[1] + above, b.center[2] + half};
+    for (int k = 0; k < 3; k++) {
+        g.min_[k] = lo[k];
+        g.n_[k] = std::max(1, std::min(640, (int)std::ceil((hi[k] - lo[k]) / g.res_)));
+    }
+    g.object_[0] = b.center[0];
+    g.object_[1] = b.center[2];
+    const size_t cells = (size_t)g.n_[0] * (size_t)g.n_[1] * (size_t)g.n_[2];
+    std::vector<uint8_t> cover(cells, 0);
+    const float inv = 1.0f / g.res_;
+    const auto add = [&](float x, float y, float z, int amount) {
+        const int ix = (int)std::floor((x - g.min_[0]) * inv), iy = (int)std::floor((y - g.min_[1]) * inv),
+                  iz = (int)std::floor((z - g.min_[2]) * inv);
+        if (ix < 0 || iy < 0 || iz < 0 || ix >= g.n_[0] || iy >= g.n_[1] || iz >= g.n_[2]) return;
+        uint8_t& c = cover[((size_t)iz * (size_t)g.n_[1] + (size_t)iy) * (size_t)g.n_[0] + (size_t)ix];
+        c = (uint8_t)std::min(255, (int)c + amount);
+    };
+    for (const GsVertex& v : vertices) {
+        const float a = v.scale_opacity[3];
+        if (!(a >= kMinAlpha)) continue;
+        // Its two largest axes span the surface it paints.
+        int s = 0;
+        for (int k = 1; k < 3; k++) if (v.scale_opacity[k] < v.scale_opacity[s]) s = k;
+        const int i1 = (s + 1) % 3, i2 = (s + 2) % 3;
+        const float r1 = v.scale_opacity[i1], r2 = v.scale_opacity[i2];
+        if (!std::isfinite(r1 * r2) || std::max(r1, r2) > 4.0f * g.eye_) continue;  // haze, sky
+        const float* p = v.position;
+        const float rad = 1.5f * std::max(r1, r2);
+        bool out = false;
+        for (int k = 0; k < 3; k++)
+            out = out || !(p[k] + rad > g.min_[k]) || !(p[k] - rad < g.min_[k] + (float)g.n_[k] * g.res_);
+        if (out) continue;
+        if (std::max(r1, r2) <= 0.5f * g.res_) {
+            const float area = 2.0f * kPi * r1 * r2 * inv * inv;
+            add(p[0], p[1], p[2], std::max(1, (int)(255.0f * a * std::min(1.0f, area))));
+            continue;
+        }
+        const float w = v.rotation[0], x = v.rotation[1], y = v.rotation[2], z = v.rotation[3];
+        const float R[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)},
+                               {2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)},
+                               {2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)}};
+        const int m1 = std::min(24, (int)std::ceil(1.5f * r1 * inv)), m2 = std::min(24, (int)std::ceil(1.5f * r2 * inv));
+        // A thin gaussian covers its cells only partly.
+        const float thin = std::min(1.0f, 2.5f * r1 * inv) * std::min(1.0f, 2.5f * r2 * inv);
+        for (int i = -m1; i <= m1; i++) {
+            for (int j = -m2; j <= m2; j++) {
+                const float u = m1 ? 1.5f * r1 * (float)i / (float)m1 : 0.0f, t = m2 ? 1.5f * r2 * (float)j / (float)m2 : 0.0f;
+                const float e = (u * u) / (r1 * r1) + (t * t) / (r2 * r2);
+                if (e > 2.25f) continue;
+                add(p[0] + R[0][i1] * u + R[0][i2] * t, p[1] + R[1][i1] * u + R[1][i2] * t,
+                    p[2] + R[2][i1] * u + R[2][i2] * t, (int)(255.0f * a * thin * std::exp(-0.5f * e)));
+            }
+        }
+    }
+    g.bits_.assign((cells + 63) / 64, 0);
+    for (size_t i = 0; i < cells; i++) if (cover[i] >= kSolid) g.bits_[i >> 6] |= 1ull << (i & 63);
+    return g;
+}
+
+bool GsWalkGrid::Solid(float x, float y, float z) const {
+    if (!Valid()) return false;
+    return At((int)std::floor((x - min_[0]) / res_), (int)std::floor((y - min_[1]) / res_),
+              (int)std::floor((z - min_[2]) / res_));
+}
+
+bool GsWalkGrid::FloorBelow(float x, float fromY, float z, float reach, float& outY) const {
+    if (!Valid()) return false;
+    const int ix = (int)std::floor((x - min_[0]) / res_), iz = (int)std::floor((z - min_[2]) / res_);
+    int iy = std::min(n_[1] - 1, (int)std::floor((fromY - min_[1]) / res_));
+    const int last = std::max(0, (int)std::floor((fromY - reach - min_[1]) / res_));
+    for (; iy >= last; iy--) {
+        if (At(ix, iy, iz)) {
+            outY = min_[1] + (float)(iy + 1) * res_;
+            return true;
+        }
+    }
+    return false;
+}
+
+float GsWalkGrid::Ray(const float from[3], const float dir[3], float reach) const {
+    const float step = 0.7f * res_;
+    for (float t = 0.0f; t < reach; t += step)
+        if (Solid(from[0] + dir[0] * t, from[1] + dir[1] * t, from[2] + dir[2] * t)) return t;
+    return reach;
+}
+
+GsWalkGrid::Spot GsWalkGrid::FindSpot() const {
+    Spot best;
+    if (!Valid()) return best;
+    // The ground: per column of `c` cells, the lowest surface with room to stand on it.
+    // Lowest, so a roof does not win from the street; the cells under it are no floor,
+    // because nothing was scanned beneath the ground.
+    const int c = 2;
+    const int W = n_[0] / c, D = n_[2] / c;
+    const int head = (int)std::ceil(kHead * eye_ / res_);
+    const int step = std::max(1, (int)(kStep * eye_ / res_));
+    std::vector<int> floor((size_t)W * (size_t)D, -1);
+    for (int z = 0; z < D; z++) {
+        for (int x = 0; x < W; x++) {
+            int free = 0, found = -1;
+            for (int y = n_[1] - 1; y >= 0; y--) {
+                bool s = false;
+                for (int k = 0; k < c * c && !s; k++) s = At(x * c + k % c, y, z * c + k / c);
+                if (s) {
+                    if (free >= head) found = y + 1;
+                    free = 0;
+                } else {
+                    free++;
+                }
+            }
+            floor[(size_t)z * (size_t)W + (size_t)x] = found;
+        }
+    }
+    // Connected ground.
+    std::vector<int> label(floor.size(), -1), stack;
+    std::vector<int> count;
+    for (size_t i = 0; i < floor.size(); i++) {
+        if (floor[i] < 0 || label[i] >= 0) continue;
+        const int id = (int)count.size();
+        count.push_back(0);
+        label[i] = id;
+        stack.push_back((int)i);
+        while (!stack.empty()) {
+            const int at = stack.back();
+            stack.pop_back();
+            count[(size_t)id]++;
+            const int x = at % W, z = at / W;
+            const int nx[4] = {x - 1, x + 1, x, x}, nz[4] = {z, z, z - 1, z + 1};
+            for (int k = 0; k < 4; k++) {
+                if (nx[k] < 0 || nz[k] < 0 || nx[k] >= W || nz[k] >= D) continue;
+                const size_t j = (size_t)nz[k] * (size_t)W + (size_t)nx[k];
+                if (floor[j] < 0 || label[j] >= 0 || std::abs(floor[j] - floor[(size_t)at]) > step) continue;
+                label[j] = id;
+                stack.push_back((int)j);
+            }
+        }
+    }
+    if (count.empty()) return best;
+    const int big = (int)(std::max_element(count.begin(), count.end()) - count.begin());
+    const float cellEyes = (float)c * res_ / eye_;
+    best.area = (float)count[(size_t)big] * cellEyes * cellEyes;
+    if (best.area < 64.0f) return best;  // under 8 x 8 eye heights: nowhere to go
+
+    const int every = std::max(1, (int)(0.75f / cellEyes));
+    constexpr int kRays = 24;
+    const float reach = 25.0f * eye_;
+    float bestScore = 0.0f;
+    for (int z = every; z < D - every; z += every) {
+        for (int x = every; x < W - every; x += every) {
+            const size_t i = (size_t)z * (size_t)W + (size_t)x;
+            if (label[i] != big) continue;
+            const float p[3] = {min_[0] + ((float)x + 0.5f) * (float)c * res_,
+                                min_[1] + (float)floor[i] * res_ + eye_,
+                                min_[2] + ((float)z + 0.5f) * (float)c * res_};
+            int hits = 0;
+            float nearest = reach, open = 0.0f;
+            float d[kRays];
+            for (int k = 0; k < kRays; k++) {
+                const float a = 2.0f * kPi * (float)k / (float)kRays;
+                const float dir[3] = {-std::sin(a), 0.0f, -std::cos(a)};
+                d[k] = Ray(p, dir, reach);
+                nearest = std::min(nearest, d[k]);
+                if (d[k] < reach) hits++;
+                open += d[k] / reach;
+            }
+            if (nearest < 1.5f * eye_) continue;
+            const float enclosure = (float)hits / (float)kRays;
+            // Off the edge of the scan, which is where it is worst.
+            const float ex = std::fabs((float)x / (float)W - 0.5f), ez = std::fabs((float)z / (float)D - 0.5f);
+            const float central = 1.0f - std::max(ex, ez);
+            const float room = std::min(1.0f, nearest / (4.0f * eye_));
+            const float score = (0.15f + enclosure) * central * (0.5f + open / (float)kRays) * (0.5f + 0.5f * room);
+            if (score <= bestScore) continue;
+            bestScore = score;
+            best.valid = true;
+            best.enclosure = enclosure;
+            for (int k = 0; k < 3; k++) best.eye[k] = p[k];
+            // Face the main object when it can be seen from here, else what stands at a middle
+            // distance; not the nearest wall or the void.
+            const float tx = object_[0] - p[0], tz = object_[1] - p[2];
+            const float tl = std::sqrt(tx * tx + tz * tz);
+            float bestLook = -1.0f;
+            for (int k = 0; k < kRays; k++) {
+                float s = 0.0f;
+                for (int j = -2; j <= 2; j++) {
+                    const float q = d[(k + j + kRays) % kRays];
+                    if (q < reach) s += std::min(q, 10.0f * eye_);
+                }
+                const float a = 2.0f * kPi * (float)k / (float)kRays;
+                if (tl > 2.0f * eye_) s *= 1.0f + 2.0f * std::max(0.0f, (-std::sin(a) * tx - std::cos(a) * tz) / tl);
+                if (s > bestLook) { bestLook = s; best.yaw = 2.0f * kPi * (float)k / (float)kRays; }
+            }
+        }
+    }
+    return best;
+}
+
+std::shared_ptr<const GsWalkScene> GsMeasureWalk(const std::vector<GsVertex>& vertices,
+                                                 const GsSceneCamera& camera,
+                                                 const GsSceneMeasurements& measurements) {
+    const GsFitBounds b = GsResolveFitBounds(vertices.data(), vertices.size(), 64u);
+    const GsPhotoLiftSignature sig = GsDetectPhotoLift(measurements, b);
+    if (GsSelectRigKind(camera, GsRigFlags(), nullptr, &sig) == GsRigKind::Camera) return nullptr;
+    auto w = std::make_shared<GsWalkScene>();
+    w->grid = GsWalkGrid::Build(vertices, b);
+    w->spot = w->grid.FindSpot();
+    if (!w->spot.valid) return nullptr;
+    return w;
+}
+
+void GsRoamer::Grow(float factor) {
+    if (factor > 0.0f) size_ = std::max(0.5f, std::min(8.0f, size_ * factor));
+}
+
+void GsRoamer::Enter(const GsWalkGrid& grid, const GsWalkGrid::Spot& spot) {
+    for (int k = 0; k < 3; k++) eye_[k] = spot.eye[k];
+    vel_[0] = vel_[1] = lift_ = 0.0f;
+    size_ = 1.0f;
+    ground_ = spot.eye[1] - grid.EyeHeight();
+    yaw_ = spot.yaw;
+    pitch_ = 0.0f;
+    conv_ = NearDepth(grid);
+}
+
+bool GsRoamer::Blocked(const GsWalkGrid& g, float x, float feetY, float z) const {
+    const float e = g.EyeHeight() * size_, r = kBodyRadius * e;
+    for (float h = kStep + 0.1f; h <= kHead; h += 0.1f) {
+        if (g.Solid(x, feetY + h * e, z)) return true;
+        for (int k = 0; k < 8; k++) {
+            const float a = 0.25f * kPi * (float)k;
+            if (g.Solid(x + r * std::cos(a), feetY + h * e, z + r * std::sin(a))) return true;
+        }
+    }
+    return false;
+}
+
+float GsRoamer::NearDepth(const GsWalkGrid& g) const {
+    // A fan over the picture's middle; the depth a fifth of it is nearer than, so a post
+    // passing by does not pull the plane.
+    float q[4];
+    GsQuatFromYawPitch(yaw_, pitch_, q);
+    constexpr int kCols = 9, kRows = 5;
+    float d[kCols * kRows];
+    const float reach = kConvFar * g.EyeHeight() * size_;
+    for (int j = 0; j < kRows; j++) {
+        for (int i = 0; i < kCols; i++) {
+            float v[3] = {0.55f * ((float)i / 4.0f - 1.0f), 0.30f * (1.0f - (float)j / 2.0f), -1.0f};
+            const float n = 1.0f / std::sqrt(v[0] * v[0] + v[1] * v[1] + 1.0f);
+            for (float& c : v) c *= n;
+            const float tx = 2 * (q[1] * v[2] - q[2] * v[1]), ty = 2 * (q[2] * v[0] - q[0] * v[2]),
+                        tz = 2 * (q[0] * v[1] - q[1] * v[0]);
+            const float dir[3] = {v[0] + q[3] * tx + q[1] * tz - q[2] * ty, v[1] + q[3] * ty + q[2] * tx - q[0] * tz,
+                                  v[2] + q[3] * tz + q[0] * ty - q[1] * tx};
+            d[j * kCols + i] = g.Ray(eye_, dir, reach) * n;  // depth, not distance
+        }
+    }
+    std::nth_element(d, d + kCols * kRows / 5, d + kCols * kRows);
+    return std::max(kConvNear * g.EyeHeight() * size_, d[kCols * kRows / 5]);
+}
+
+void GsRoamer::Step(const GsWalkGrid& g, const GsRoamInput& in, float dt) {
+    if (!g.Valid()) return;
+    dt = std::max(0.0f, std::min(0.1f, dt));
+    const float e = g.EyeHeight() * size_;
+    yaw_ = in.yaw;
+    pitch_ = in.pitch;
+
+    // Walking keeps to the horizontal, wherever the user looks.
+    const float speed = kGsRoamSpeed * e * (in.fast ? 3.0f : 1.0f);
+    const float sy = std::sin(yaw_), cy = std::cos(yaw_);
+    float f = in.forward, r = in.right;
+    const float len = std::sqrt(f * f + r * r);
+    if (len > 1.0f) { f /= len; r /= len; }
+    const float want[2] = {(-sy * f + cy * r) * speed, (-cy * f - sy * r) * speed};
+    const float k = 1.0f - std::exp(-dt / 0.12f);
+    for (int a = 0; a < 2; a++) vel_[a] += (want[a] - vel_[a]) * k;
+    lift_ = std::max(0.0f, std::min(60.0f * e, lift_ + in.up * speed * dt));
+
+    // One axis at a time, in steps no longer than a voxel, so a wall is slid along and
+    // never stepped through. Someone already inside something may walk out.
+    const float feet = ground_ + lift_;
+    const bool stuck = Blocked(g, eye_[0], feet, eye_[2]);
+    const float dist = std::sqrt(vel_[0] * vel_[0] + vel_[1] * vel_[1]) * dt;
+    const int steps = std::max(1, (int)std::ceil(dist / g.Resolution()));
+    for (int s = 0; s < steps; s++) {
+        for (int a = 0; a < 2; a++) {
+            const float move = vel_[a] * dt / (float)steps;
+            const float nx = eye_[0] + (a == 0 ? move : 0.0f), nz = eye_[2] + (a == 1 ? move : 0.0f);
+            if (!stuck && Blocked(g, nx, feet, nz)) { vel_[a] = 0.0f; continue; }
+            eye_[0] = nx;
+            eye_[2] = nz;
+        }
+    }
+
+    // The ground under the body, averaged: a scan's floor is rough. With none in reach
+    // (a hole, the edge of the scan) the walker stays level.
+    float sum = 0.0f;
+    int hits = 0;
+    for (int i = 0; i < 9; i++) {
+        const float a = 0.25f * kPi * (float)i, rr = i == 8 ? 0.0f : kBodyRadius * e;
+        float y;
+        if (g.FloorBelow(eye_[0] + rr * std::cos(a), ground_ + kStep * e, eye_[2] + rr * std::sin(a), 6.0f * e, y)) {
+            sum += y;
+            hits++;
+        }
+    }
+    if (hits >= 5) ground_ += (sum / (float)hits - ground_) * (1.0f - std::exp(-dt / 0.15f));
+    eye_[1] = ground_ + e + lift_;
+
+    // The display's plane follows what is in front, slowly and in proportion.
+    conv_ *= std::exp(std::log(NearDepth(g) / conv_) * (1.0f - std::exp(-dt / 0.6f)));
+}
+
+GsRoamRig GsRoamer::Rig(float H, float N) const {
+    GsRoamRig rig;
+    for (int k = 0; k < 3; k++) rig.position[k] = eye_[k];
+    GsQuatFromYawPitch(yaw_, pitch_, rig.rotation);
+    rig.convergence = conv_;
+    rig.verticalFov = kGsRoamVFovDeg * kPi / 180.0f;
+    if (!(H > 0.0f)) H = 0.2f;
+    if (!(N > 0.0f)) N = 0.5f;
+    // Two eyes b apart see infinity b apart on the display's plane, which is
+    // 2 tan(fov/2) convergence high in the scene and H high on the desk. The comfort
+    // limit bounds that separation; a display at arm's length never gets more than the
+    // separation of parallel eyes.
+    const float onDisplayM = std::min(1.0f, kGsComfortFarDioptres * N) * kIpdM;
+    const float baseline = onDisplayM * 2.0f * std::tan(0.5f * rig.verticalFov) * conv_ / H;
+    rig.eyeScale = baseline / kIpdM;
+    return rig;
+}

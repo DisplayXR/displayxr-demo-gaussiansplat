@@ -181,6 +181,7 @@ struct ViewerState {
 	// The rig: Object (the display rig, turn the object) or Scene (the camera rig, look
 	// into a photo-lifted scene). rig_available: the leg can switch it for this scene.
 	bool rig_available = false;
+	bool roam_rig = false;          // the Scene choice is roaming, not a photo
 	bool scene_rig = false;         // true: the camera rig is in force
 	// Background
 	bool see_through_available = false;

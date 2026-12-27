@@ -882,6 +882,7 @@ std::unique_ptr<GsPreparedScene> GsRenderer::prepareScene(const char* plyPath, c
     // copy is dropped) and BEFORE any decimation, so no number here moves with
     // a perf knob. See GsSceneMeasurements.
     p->measurements = GsMeasureScene(vertices);
+    p->measurements.walk = GsMeasureWalk(vertices, p->camera, p->measurements);
     if (GsLoadCancelled()) {
         if (errorOut) *errorOut = "cancelled";
         return nullptr;

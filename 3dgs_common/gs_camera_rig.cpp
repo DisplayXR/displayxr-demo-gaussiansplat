@@ -154,7 +154,8 @@ void GsParseRigFlags(int argc, const char* const* argv, GsRigFlags& out,
         if (key == "rig") {
             if (val == "display") { out.hasRig = true; out.rig = GsRigKind::Display; }
             else if (val == "camera") { out.hasRig = true; out.rig = GsRigKind::Camera; }
-            else Warn(warnings, "--rig must be 'display' or 'camera'; ignored");
+            else if (val == "roam") { out.roam = true; }
+            else Warn(warnings, "--rig must be 'display', 'camera' or 'roam'; ignored");
         } else if (key == "fx" || key == "fy" || key == "cx" || key == "cy") {
             float v = 0.0f;
             if (!ParseFloatStrict(val, v)) {

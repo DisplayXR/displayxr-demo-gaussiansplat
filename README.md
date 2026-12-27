@@ -564,7 +564,7 @@ not carry a `camera` block — and they override it when it does.
 
 | Flag | Meaning |
 |---|---|
-| `--rig=display\|camera` | Force a rig, whatever the file says. Default: `camera` if the scene declares a `camera` block, `display` otherwise. |
+| `--rig=display\|camera\|roam` | Force a rig, whatever the file says; `roam` opens standing in the scene. Default: `camera` if the scene declares a `camera` block, `display` otherwise. |
 | `--fx=<px>` `--fy=<px>` | Focal length in pixels of one eye's image. Giving only one sets both (square pixels). |
 | `--cx=<px>` `--cy=<px>` | Principal point in the same pixels. Default: centred. An off-centre `cx` is a stereo lift's deconvergence. |
 | `--size=WxH` | Eye-image size in pixels, e.g. `--size=2048x1152`. Needed with `--fx` when the file has no block. |

@@ -406,6 +406,7 @@ static void LogFlingVerdict(const char* who) {
 static GsRigFlags  g_rigFlags;   //!< rig flags (--rig/--fx/--size/...), parsed once in WinMain
 static GsCameraRig g_camRig;     //!< resolved camera rig, valid while active
 static std::atomic<bool> g_cameraRigActive{false};
+static std::atomic<bool> g_roamActive{false};        //!< ... and it is a walk (gs_roam.h)
 //! Eye spread the runtime last reported for this display, metres (the raw
 //! channel's rawEyes[]). The camera rig's ipdFactor scales THAT, so measuring
 //! it is what makes the rendered pair exactly the capture baseline instead of
@@ -843,6 +844,7 @@ static void ApplyAutoFitForLoadedScene_locked() {
 // `cam` frames the view: the file's `camera` for the opening (default) view, or a
 // viewpoint's block (gs_viewpoints.h).
 static void ApplyRigForCamera_locked(const GsSceneCamera& cam, bool isDefaultView) {
+    g_roamActive.store(false);  // any framing ends a walk
     // The last step of the waterfall: when nothing has declared a rig, ask the
     // cloud whether it looks like a photograph. A `.spz` or `.ply` conversion
     // of a lift carries no metadata at all, and framing one as an object gives
@@ -990,6 +992,22 @@ static void ApplyRigForCamera_locked(const GsSceneCamera& cam, bool isDefaultVie
 static GsRigFlags g_cliRigFlags;                     //!< g_rigFlags as parsed in WinMain
 static std::atomic<bool> g_sceneRigAvailable{false}; //!< the loaded scene can take either rig
 
+// Roaming (gs_roam.h): the Scene choice of a scene no camera stands in. It drives
+// g_camRig, one pose per frame, so everything the camera rig does applies; yaw and
+// pitch are where the user LOOKS, not an orbit of the scene. All but the atomics
+// (g_roamActive is up with g_cameraRigActive) under g_sceneMutex.
+static std::atomic<float> g_roamGrow{1.0f};          //!< wheel, consumed by the render thread
+static GsRoamer g_roamer;
+static std::shared_ptr<const GsWalkScene> g_roamScene;
+static float g_roamEyeScale = 1.0f;
+
+static void RoamEnter_locked();
+static void RoamStep_locked(InputState& in, bool reset, float dt);
+static bool SceneRigAvailable_locked() {
+    return (g_cameraRigActive.load(std::memory_order_relaxed) && !g_roamActive.load()) ||
+           g_gsRenderer.sceneMeasurements().walk != nullptr;
+}
+
 // Every load path (startup, the dialogs, the Library, drag-and-drop, the URL fetch,
 // the MCP tool, a re-frame) frames through here. Caller must hold g_sceneMutex.
 // What the loaded scene's file says about its capture camera (gs_capture_info.h),
@@ -1012,7 +1030,7 @@ static void ApplyView_locked(int i) {
     const GsSceneCamera& scene = g_gsRenderer.sceneCamera();
     g_rigFlags = g_views.Flags(scene, i, g_cliRigFlags);
     ApplyRigForCamera_locked(g_views.Camera(scene, i), GsViewpoints::IsDefault(scene, i));
-    g_sceneRigAvailable.store(g_cameraRigActive.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    g_sceneRigAvailable.store(SceneRigAvailable_locked(), std::memory_order_relaxed);
     g_views.nav.SetCurrent(i);
 }
 
@@ -1065,7 +1083,7 @@ static GsThumbnailMaker g_thumb;
 static void ApplyRigForLoadedScene_locked() {
     g_rigFlags = g_cliRigFlags;
     ApplyRigForCamera_locked(g_gsRenderer.sceneCamera(), true);
-    g_sceneRigAvailable.store(g_cameraRigActive.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    g_sceneRigAvailable.store(SceneRigAvailable_locked(), std::memory_order_relaxed);
     const GsSceneCamera& cam = g_gsRenderer.sceneCamera();
     {
         GsRigResolveInput in;
@@ -1074,6 +1092,7 @@ static void ApplyRigForLoadedScene_locked() {
                        g_cameraRigActive.load(std::memory_order_relaxed), g_camRig, g_fitVHeight,
                        ViewDisplayHeightM(), ViewNominalZ(), in);
     }
+    if (g_cliRigFlags.roam) RoamEnter_locked();
     {
         std::lock_guard<std::mutex> lk(g_captureInfoMutex);
         g_captureInfoLines = GsCaptureInfoLines(cam);
@@ -1095,6 +1114,11 @@ static void SwitchRig_locked(bool sceneRig) {
         sceneRig == g_cameraRigActive.load(std::memory_order_relaxed)) {
         return;
     }
+    if (sceneRig && g_gsRenderer.sceneMeasurements().walk) {
+        g_views.trans.Cancel();
+        RoamEnter_locked();
+        return;
+    }
     g_rigFlags.hasRig = true;
     g_rigFlags.rig = sceneRig ? GsRigKind::Camera : GsRigKind::Display;
     // The current viewpoint's block, re-framed with the other rig.
@@ -1104,6 +1128,74 @@ static void SwitchRig_locked(bool sceneRig) {
     ApplyRigForCamera_locked(g_views.Camera(scene, cv), GsViewpoints::IsDefault(scene, cv));
     LOG_INFO("Rig switched to %s from the chrome",
              g_cameraRigActive.load(std::memory_order_relaxed) ? "camera (Scene)" : "display (Object)");
+}
+
+static void RoamPlace_locked() {
+    const GsRoamRig r = g_roamer.Rig(ViewDisplayHeightM(), ViewNominalZ());
+    g_camRig.valid = true;
+    for (int k = 0; k < 3; k++) g_camRig.restPosition[k] = r.position[k];
+    for (int k = 0; k < 4; k++) g_camRig.restRotation[k] = r.rotation[k];
+    g_camRig.pivotM = r.convergence;
+    g_camRig.focusLocal[0] = g_camRig.focusLocal[1] = 0.0f;
+    g_camRig.focusLocal[2] = -r.convergence;
+    g_camRig.baselineM = r.eyeScale * kGsNominalHumanIpdM;
+    g_camRig.width = 1600;
+    g_camRig.height = 900;
+    g_camRig.cx = 800.0f;
+    g_camRig.cy = 450.0f;
+    g_camRig.fx = g_camRig.fy = 450.0f / tanf(0.5f * r.verticalFov);
+    g_roamEyeScale = r.eyeScale;
+}
+
+static void RoamEnter_locked() {
+    g_roamScene = g_gsRenderer.sceneMeasurements().walk;
+    if (!g_roamScene) return;
+    g_roamer.Enter(g_roamScene->grid, g_roamScene->spot);
+    g_roamGrow.store(1.0f);
+    g_camRig = GsCameraRig();
+    g_camRig.focusSource = "roaming";
+    RoamPlace_locked();
+    g_fitValid.store(false);
+    g_viewPlaced.store(false, std::memory_order_relaxed);
+    g_camRigRestSampled = false;
+    g_camRigRestOffValid = false;
+    g_camRigZoomTarget.store(1.0f);
+    g_camRigZoomCur.store(1.0f);
+    g_camRigZoomRelaxing.store(false);
+    {
+        std::lock_guard<std::mutex> lock(g_inputMutex);
+        g_inputState.yaw = g_roamScene->spot.yaw;
+        g_inputState.pitch = 0.0f;
+        g_inputState.viewParams.scaleFactor = 1.0f;
+        g_inputState.transitioning = false;
+        g_inputState.animationActive = false;
+    }
+    g_roamActive.store(true);
+    g_cameraRigActive.store(true, std::memory_order_relaxed);
+    const float* e = g_roamer.Eye();
+    LOG_INFO("Roaming: eye (%.3f, %.3f, %.3f), eye height %.3f, enclosure %.2f, plane at %.3f, eye scale %.3f",
+             e[0], e[1], e[2], g_roamScene->grid.EyeHeight(), g_roamScene->spot.enclosure,
+             g_roamer.Convergence(), g_roamEyeScale);
+}
+
+// One frame: consumes the look, the keys and the wheel, and leaves `in` without an orbit.
+static void RoamStep_locked(InputState& in, bool reset, float dt) {
+    if (!g_roamScene) return;
+    if (reset) {
+        g_roamer.Enter(g_roamScene->grid, g_roamScene->spot);
+        in.yaw = g_roamScene->spot.yaw;
+        in.pitch = 0.0f;
+    }
+    g_roamer.Grow(g_roamGrow.exchange(1.0f));
+    GsRoamInput m;
+    m.forward = (in.keyW ? 1.0f : 0.0f) - (in.keyS ? 1.0f : 0.0f) + in.padMoveY;
+    m.right = (in.keyD ? 1.0f : 0.0f) - (in.keyA ? 1.0f : 0.0f) + in.padMoveX;
+    m.up = (in.keyE ? 1.0f : 0.0f) - (in.keyQ ? 1.0f : 0.0f) + in.padAscend - in.padDescend;
+    m.fast = GetForegroundWindow() == g_appWindow && (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    m.yaw = in.yaw;
+    m.pitch = in.pitch;
+    g_roamer.Step(g_roamScene->grid, m, dt);
+    RoamPlace_locked();
 }
 
 // Re-derive the base vHeight when the viewport's ASPECT changes, and animate
@@ -2187,7 +2279,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             // ratio as the camera rig's zoom step and put scaleFactor back: it is
             // the display rig's zoom and must not carry over to the next scene.
             const float after = g_inputState.viewParams.scaleFactor;
-            if (scaleBeforeInput > 0.0f && after > 0.0f && after != scaleBeforeInput) {
+            if (scaleBeforeInput > 0.0f && after > 0.0f && after != scaleBeforeInput &&
+                g_roamActive.load()) {
+                // Roaming, the wheel changes how tall the user is.
+                g_roamGrow.store(g_roamGrow.load() * scaleBeforeInput / after);
+                g_inputState.viewParams.scaleFactor = scaleBeforeInput;
+            } else if (scaleBeforeInput > 0.0f && after > 0.0f && after != scaleBeforeInput) {
                 const float from = g_camRigZoomRelaxing.load() ? g_camRigZoomCur.load()
                                                                : g_camRigZoomTarget.load();
                 g_camRigZoomTarget.store(GsClampCameraRigZoom(from * (after / scaleBeforeInput)));
@@ -2196,7 +2293,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 g_inputState.viewParams.scaleFactor = scaleBeforeInput;
             }
         }
-        if (msg == WM_MOUSEMOVE && wasDragging &&
+        if (msg == WM_MOUSEMOVE && wasDragging && !g_roamActive.load() &&
             g_cameraRigActive.load(std::memory_order_relaxed)) {
             const float vw = (g_windowWidth > 1u) ? (float)g_windowWidth : 1.0f;
             const float vh = (g_windowHeight > 1u) ? (float)g_windowHeight : 1.0f;
@@ -2753,7 +2850,7 @@ static void ApplyHandGestures(XrSessionManager& xr, XrTime displayTime) {
             LOG_INFO("Hands: double pinch -> reset view");
         }
         if (hg.any()) {
-            if (camRig) {
+            if (camRig && !g_roamActive.load()) {
                 // The mouse turns the scene by GsOrbitFromDrag's gain per canvas
                 // fraction; the hand's drag in display heights gets the same.
                 const float k = g_handGestures.config().orbitRadPerM;
@@ -2854,6 +2951,7 @@ static gsbrowser::ViewerState BuildViewerState(const XrSessionManager* xr, const
         std::lock_guard<std::mutex> lock(g_sceneMutex);
         haveScene = g_gsRenderer.hasScene();
         if (haveScene) v.title = g_loadedFileName;  // none while a load replaces it
+        v.roam_rig = haveScene && g_gsRenderer.sceneMeasurements().walk != nullptr;
     }
     v.library = IsStandaloneSession(xr) && gsbrowser::available();
     v.mac_keys = false;
@@ -3270,7 +3368,8 @@ static void RenderThreadFunc(
         // A user reset (Space, double pinch, the dock's Reset): the "View reset" chip.
         // A scene load's framing and MCP reset_camera are resets too, but not the user's.
         if (resetRequested && g_resetEaseRequested.load()) gsbrowser::chrome_note_reset();
-        const bool easeReset = resetRequested && g_resetEaseRequested.exchange(false) &&
+        const bool roaming = camRigActive && g_roamActive.load();
+        const bool easeReset = resetRequested && g_resetEaseRequested.exchange(false) && !roaming &&
                                g_resetOmega > 0.0f && (camRigActive || g_fitValid.load());
         if (resetRequested && !easeReset) g_resetGlide.active = false;
         if (g_resetGlideCancel.exchange(false) && g_resetGlide.active) {
@@ -3409,7 +3508,7 @@ static void RenderThreadFunc(
 
         // Camera rig: with the button up, the orbit eases back to neutral.
         // Not while a reset glide runs: it is already taking yaw/pitch to 0.
-        if (camRigActive && !resetRequested && !g_resetGlide.active && !inputSnapshot.dragging &&
+        if (camRigActive && !roaming && !resetRequested && !g_resetGlide.active && !inputSnapshot.dragging &&
             !g_handDragging.load(std::memory_order_relaxed) &&
             (inputSnapshot.yaw != 0.0f || inputSnapshot.pitch != 0.0f)) {
             float dtRelax = perfStats.deltaTime;
@@ -3424,6 +3523,11 @@ static void RenderThreadFunc(
                 inputSnapshot.pitch = 0.0f;
             }
             renderPitch = inputSnapshot.pitch;
+        }
+
+        if (roaming) {
+            std::lock_guard<std::mutex> lock(g_sceneMutex);
+            if (g_roamActive.load()) RoamStep_locked(inputSnapshot, resetRequested, perfStats.deltaTime);
         }
 
         {
@@ -3454,6 +3558,12 @@ static void RenderThreadFunc(
                 g_inputState.animateEnabled = true;
                 g_inputState.transitioning = false;
             }
+        }
+
+        // The walk took the look above; what the render path sees is a camera rig at rest.
+        if (roaming) {
+            inputSnapshot.yaw = inputSnapshot.pitch = 0.0f;
+            renderPitch = 0.0f;
         }
 
         // Shared event pump. XR_DXR_mcp_tools calls are dispatched to this
@@ -3660,10 +3770,11 @@ static void RenderThreadFunc(
                             // rendered views land on the two capture cameras; in a mono mode
                             // it stays on `rest`. See GsCameraRig::RigPose.
                             float rigPos[3], rigRot[4];
-                            g_camRig.RigPose(false, rigPos, rigRot);
+                            // Roaming, the head centre IS the stored pose: no photograph to match.
+                            g_camRig.RigPose(roaming, rigPos, rigRot);
                             thumbPose.orientation = {rigRot[0], rigRot[1], rigRot[2], rigRot[3]};
                             thumbPose.position = {rigPos[0], rigPos[1], rigPos[2]};
-                            g_camRig.RigPose(camMonoMode, rigPos, rigRot);
+                            g_camRig.RigPose(camMonoMode || roaming, rigPos, rigRot);
                             cameraPose.orientation = {rigRot[0], rigRot[1], rigRot[2], rigRot[3]};
                             // Zoom: the rig shrinks about the focus, so the camera moves
                             // toward it and stops at pivot / zoom.
@@ -3753,7 +3864,8 @@ static void RenderThreadFunc(
                             camRigDesc.pose = cameraPose;
                             camRigDesc.ipdFactor = g_camRig.IpdScale(g_camRigMeasuredIpdM) *
                                                    inputSnapshot.viewParams.ipdFactor / camZoom;
-                            camRigDesc.parallaxFactor = inputSnapshot.viewParams.parallaxFactor / camZoom;
+                            camRigDesc.parallaxFactor = inputSnapshot.viewParams.parallaxFactor *
+                                                        (roaming ? g_roamEyeScale : 1.0f) / camZoom;
                             camRigDesc.convergenceDiopters = g_camRig.ConvergenceDiopters() * camZoom;
                             camRigDesc.verticalFov = g_camRig.VerticalFovRad(canvasAspect);
                             camRigDesc.metersToVirtual = 1.0f;
@@ -4099,7 +4211,8 @@ static void RenderThreadFunc(
                                 // the rig moves the eye, and how far it shears the frustum, per metre of
                                 // that offset) are properties of the rig, not of the window, so they are
                                 // measured on untracked frames and reused when the head is tracked.
-                                {
+                                // Roaming there is no photograph to land on.
+                                if (!roaming) {
                                     const bool untracked = (viewRigRaw.isTracking != XR_TRUE);
                                     if (untracked && viewRigRaw.eyeCountOutput > 0) {
                                         float sx = 0.0f, sy = 0.0f;
