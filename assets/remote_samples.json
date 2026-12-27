@@ -20,24 +20,24 @@
     },
     {
       "file": "zafra_castle.sog",
-      "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/zafra_castle.sog",
-      "sha256": "77911b08a84486310d9a7e38bb5369d561256778e7bab9480afa8a067dc430b0",
-      "size": 18882642,
+      "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/zafra_castle_v2.sog",
+      "sha256": "82efdff37e1c1cbe75a362e1e37b65c98bf31cb3d9beb05e3b235eebb6b6a0c3",
+      "size": 18882643,
       "android": {
-        "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/zafra_castle_mobile.sog",
-        "sha256": "fb837b183fd0a4e7680f068d25745fd8529cb0dfc98b7b4d77de94ea931f0f34",
-        "size": 5344000
+        "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/zafra_castle_mobile_v2.sog",
+        "sha256": "5a638fc7a53aab2af8e9828c070701fed51e3e497cfd488747c8088018ca2758",
+        "size": 5344001
       }
     },
     {
       "file": "stonehenge.sog",
-      "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/stonehenge_v2.sog",
-      "sha256": "3514e5f31a5cacc7984d9dd01138fa03ac33bd7648b34bb8f15d3f5e246a1602",
-      "size": 30835452,
+      "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/stonehenge_v3.sog",
+      "sha256": "c867bd1977b8ff2abce34dc0b138b0400f769348a91a17749bb6be1bd7715dbf",
+      "size": 30835453,
       "android": {
-        "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/stonehenge_mobile_v2.sog",
-        "sha256": "5ba6698c34b0c5e47384b184e05a1853bce4f07e4c77836667905faa328dec52",
-        "size": 5915810
+        "url": "https://github.com/DisplayXR/displayxr-demo-gaussiansplat/releases/download/sample-splats-v1/stonehenge_mobile_v3.sog",
+        "sha256": "e5e39b847f2704baa0a440d04f51e97e480ab20c1e9f10582762368f2c2e4547",
+        "size": 5915811
       }
     }
   ]
