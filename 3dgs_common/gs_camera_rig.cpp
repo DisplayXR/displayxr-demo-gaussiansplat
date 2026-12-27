@@ -395,6 +395,7 @@ GsSceneMeasurements GsMeasureScene(const std::vector<GsVertex>& vertices) {
         for (const GsVertex& v : vertices) if (-v.position[2] > 0.05f) inFront++;
         m.forwardFraction = (float)((double)inFront / (double)vertices.size());
     }
+    m.depthSamples = GsSampleDepth(vertices);
     m.valid = m.estimate.valid || m.medianDepthM > 0.0f;
     return m;
 }

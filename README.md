@@ -420,11 +420,12 @@ keys) behaves exactly as it always did:
   viewpoint someone chose on a scene no camera framed that way, such as the opening view
   of a site scan: it drives the rig exactly like a capture (rest pose, field of view,
   focus, baseline), but describes no device, so the Info panel and the opening chip show
-  no capture information for it. The Library's Zafra Castle and Stonehenge carry one:
-  `rig: "camera"`, because only the camera rig honours a stored viewpoint and a stored
-  convergence point on every platform; `focus.point` is the point that sits at the
-  screen (the castle's keep, the ground in the middle of the stone circle), and
-  `stereo.baseline_m` (in the scene's units) sets how deep the scene reads.
+  no capture information for it. The Library's Zafra Castle and Stonehenge carry one with
+  `rig: "display"`: a site is looked at and turned like a model, and on the display rig
+  stereo and head movement keep the same scale whatever the scene's size. The view opens
+  as tall as the block's lens sees at `focus.point` (distance * height / fy), the point
+  that sits at the screen (the castle's keep, the ground in the middle of the stone
+  circle), and without the backdrop wall an object scene gets.
 
 A SOG v3 file (the gallery's since 2026-12-01) carries the same block at
 `meta.json.extras.displayxr.camera`; the viewer reads it there first, then at the
@@ -459,7 +460,14 @@ and `dxr`. Rules:
   constants are in `3dgs_common/gs_viewpoints.h`.
 - **Depth per view.** `dxr.ipd_factor` scales the stereo depth: on the camera rig as a
   scale of the capture baseline, on the display rig as a reduction only (clamped to
-  [0, 1], multiplied onto the user's own depth setting).
+  [0, 1], multiplied onto the user's own depth setting). On the display rig
+  `dxr.parallax_factor` reduces the head movement the same way; give both the same
+  value to keep depth and look-around in proportion. A file rarely needs them: when a
+  view is framed on the display rig, the viewer measures how far behind the screen its
+  visible, detailed background lies, and lowers both just enough to keep it comfortable
+  (`3dgs_common/gs_comfort.h`; the lower of the two wins). There is one limit for every
+  scene and display: 0.58 dioptres between where the eyes focus and where they converge,
+  from the display's own size and nominal viewing distance.
 - **Authoring.** `P` (Windows, macOS, Linux) prints the current pose to the log as a
   ready-to-paste `views` entry, in the current view's rig. The viewer never writes the
   file.

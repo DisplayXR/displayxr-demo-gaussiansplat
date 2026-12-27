@@ -197,6 +197,8 @@ static bool            g_cameraRigActive = false;
 //! The framing block's dxr.ipd_factor as the display rig takes it (GsDisplayRigFileIpd):
 //! multiplied onto the depth setting in the display-rig descriptor.
 static float           g_displayFileIpd = 1.0f;
+//! The same for dxr.parallax_factor (GsDisplayRigFileParallax).
+static float           g_displayFileParallax = 1.0f;
 // Stored viewpoints (extras.displayxr.views; 3dgs_common/gs_viewpoints.h).
 static GsViewpoints    g_views;
 static GsPhotoLiftSignature g_lastPhotoSig;  //!< the loaded scene's, for the views' rig labels
@@ -785,6 +787,7 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
     }
     g_cameraRigActive = false;
     g_displayFileIpd = GsDisplayRigFileIpd(cam);
+    g_displayFileParallax = GsDisplayRigFileParallax(cam);
     ApplyAutoFitForLoadedScene();
 
     // A view that names its viewpoint (a viewpoint entry, or a `camera` with rig
@@ -808,6 +811,12 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
                  dv.center[0], dv.center[1], dv.center[2], dv.yaw * 57.2957795f,
                  dv.pitch * 57.2957795f, g_fitVHeight);
     }
+    // Calm it when its visible background lies far behind the display (gs_comfort.h).
+    const GsComfortResult calm = GsCalmDisplayRig(
+        g_gsRenderer.sceneMeasurements().depthSamples, g_fitCenter, g_fitYaw, g_fitPitch,
+        g_fitVHeight, g_displayHeightM, g_nominalViewerZ, g_displayFileIpd, g_displayFileParallax);
+    LOG_INFO("Display rig: visible background %.3f behind the display (%.2f deg at full depth), "
+             "ipd %.2f parallax %.2f", calm.backgroundM, calm.separationDeg, g_displayFileIpd, g_displayFileParallax);
 }
 
 // The chrome's Object | Scene switch: a scene the waterfall framed with the
@@ -3032,7 +3041,7 @@ int main(int argc, char** argv) {
                 // subject.
                 displayRig.virtualDisplayHeight = virtualDisplayHeight / g_scaleFactor;
                 displayRig.ipdFactor = g_ipdFactor * g_displayFileIpd;
-                displayRig.parallaxFactor = 1.0f;
+                displayRig.parallaxFactor = g_displayFileParallax;
                 displayRig.perspectiveFactor = 1.0f;
                 locateInfo.next = &displayRig;
             } else if (camRig) {
@@ -3633,8 +3642,8 @@ int main(int argc, char** argv) {
         // views offscreen, opaque, with the backdrop on the display rig.
         if (g_gsRenderer.hasScene()) {
             g_thumb.tick([](const GsThumbnailTarget& t) {
-                g_gsRenderer.setBackdrop(t.displayRig);
-                g_gsRenderer.setBackdropStrength(t.displayRig ? 1.0f : 0.0f);
+                g_gsRenderer.setBackdrop(t.displayRig && g_views.wall);
+                g_gsRenderer.setBackdropStrength(t.displayRig && g_views.wall ? 1.0f : 0.0f);
                 g_gsRenderer.beginFrame();
                 for (uint32_t v = 0; v < 2; v++)
                     g_gsRenderer.renderEye(t.image, t.format, t.width, t.height, v * t.viewSize, 0, t.viewSize,

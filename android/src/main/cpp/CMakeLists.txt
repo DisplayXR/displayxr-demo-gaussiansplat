@@ -208,6 +208,7 @@ add_library(gausssplat_vk_android SHARED
     # views, which runs displayxr-common's dxr_rig_transition. That one C file
     # is compiled here directly (this leg does not link displayxr_common_lib).
     ${GS_COMMON}/gs_viewpoints.cpp
+    ${GS_COMMON}/gs_comfort.cpp
     ${displayxr_common_rules_SOURCE_DIR}/include/dxr_view_math.c
     # Renderer-independent display-rig fit (bounds + vHeight). Shared with the
     # desktop legs so the framing is identical on every platform; this leg has

@@ -418,6 +418,16 @@ void TestHelpers() {
     GsViewpoints vp;
     CHECK(vp.BackdropWeight(true) == 1.0f);
     CHECK(vp.BackdropWeight(false) == 0.0f);
+    {   // A place (an authored opening view) never has the wall; the next scene does again.
+        GsViewpoints site;
+        GsSceneCamera c;
+        c.present = c.authored = true;
+        site.OnLoad(c, GsRigFlags{}, GsPhotoLiftSignature{}, false, GsCameraRig{}, 1.0f, 0.2f, 0.5f, GsRigResolveInput{});
+        CHECK(site.BackdropWeight(true) == 0.0f);
+        c.authored = false;
+        site.OnLoad(c, GsRigFlags{}, GsPhotoLiftSignature{}, false, GsCameraRig{}, 1.0f, 0.2f, 0.5f, GsRigResolveInput{});
+        CHECK(site.BackdropWeight(true) == 1.0f);
+    }
     CHECK(vp.CameraNear(0.05f) == 0.05f);
     const dxr_rig a = Display(0.0f, 1.0f);
     const dxr_rig b = Camera(0.0f, 3.0f, 0.4f, 0.3f, 1.0f);
@@ -473,6 +483,36 @@ void TestPlacement() {
     CHECK_NEAR(dv.center[2], 0.0, 1e-5);
     CHECK_NEAR(dv.vHeight, 2.0 * H / N, 1e-5);
     CHECK_NEAR(GsDisplayEyeDistance(dv.vHeight, H, N), 2.0, 1e-5);
+    // An authored opening view with a lens is as tall as the lens sees at the focus, on
+    // any panel; a capture, or a viewpoint entry, keeps the rest-point size.
+    GsSceneCamera lens = Block(0, 0, -2, true, 2.0f);
+    lens.fx = lens.fy = 1800.0f;
+    lens.width = 1920;
+    lens.height = 1080;
+    CHECK(GsDisplayRigPlacement(lens, true, H, N, dv));
+    CHECK_NEAR(dv.vHeight, 2.0 * H / N, 1e-5);
+    lens.authored = true;
+    CHECK(GsDisplayRigPlacement(lens, false, H, N, dv));
+    CHECK_NEAR(dv.vHeight, 2.0 * H / N, 1e-5);
+    CHECK(GsDisplayRigPlacement(lens, true, H, N, dv));
+    CHECK_NEAR(dv.vHeight, 2.0 * 1080.0 / 1800.0, 1e-5);
+    CHECK_NEAR(dv.center[2], 0.0, 1e-5);
+    lens.baselineM = 0.5f;  // the rest pose is the left camera: centred between the two
+    CHECK(GsDisplayRigPlacement(lens, true, H, N, dv));
+    CHECK_NEAR(dv.center[0], 0.25, 1e-5);
+    CHECK(GsDisplayRigPlacement(lens, true, 2.0f * H, N, dv));
+    CHECK_NEAR(dv.vHeight, 2.0 * 1080.0 / 1800.0, 1e-5);
+    // The file's depth and head-movement factors: separate, and they only calm.
+    CHECK(GsDisplayRigFileParallax(lens) == 1.0f);
+    lens.hasDxrIpd = true;
+    lens.dxrIpdFactor = 0.3f;
+    CHECK(GsDisplayRigFileIpd(lens) == 0.3f);
+    CHECK(GsDisplayRigFileParallax(lens) == 1.0f);
+    lens.hasDxrParallax = true;
+    lens.dxrParallaxFactor = 0.3f;
+    CHECK(GsDisplayRigFileParallax(lens) == 0.3f);
+    lens.dxrParallaxFactor = 3.0f;
+    CHECK(GsDisplayRigFileParallax(lens) == 1.0f);
     // An opening view without rig "display" is not placed (today's fit stands).
     GsSceneCamera noHint = Block(0, 0, -2, true, 2.0f);
     noHint.hasRigHint = false;

@@ -2585,6 +2585,8 @@ static GsPhotoLiftSignature g_lastPhotoSig;  // the loaded scene's, for the view
 //! The framing block's dxr.ipd_factor as the display rig takes it (GsDisplayRigFileIpd):
 //! multiplied onto the user's depth setting in the display-rig descriptor.
 static float g_displayFileIpd = 1.0f;
+//! The same for dxr.parallax_factor (GsDisplayRigFileParallax).
+static float g_displayFileParallax = 1.0f;
 
 // `cam` is the block that frames the view: the file's `camera` for the opening
 // (default) view, or a viewpoint's (gs_viewpoints.h GsViewCamera).
@@ -2688,6 +2690,7 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
 
     g_cameraRigActive = false;
     g_displayFileIpd = GsDisplayRigFileIpd(cam);
+    g_displayFileParallax = GsDisplayRigFileParallax(cam);
     if (g_displayFileIpd < 1.0f)
         LOG_INFO("Display rig: depth scaled by the block's dxr.ipd_factor %.2f", g_displayFileIpd);
     ApplyAutoFitForLoadedScene();
@@ -2738,6 +2741,12 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
                  isDefaultView ? "opening viewpoint" : "viewpoint", dv.center[0], dv.center[1],
                  dv.center[2], dv.yaw * 57.2957795f, dv.pitch * 57.2957795f, g_fitVHeight);
     }
+    // Calm it when its visible background lies far behind the display (gs_comfort.h).
+    const GsComfortResult calm = GsCalmDisplayRig(
+        g_gsRenderer.sceneMeasurements().depthSamples, g_fitCenter, g_fitYaw, g_fitPitch,
+        g_fitVHeight, g_displayHeightM, g_nominalViewerZ, g_displayFileIpd, g_displayFileParallax);
+    LOG_INFO("Display rig: visible background %.3f behind the display (%.2f deg at full depth), "
+             "ipd %.2f parallax %.2f", calm.backgroundM, calm.separationDeg, g_displayFileIpd, g_displayFileParallax);
 }
 
 // The chrome's "View" menu (Object / Scene): a scene the waterfall framed with the
@@ -3796,7 +3805,7 @@ int main(int argc, char** argv) {
                         displayRig.pose = cameraPose;
                         displayRig.virtualDisplayHeight = rigVH;
                         displayRig.ipdFactor = g_input.viewParams.ipdFactor * g_displayFileIpd;
-                        displayRig.parallaxFactor = g_input.viewParams.parallaxFactor;
+                        displayRig.parallaxFactor = g_input.viewParams.parallaxFactor * g_displayFileParallax;
                         displayRig.perspectiveFactor = g_input.viewParams.perspectiveFactor;
                         locateInfo.next = &displayRig;
                         eyeTrackingState.next = &viewRigRaw;
@@ -4687,8 +4696,8 @@ int main(int argc, char** argv) {
             // two views offscreen, opaque, with the backdrop on the display rig.
             if (g_gsRenderer.hasScene()) {
                 g_thumb.tick([](const GsThumbnailTarget& t) {
-                    g_gsRenderer.setBackdrop(t.displayRig);
-                    g_gsRenderer.setBackdropStrength(t.displayRig ? 1.0f : 0.0f);
+                    g_gsRenderer.setBackdrop(t.displayRig && g_views.wall);
+                    g_gsRenderer.setBackdropStrength(t.displayRig && g_views.wall ? 1.0f : 0.0f);
                     g_gsRenderer.beginFrame();
                     for (uint32_t v = 0; v < 2; v++)
                         g_gsRenderer.renderEye(t.image, t.format, t.width, t.height, v * t.viewSize, 0, t.viewSize,

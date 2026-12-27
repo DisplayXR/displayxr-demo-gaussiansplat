@@ -129,6 +129,8 @@ static std::atomic<bool> g_viewPlaced{false};
 //! The framing block's dxr.ipd_factor as the display rig takes it (GsDisplayRigFileIpd):
 //! multiplied onto the depth setting in the display-rig descriptor.
 static std::atomic<float> g_displayFileIpd{1.0f};
+//! The same for dxr.parallax_factor (GsDisplayRigFileParallax).
+static std::atomic<float> g_displayFileParallax{1.0f};
 //! The scene bounds' centre from the load fit: where a display-rig view with no
 //! focus looks (GsDisplayRigPlacement).
 static float g_boundsCenter[3] = {0.0f, 0.0f, 0.0f};
@@ -933,7 +935,6 @@ static void ApplyRigForCamera_locked(const GsSceneCamera& cam, bool isDefaultVie
     }
     g_cameraRigActive.store(false, std::memory_order_relaxed);
     g_viewPlaced.store(false, std::memory_order_relaxed);
-    g_displayFileIpd.store(GsDisplayRigFileIpd(cam), std::memory_order_relaxed);
     ApplyAutoFitForLoadedScene_locked();
 
     // A view that names its viewpoint (a viewpoint entry, or a `camera` with rig
@@ -969,6 +970,15 @@ static void ApplyRigForCamera_locked(const GsSceneCamera& cam, bool isDefaultVie
                  dv.center[0], dv.center[1], dv.center[2], dv.yaw * 57.2957795f,
                  dv.pitch * 57.2957795f, g_fitVHeight);
     }
+    // Calm it when its visible background lies far behind the display (gs_comfort.h).
+    float ipd = GsDisplayRigFileIpd(cam), parallax = GsDisplayRigFileParallax(cam);
+    const GsComfortResult calm = GsCalmDisplayRig(
+        g_gsRenderer.sceneMeasurements().depthSamples, g_fitCenter, g_fitYaw, g_fitPitch,
+        g_fitVHeight, ViewDisplayHeightM(), ViewNominalZ(), ipd, parallax);
+    g_displayFileIpd.store(ipd, std::memory_order_relaxed);
+    g_displayFileParallax.store(parallax, std::memory_order_relaxed);
+    LOG_INFO("Display rig: visible background %.3f behind the display (%.2f deg at full depth), "
+             "ipd %.2f parallax %.2f", calm.backgroundM, calm.separationDeg, ipd, parallax);
 }
 
 // The chrome's View switch (Object | Scene): a scene the waterfall framed with the
@@ -3754,7 +3764,8 @@ static void RenderThreadFunc(
                             displayRig.virtualDisplayHeight = rigVH;
                             displayRig.ipdFactor = inputSnapshot.viewParams.ipdFactor *
                                                    g_displayFileIpd.load(std::memory_order_relaxed);
-                            displayRig.parallaxFactor = inputSnapshot.viewParams.parallaxFactor;
+                            displayRig.parallaxFactor = inputSnapshot.viewParams.parallaxFactor *
+                                                        g_displayFileParallax.load(std::memory_order_relaxed);
                             displayRig.perspectiveFactor = inputSnapshot.viewParams.perspectiveFactor;
                             locateInfo.next = &displayRig;
                             viewState.next = &viewRigRaw;
@@ -5191,8 +5202,8 @@ static void RenderThreadFunc(
             }
             if (thumbScene) {
                 g_thumb.tick([](const GsThumbnailTarget& t) {
-                    g_gsRenderer.setBackdrop(t.displayRig);
-                    g_gsRenderer.setBackdropStrength(t.displayRig ? 1.0f : 0.0f);
+                    g_gsRenderer.setBackdrop(t.displayRig && g_views.wall);
+                    g_gsRenderer.setBackdropStrength(t.displayRig && g_views.wall ? 1.0f : 0.0f);
                     g_gsRenderer.beginFrame();
                     for (uint32_t v = 0; v < 2; v++)
                         g_gsRenderer.renderEye(t.image, t.format, t.width, t.height, v * t.viewSize, 0,
