@@ -468,6 +468,18 @@ void GsRoamer::Follow(const GsWalkGrid& g, GsRoamInput& in, float dt) {
     in.forward = std::max(0.0f, std::cos(to)) * std::min(1.0f, 0.2f + left / (1.5f * e));
     in.fast = goFast_;
     const bool facing = std::fabs(to) < 0.5f;
+    // Not up against something: a surface that close fills the view and strains the eyes.
+    // The middle of three rays, so a door's frame or a twig beside the way does not count.
+    if (facing) {
+        float a[3];
+        for (int i = 0; i < 3; i++) {
+            const float side = in.yaw + to + 0.25f * (float)(i - 1);
+            const float ahead[3] = {-std::sin(side), 0.0f, -std::cos(side)};
+            a[i] = g.Ray(eye_, ahead, e);
+        }
+        std::sort(a, a + 3);
+        if (a[1] < 0.75f * e) { going_ = false; in.forward = 0.0f; return; }
+    }
     still_ = facing && left_ - left < 0.15f * kGsRoamSpeed * e * dt ? still_ + dt : 0.0f;
     left_ = left;
     if (still_ > 0.6f) { going_ = false; in.forward = 0.0f; }

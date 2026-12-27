@@ -86,7 +86,7 @@ int SelfTest() {
         w.Enter(g, from);
         CHECK(w.WalkTo(g, 0.0f, 0.05f, 1.78f, true));  // the wall
         follow(900);
-        CHECK(!w.Following() && w.Eye()[2] < -16.0f && w.Eye()[2] > -18.0f);
+        CHECK(!w.Following() && w.Eye()[2] < -16.0f && w.Eye()[2] > -17.4f);
         w.Enter(g, from);
         CHECK(!w.WalkTo(g, 0.0f, 0.9f, 1.78f, false));  // the sky
         CHECK(w.WalkTo(g, 0.0f, -0.3f, 1.78f, false));
