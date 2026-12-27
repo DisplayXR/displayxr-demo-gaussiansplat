@@ -32,7 +32,7 @@ A test scene, `butterfly.spz`, is bundled and auto-loads at startup.
 | **Open** in the top bar | The system file dialog for a `.ply` / `.spz` / `.sog` file |
 | Drag-and-drop (Windows, macOS) | Load a `.ply` / `.spz` / `.sog` dropped onto the window |
 | Space | Reset pose, zoom, depth, auto-orbit, flip (glides back; any drag, pinch or wheel takes over) |
-| Dock > View > **Scene** (Windows) | Walk around in a scene that has ground to stand on. WASD walks, drag looks, Shift is faster, E / Q rise and sink, the wheel changes how tall you are, Space returns to the start. **Object** goes back. Floor and walls come from the splats |
+| Dock > View > **Scene** (Windows, macOS, Linux) | Walk around in a scene that has ground to stand on. WASD walks, drag looks, Shift is faster, E / Q rise and sink, the wheel changes how tall you are, Space returns to the start. **Object** goes back. Floor and walls come from the splats |
 | PageDown or `]` / PageUp or `[` / Home | Next / previous / opening stored viewpoint, when the file carries two or more (`extras.displayxr.views`); also **Viewpoint** in the dock's Menu. Not while the Library or a text field has focus. Space then resets to the current viewpoint |
 | `R` | Render quality: Full → Balanced → Performance (live; remembered for the next launch, see [Render quality](#render-quality)) |
 | Tab | Info panel (also in **More**) |
