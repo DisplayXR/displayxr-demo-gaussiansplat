@@ -148,7 +148,7 @@ int SelfTest() {
         drop = std::max(drop, was - r.Eye()[1]);
         was = r.Eye()[1];
     }
-    CHECK(r.Eye()[2] > -2.0f && r.Eye()[1] < 1.4f && drop < 0.06f);
+    CHECK(r.Eye()[2] > -2.0f && r.Eye()[1] < 1.4f && drop < 0.12f);
 
     std::vector<GsVertex> stairs;
     Plate(stairs, 1, 0.0f, -3, 20, -20, 20);
@@ -169,13 +169,54 @@ int SelfTest() {
     walk(gr, 0.0f, 300);
     CHECK(r.Eye()[2] < -8.5f);
 
+    // Off a ledge 3 high: 9.81 m/s2 where the eye height of 1 is 1.6 m, so 0.99 s. Lifted, no fall.
+    std::vector<GsVertex> ledge;
+    Plate(ledge, 1, 3.0f, -20, 20, -20, 20);
+    for (GsVertex& q : ledge) if (q.position[2] < -2.0f) q.position[1] = 0.0f;
+    const GsWalkGrid le = GsWalkGrid::Build(ledge, b);
+    GsWalkGrid::Spot high = at;
+    high.eye[1] = 4.1f;
+    r.Enter(le, high);
+    int from = 0, to = 0;
+    for (int i = 1; i < 300 && !to; i++) {
+        walk(le, 0.0f, 1);
+        if (!from && r.Eye()[1] < 3.9f) from = i;
+        if (r.Eye()[1] < 1.3f) to = i;
+    }
+    CHECK(from && to - from > 35 && to - from < 65);
+    r.Enter(le, high);
+    in = GsRoamInput();
+    in.up = 1.0f;
+    for (int i = 0; i < 60; i++) r.Step(le, in, 1.0f / 60.0f);
+    const float air = r.Eye()[1];
+    in.up = 0.0f;
+    for (int i = 0; i < 60; i++) r.Step(le, in, 1.0f / 60.0f);
+    CHECK(std::fabs(r.Eye()[1] - air) < 0.05f);
+    walk(le, 0.0f, 300);  // out over the edge: level, and Q lands on the ground below
+    CHECK(r.Eye()[2] < -5.0f && std::fabs(r.Eye()[1] - air) < 0.05f);
+    in.up = -1.0f;
+    for (int i = 0; i < 600; i++) r.Step(le, in, 1.0f / 60.0f);
+    CHECK(std::fabs(r.Eye()[1] - 1.1f) < 0.15f);
+
     // The rig: infinity lands on the comfort limit of any display, never beyond parallel.
+    // The display's plane does not move with the walk or the look.
+    r.Enter(g, at);
+    const float focus = r.Rig(0.194f, 0.6f).convergence, full = r.Rig(0.194f, 0.6f).eyeScale;
+    CHECK(std::fabs(focus - 1.25f) < 1e-4f && std::fabs(full - 0.625f) < 1e-4f);  // 2 m, true size
+    walk(g, 0.0f, 1200);  // up to the wall
+    CHECK(std::fabs(r.Rig(0.194f, 0.6f).convergence - focus) < 1e-4f);
+    // Close to it, a large display gives less depth, and gives it back away from it.
+    const float wall = r.Rig(0.9f, 1.5f).eyeScale;
+    CHECK(wall < 0.6f);
+    walk(g, 3.14159f, 300);
+    CHECK(std::fabs(r.Rig(0.9f, 1.5f).eyeScale - 0.625f) < 1e-3f);
     r.Enter(g, at);
     for (const float n : {0.4f, 0.6f, 1.0f, 3.0f}) {
         const GsRoamRig rig = r.Rig(0.194f, n);
+        CHECK(rig.eyeScale <= 0.625f + 1e-4f);
         const float onDisplay = rig.eyeScale * 0.063f * 0.194f /
                                 (2.0f * std::tan(0.5f * rig.verticalFov) * rig.convergence);
-        CHECK(std::fabs(onDisplay - 0.063f * std::min(1.0f, GsComfortFarDioptres(n) * n)) < 1e-4f);
+        CHECK(onDisplay <= 0.063f * std::min(1.0f, GsComfortFarDioptres(n) * n) + 1e-4f);
     }
 
     // Open ground with nothing on it, and nothing at all.

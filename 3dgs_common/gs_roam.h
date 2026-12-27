@@ -113,7 +113,8 @@ public:
     void  Grow(float factor);
     float Size() const { return size_; }
     const float* Eye() const { return eye_; }
-    float Convergence() const { return conv_; }
+    //! Distance of the display's plane, scene units: always 2 m at the walker's scale.
+    float Convergence() const;
 
 private:
     bool  Blocked(const GsWalkGrid& g, float x, float feetY, float z) const;
@@ -125,7 +126,9 @@ private:
     float vel_[2] = {0, 0};
     float lift_ = 0.0f;          //!< raised above standing height by the user
     float ground_ = 0.0f;
+    float fall_ = 0.0f;          //!< speed of a fall, scene units a second
     float yaw_ = 0.0f, pitch_ = 0.0f;
-    float conv_ = 1.0f;
+    float near_ = 1.0f;          //!< the nearest thing in view, smoothed
+    float metre_ = 1.0f;         //!< a metre in scene units, for a walker of size 1
     float size_ = 1.0f;
 };
