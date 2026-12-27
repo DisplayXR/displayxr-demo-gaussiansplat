@@ -57,12 +57,16 @@ int SelfTest() {
     Plate(v, 2, -18.0f, -18, 18, 0, 4);    // walls facing z: x, y
     Plate(v, 2, 18.0f, -18, 18, 0, 4);
     const GsFitBounds b = Box(0, 2, 0, 40, 4, 40);
-    const GsWalkGrid g = GsWalkGrid::Build(v, b);
+    const GsWalkGrid g = GsWalkGrid::Build(v, b, 1.0f);
     CHECK(g.Valid() && std::fabs(g.EyeHeight() - 1.0f) < 1e-3f);
     CHECK(g.Solid(5.0f, 0.0f, 5.0f) && !g.Solid(5.0f, 1.0f, 5.0f));
     const GsWalkGrid::Spot s = g.FindSpot();
     CHECK(s.valid && s.enclosure > 0.9f);
     CHECK(std::fabs(s.eye[1] - 1.1f) < 0.15f && std::fabs(s.eye[0]) < 17 && std::fabs(s.eye[2]) < 17);
+
+    // The scale: a place in metres has an eye at 1.6, a small or unitless one by its size.
+    CHECK(std::fabs(GsWalkGrid::Build(v, b).EyeHeight() - 1.6f) < 1e-4f);
+    CHECK(std::fabs(GsWalkGrid::Build(v, Box(0, 2, 0, 10, 4, 10)).EyeHeight() - 0.25f) < 1e-4f);
 
     // Walk into the wall ahead: stopped before it. At an angle: slid along it.
     GsRoamer r;
@@ -90,7 +94,7 @@ int SelfTest() {
     Plate(w, 1, 0.25f, -10, -5, -20, 20);
     Plate(w, 1, 0.0f, -20, -12, -20, 20);
     Plate(w, 2, -16.0f, -20, 20, 0, 1);
-    const GsWalkGrid h = GsWalkGrid::Build(w, b);
+    const GsWalkGrid h = GsWalkGrid::Build(w, b, 1.0f);
     r.Enter(h, at);
     in = GsRoamInput();
     in.forward = 1.0f;
@@ -120,7 +124,7 @@ int SelfTest() {
             for (GsVertex& q : row) q.position[2] = z;
             s.insert(s.end(), row.begin(), row.end());
         }
-        return GsWalkGrid::Build(s, Box(0, 2, 0, 40, 30, 40));
+        return GsWalkGrid::Build(s, Box(0, 2, 0, 40, 30, 40), 1.0f);
     };
     const auto walk = [&](const GsWalkGrid& on, float yaw, int frames) {
         in = GsRoamInput();
@@ -154,16 +158,24 @@ int SelfTest() {
     Plate(stairs, 1, 0.0f, -3, 20, -20, 20);
     for (int k = 0; k < 6; k++) Plate(stairs, 1, 0.3f * (float)(k + 1), -3.0f - 0.5f * (float)(k + 1), -3.0f - 0.5f * (float)k, -20, 20, 0.05f);
     Plate(stairs, 1, 1.8f, -20, -6, -20, 20);
-    const GsWalkGrid st = GsWalkGrid::Build(stairs, b);
+    const GsWalkGrid st = GsWalkGrid::Build(stairs, b, 1.0f);
     r.Enter(st, at);
     walk(st, 0.0f, 300);
     CHECK(r.Eye()[2] < -7.0f && std::fabs(r.Eye()[1] - 2.9f) < 0.2f);
+
+    // The starting place keeps out of plants that reach up to the eye.
+    std::vector<GsVertex> bushes = v;
+    int nth = 0;
+    for (float x = -17.0f; x < 6.0f; x += 1.13f)
+        for (float z = -17.0f; z < 17.0f; z += 1.13f) Plate(bushes, 1, nth++ % 2 ? 1.1f : 0.5f, z, z + 0.9f, x, x + 0.9f);
+    const GsWalkGrid bu = GsWalkGrid::Build(bushes, b, 1.0f);
+    CHECK(bu.FindSpot().valid && bu.FindSpot().eye[0] > 7.0f);
 
     std::vector<GsVertex> grass;
     Plate(grass, 1, 0.0f, -20, 20, -20, 20);
     for (float x = -5.0f; x < 5.0f; x += 0.6f)  // blades up to 0.6
         for (float z = -15.0f; z < -2.0f; z += 0.6f) Plate(grass, 0, x, 0, 0.6f, z, z + 0.05f, 0.03f);
-    const GsWalkGrid gr = GsWalkGrid::Build(grass, b);
+    const GsWalkGrid gr = GsWalkGrid::Build(grass, b, 1.0f);
     CHECK(gr.Solid(-4.99f, 0.5f, -14.98f));
     r.Enter(gr, at);
     walk(gr, 0.0f, 300);
@@ -173,7 +185,7 @@ int SelfTest() {
     std::vector<GsVertex> ledge;
     Plate(ledge, 1, 3.0f, -20, 20, -20, 20);
     for (GsVertex& q : ledge) if (q.position[2] < -2.0f) q.position[1] = 0.0f;
-    const GsWalkGrid le = GsWalkGrid::Build(ledge, b);
+    const GsWalkGrid le = GsWalkGrid::Build(ledge, b, 1.0f);
     GsWalkGrid::Spot high = at;
     high.eye[1] = 4.1f;
     r.Enter(le, high);
@@ -222,8 +234,8 @@ int SelfTest() {
     // Open ground with nothing on it, and nothing at all.
     std::vector<GsVertex> flat;
     Plate(flat, 1, 0.0f, -20, 20, -20, 20);
-    CHECK(GsWalkGrid::Build(flat, b).FindSpot().enclosure < 0.1f);
-    CHECK(!GsWalkGrid::Build({}, b).Valid() && !GsWalkGrid().FindSpot().valid);
+    CHECK(GsWalkGrid::Build(flat, b, 1.0f).FindSpot().enclosure < 0.1f);
+    CHECK(!GsWalkGrid::Build({}, b, 1.0f).Valid() && !GsWalkGrid().FindSpot().valid);
 
     std::printf(g_failed ? "gs_roam_test: %d failed\n" : "gs_roam_test: all passed\n", g_failed);
     return g_failed ? 1 : 0;
