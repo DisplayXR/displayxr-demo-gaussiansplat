@@ -149,6 +149,7 @@ int Report(const std::string& path, const std::string& map) {
         // How far three seconds of walking go, in eye heights (6 when nothing is in the way),
         // ahead and then every 45 degrees to the left.
         std::printf("   walks");
+        const auto w0 = std::chrono::steady_clock::now();
         for (int k = 0; k < 8; k++) {
             GsRoamer r;
             r.Enter(g, s);
@@ -158,7 +159,7 @@ int Report(const std::string& path, const std::string& map) {
             for (int i = 0; i < 180; i++) r.Step(g, in, 1.0f / 60.0f);
             std::printf(" %.1f", std::hypot(r.Eye()[0] - s.eye[0], r.Eye()[2] - s.eye[2]) / g.EyeHeight());
         }
-        std::printf("\n");
+        std::printf(", %.3f ms a frame\n", ms(w0, std::chrono::steady_clock::now()) / (8.0 * 180.0));
     }
     if (!map.empty()) {
         // Heights from above, dark = low; the spot white with a tail where it looks.
@@ -180,7 +181,9 @@ int Report(const std::string& path, const std::string& map) {
             }
         }
         if (FILE* f = std::fopen((map + name + ".pgm").c_str(), "wb")) {
-            std::fprintf(f, "P5\n%d %d\n255\n", n, n);
+            const float top = b.center[1] + 0.5f * b.extent[1] + 4 * g.EyeHeight();
+            std::fprintf(f, "P5\n# x %g z %g half %g top %g span %g\n%d %d\n255\n", b.center[0], b.center[2], half, top,
+                         b.extent[1] + 8 * g.EyeHeight(), n, n);
             std::fwrite(px.data(), 1, px.size(), f);
             std::fclose(f);
         }
