@@ -131,13 +131,48 @@ float GsWalkGrid::Ray(const float from[3], const float dir[3], float reach) cons
     return reach;
 }
 
+GsWalkGrid GsWalkGrid::Coarser(int by) const {
+    GsWalkGrid g;
+    if (!Valid() || by < 1) return g;
+    g.eye_ = eye_;
+    g.res_ = res_ * (float)by;
+    for (int k = 0; k < 3; k++) { g.min_[k] = min_[k]; g.n_[k] = (n_[k] + by - 1) / by; }
+    for (int k = 0; k < 2; k++) g.object_[k] = object_[k];
+    g.bits_.assign(((size_t)g.n_[0] * (size_t)g.n_[1] * (size_t)g.n_[2] + 63) / 64, 0);
+    size_t i = 0;
+    for (int z = 0; z < n_[2]; z++) {
+        for (int y = 0; y < n_[1]; y++) {
+            const size_t row = ((size_t)(z / by) * (size_t)g.n_[1] + (size_t)(y / by)) * (size_t)g.n_[0];
+            for (int x = 0; x < n_[0];) {
+                const uint64_t rest = bits_[i >> 6] >> (i & 63);
+                if (rest == 0) {  // nothing up to the end of this word
+                    const int skip = std::min(64 - (int)(i & 63), n_[0] - x);
+                    x += skip;
+                    i += (size_t)skip;
+                    continue;
+                }
+                if (rest & 1) {
+                    const size_t j = row + (size_t)(x / by);
+                    g.bits_[j >> 6] |= 1ull << (j & 63);
+                }
+                x++;
+                i++;
+            }
+        }
+    }
+    return g;
+}
+
 GsWalkGrid::Spot GsWalkGrid::FindSpot() const {
     Spot best;
     if (!Valid()) return best;
+    // Large cells do for choosing a place, and take a fraction of the time.
+    const int by = (int)(eye_ / res_ / kGsRoamVoxelsPerEye + 0.1f);
+    if (by > 1) return Coarser(by).FindSpot();
     // The ground: per column of `c` cells, the lowest surface with room to stand on it.
     // Lowest, so a roof does not win from the street; the cells under it are no floor,
     // because nothing was scanned beneath the ground.
-    const int c = std::max(2, (int)std::lround(0.25f * eye_ / res_));
+    const int c = 2;
     const int W = n_[0] / c, D = n_[2] / c;
     const int head = (int)std::ceil(kHead * eye_ / res_);
     const int step = std::max(1, (int)(kStep * eye_ / res_));

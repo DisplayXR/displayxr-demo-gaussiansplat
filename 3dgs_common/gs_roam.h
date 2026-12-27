@@ -70,6 +70,8 @@ public:
     };
     //! The place to stand: on the largest connected ground, in the open, with the most around it.
     Spot  FindSpot() const;
+    //! The same space in cells `by` times larger, solid where any of the small ones is.
+    GsWalkGrid Coarser(int by) const;
 
 private:
     bool At(int x, int y, int z) const {
