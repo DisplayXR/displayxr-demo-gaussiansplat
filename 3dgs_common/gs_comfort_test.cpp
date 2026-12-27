@@ -6,6 +6,7 @@
  *         known answer. With scene files as arguments it prints the rule's result
  *         for each scene's opening view instead (no GPU, window or runtime).
  */
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -73,6 +74,19 @@ int SelfTest() {
     CHECK(std::fabs(r.factor * r.separationDeg - 1.0f) < 1e-3f);
     CHECK(Run(far, 100.0f).factor == 1.0f);
     CHECK(Run(far, 0.01f).factor == kGsComfortMinFactor);
+
+    // The default limit is one dioptre value for every display: a background at (nearly)
+    // infinity is 1/N away, so the factor there is limit * N, and 1 from 1/limit on.
+    for (const float n : {0.6f, 1.0f, 2.0f, 3.0f}) {
+        for (const float h : {0.194f, 0.8f}) {
+            std::vector<GsVertex> inf;
+            Wall(inf, -3000.0f * n / h, -1.0f, 1.0f, 0.9f, 60, n / h);
+            GsComfortView view;
+            view.vHeight = 1.0f; view.displayHeightM = h; view.nominalDistanceM = n;
+            const float want = std::min(1.0f, kGsComfortFarDioptres * n);
+            CHECK(std::fabs(GsDisplayRigComfort(GsSampleDepth(inf), view).factor - want) < 2e-3f);
+        }
+    }
 
     // The same scene in other units: the same factor.
     std::vector<GsVertex> big = far;

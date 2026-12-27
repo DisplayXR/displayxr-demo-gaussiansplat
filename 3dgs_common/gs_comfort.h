@@ -15,7 +15,7 @@
  * where it is visible and has detail (a blank wall has nothing to see double, and a
  * scan does not know its depth), and lower the eye spread and the head movement together (ipdFactor
  * and parallaxFactor, both linear in that separation) just enough that it stays
- * within kGsComfortBackgroundDeg. A view within the limit keeps 1.
+ * within kGsComfortFarDioptres. A view within the limit keeps 1.
  *
  * It is decided when a view is framed, never while the user turns or zooms: depth
  * that changes under the hand reads as a fault.
@@ -26,11 +26,14 @@
 
 struct GsVertex;
 
-//! The one tunable: the largest uncrossed separation of the background, degrees of
-//! visual angle at the nominal viewing distance, full screen. 1 is the
-//! usual guideline, 2.1 a figure scan with paintings on the wall behind it at full depth.
-//! Chosen by eye on a 15.6" 3D display with a castle scan: its full depth is 3.5.
-constexpr float kGsComfortBackgroundDeg = 1.5f;
+//! The one tunable: the far side of the comfort zone, in dioptres. The eyes focus on
+//! the display (1/N) and converge on the background (1/V); the zone bounds 1/N - 1/V,
+//! as Percival's does. That difference times the eye spacing is the background's
+//! separation in radians, so one value holds for every display: size and nominal
+//! distance come from the display info. A background at infinity is 1/N away: 1.7 on a
+//! laptop display at 0.6 m (factor 0.25), and within the zone, so at full depth, from 2.4 m on.
+//! Chosen by eye on a 15.6" 3D display with a castle scan (0.97 at full depth); 1.5 degrees.
+constexpr float kGsComfortFarDioptres = 0.415f;
 //! The share of the picture that may lie further back than the measured background,
 //! so a sliver of sky does not flatten the scene.
 constexpr float kGsComfortFarShare = 0.05f;
@@ -66,7 +69,7 @@ struct GsComfortResult {
     float detail = 0.0f;          //!< share of the picture with detail at a known depth
 };
 
-//! The rule for one framed view. `limitDeg` <= 0 takes kGsComfortBackgroundDeg, or
+//! The rule for one framed view. `limitDeg` <= 0 takes kGsComfortFarDioptres, or
 //! DXR_GS_COMFORT_DEG when that is set (for trying a limit on a panel).
 GsComfortResult GsDisplayRigComfort(const std::vector<GsDepthSample>& samples,
                                     const GsComfortView& view, float limitDeg = 0.0f);

@@ -46,7 +46,7 @@ float LimitDeg(float asked) {
         const float d = (float)std::atof(e);
         if (d > 0.0f) return d;
     }
-    return kGsComfortBackgroundDeg;
+    return kGsComfortFarDioptres * kIpdM * kRadToDeg;
 }
 
 }  // namespace
