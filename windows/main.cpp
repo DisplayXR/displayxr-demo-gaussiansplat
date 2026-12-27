@@ -1047,6 +1047,7 @@ static void GoToView_locked(int target, const char* why) {
     float curQ[4];
     if (camRig) for (int k = 0; k < 4; k++) curQ[k] = g_camRig.restRotation[k];
     else GsQuatFromYawPitch(yaw, pitch, curQ);
+    if (g_roamActive.load()) yaw = pitch = 0.0f;  // a look, already in the rig: no orbit to unwind
     const dxr_rig_display_info info = ViewRigInfo();
     if (g_views.Begin(target, g_gsRenderer.sceneCamera(), g_cliRigFlags, camRig, curQ, info, yaw,
                       pitch, why))
@@ -1063,7 +1064,8 @@ static void PrintViewEntry_locked() {
     }
     std::string json;
     if (g_cameraRigActive.load(std::memory_order_relaxed) && g_camRig.valid) {
-        json = GsCameraRigViewEntry(g_camRig, in.yaw, in.pitch, id);
+        const bool roaming = g_roamActive.load();  // the look is already in the rig
+        json = GsCameraRigViewEntry(g_camRig, roaming ? 0.0f : in.yaw, roaming ? 0.0f : in.pitch, id);
     } else {
         const float centre[3] = {in.cameraPosX, in.cameraPosY, in.cameraPosZ};
         const float vh = in.viewParams.virtualDisplayHeight /
@@ -1132,18 +1134,7 @@ static void SwitchRig_locked(bool sceneRig) {
 
 static void RoamPlace_locked() {
     const GsRoamRig r = g_roamer.Rig(ViewDisplayHeightM(), ViewNominalZ());
-    g_camRig.valid = true;
-    for (int k = 0; k < 3; k++) g_camRig.restPosition[k] = r.position[k];
-    for (int k = 0; k < 4; k++) g_camRig.restRotation[k] = r.rotation[k];
-    g_camRig.pivotM = r.convergence;
-    g_camRig.focusLocal[0] = g_camRig.focusLocal[1] = 0.0f;
-    g_camRig.focusLocal[2] = -r.convergence;
-    g_camRig.baselineM = r.eyeScale * kGsNominalHumanIpdM;
-    g_camRig.width = 1600;
-    g_camRig.height = 900;
-    g_camRig.cx = 800.0f;
-    g_camRig.cy = 450.0f;
-    g_camRig.fx = g_camRig.fy = 450.0f / tanf(0.5f * r.verticalFov);
+    GsRoamToCameraRig(r, g_camRig);
     g_roamEyeScale = r.eyeScale;
 }
 

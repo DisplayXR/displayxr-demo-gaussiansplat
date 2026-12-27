@@ -587,3 +587,9 @@ float GsMedianDisparityDepth(const std::vector<GsVertex>& vertices,
 //! it is deliberate (David, 2026-09-07: "it's better if we feel we move the
 //! scene / object, more intuitive"); it is also the web SDK's own convention.
 GsOrbit GsOrbitFromDrag(float dxFrac, float dyFrac);
+
+//! Put a walk's frame (gs_roam.h) on the camera rig every leg already renders with. The
+//! rig's stored pose IS the head centre here: declare it with RigPose(monoView = true),
+//! skip the rest anchor (there is no photograph to land on), and scale the head movement
+//! by GsRoamRig::eyeScale.
+void GsRoamToCameraRig(const GsRoamRig& roam, GsCameraRig& rig);

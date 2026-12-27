@@ -194,6 +194,7 @@ static bool  g_openingPoseHeld = false;
 static GsRigFlags      g_rigFlags;      //!< rig flags (--rig/--fx/--size/...)
 static GsCameraRig     g_camRig;        //!< resolved camera rig, valid while active
 static bool            g_cameraRigActive = false;
+static bool            g_roamActive = false;  //!< ... and it is a walk (gs_roam.h)
 //! The framing block's dxr.ipd_factor as the display rig takes it (GsDisplayRigFileIpd):
 //! multiplied onto the depth setting in the display-rig descriptor.
 static float           g_displayFileIpd = 1.0f;
@@ -725,6 +726,7 @@ static bool  g_contentAabbValid = false;
 // `cam` frames the view: the file's `camera` for the opening (default) view, or a
 // viewpoint's block (gs_viewpoints.h).
 static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
+    g_roamActive = false;  // any framing ends a walk
     g_contentAabbValid = g_gsRenderer.getSceneBBox(g_contentAabbMin, g_contentAabbMax);
     // The last step of the waterfall: when nothing has declared a rig, ask the
     // cloud whether it looks like a photograph. A `.spz` or `.ply` conversion
@@ -827,6 +829,74 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
 static GsRigFlags g_cliRigFlags;          //!< as parsed; restored on every new load
 static bool g_sceneRigAvailable = false;  //!< the loaded scene can take either rig
 
+// Roaming (gs_roam.h): the Scene choice of a scene no camera stands in. It drives
+// g_camRig, one pose per frame, so everything the camera rig does applies; g_dispOrbitYaw and
+// g_dispOrbitPitch are
+// where the user LOOKS, not an orbit of the scene.
+static GsRoamer g_roamer;
+static std::shared_ptr<const GsWalkScene> g_roamScene;
+static float g_roamGrow = 1.0f;      //!< wheel, consumed by the next frame
+static float g_roamEyeScale = 1.0f;
+static bool g_roamReset = false;     //!< Space, consumed by the next frame
+//! The held walking keys. Tracked in both rigs, so a key held across the switch works.
+static struct { bool w = false, a = false, s = false, d = false, e = false, q = false, shift = false; } g_walkKeys;
+
+static bool SceneRigAvailable() {
+    return (g_cameraRigActive && !g_roamActive) || g_gsRenderer.sceneMeasurements().walk != nullptr;
+}
+
+static void RoamPlace() {
+    const GsRoamRig r = g_roamer.Rig(g_displayHeightM > 0.0f ? g_displayHeightM : 0.2f,
+                                     g_nominalViewerZ > 0.0f ? g_nominalViewerZ : 0.5f);
+    GsRoamToCameraRig(r, g_camRig);
+    g_roamEyeScale = r.eyeScale;
+}
+
+static void RoamStart() {
+    g_roamer.Enter(g_roamScene->grid, g_roamScene->spot);
+    g_roamGrow = 1.0f;
+    g_dispOrbitYaw = g_roamScene->spot.yaw;
+    g_dispOrbitPitch = 0.0f;
+}
+
+static void RoamEnter() {
+    g_roamScene = g_gsRenderer.sceneMeasurements().walk;
+    if (!g_roamScene) return;
+    g_views.trans.Cancel();
+    RoamStart();
+    g_camRig = GsCameraRig();
+    g_camRig.focusSource = "roaming";
+    RoamPlace();
+    g_camRigRestSampled = false;
+    g_camRigRestOffValid = false;
+    g_camOrbitYaw = g_camOrbitPitch = 0.0f;
+    g_roamReset = false;
+    g_animationActive = false;
+    g_roamActive = true;
+    g_cameraRigActive = true;
+    const float* e = g_roamer.Eye();
+    LOG_INFO("Roaming: eye (%.3f, %.3f, %.3f), eye height %.3f, enclosure %.2f, plane at %.3f, eye scale %.3f",
+             e[0], e[1], e[2], g_roamScene->grid.EyeHeight(), g_roamScene->spot.enclosure,
+             g_roamer.Convergence(), g_roamEyeScale);
+}
+
+// One frame: the look, the keys and the wheel move the rig.
+static void RoamStep(bool reset, float dt) {
+    if (!g_roamScene) return;
+    if (reset) RoamStart();
+    g_roamer.Grow(g_roamGrow);
+    g_roamGrow = 1.0f;
+    GsRoamInput m;
+    m.forward = (g_walkKeys.w ? 1.0f : 0.0f) - (g_walkKeys.s ? 1.0f : 0.0f);
+    m.right = (g_walkKeys.d ? 1.0f : 0.0f) - (g_walkKeys.a ? 1.0f : 0.0f);
+    m.up = (g_walkKeys.e ? 1.0f : 0.0f) - (g_walkKeys.q ? 1.0f : 0.0f);
+    m.fast = g_walkKeys.shift;
+    m.yaw = g_dispOrbitYaw;
+    m.pitch = g_dispOrbitPitch;
+    g_roamer.Step(g_roamScene->grid, m, dt);
+    RoamPlace();
+}
+
 static dxr_rig_display_info ViewRigInfo() {
     dxr_rig_display_info info = {};
     info.physical_height_m = g_displayHeightM > 0.0f ? g_displayHeightM : 0.2f;
@@ -840,7 +910,7 @@ static void ApplyView(int i) {
     const GsSceneCamera& scene = g_gsRenderer.sceneCamera();
     g_rigFlags = g_views.Flags(scene, i, g_cliRigFlags);
     ApplyRigForCamera(g_views.Camera(scene, i), GsViewpoints::IsDefault(scene, i));
-    g_sceneRigAvailable = g_cameraRigActive;
+    g_sceneRigAvailable = SceneRigAvailable();
     g_views.nav.SetCurrent(i);
 }
 
@@ -873,11 +943,12 @@ static void PrintViewEntry() {
 static void ApplyRigForLoadedScene() {
     g_rigFlags = g_cliRigFlags;
     ApplyRigForCamera(g_gsRenderer.sceneCamera(), true);
-    g_sceneRigAvailable = g_cameraRigActive;
+    g_sceneRigAvailable = SceneRigAvailable();
     GsRigResolveInput in;
     in.measurements = &g_gsRenderer.sceneMeasurements();
     g_views.OnLoad(g_gsRenderer.sceneCamera(), g_cliRigFlags, g_lastPhotoSig, g_cameraRigActive,
                    g_camRig, g_fitVHeight, g_displayHeightM, g_nominalViewerZ, in);
+    if (g_cliRigFlags.roam) RoamEnter();
     // A user scene opened for the first time: the Library's picture of it, once it settles
     // (gs_thumbnail.h). A bundled sample has its own; any other load replaces a pending one.
     {
@@ -888,6 +959,10 @@ static void ApplyRigForLoadedScene() {
 
 static void SwitchRig(bool sceneRig) {
     if (!g_sceneRigAvailable || sceneRig == g_cameraRigActive) return;
+    if (sceneRig && g_gsRenderer.sceneMeasurements().walk) {
+        RoamEnter();
+        return;
+    }
     g_rigFlags.hasRig = true;
     g_rigFlags.rig = sceneRig ? GsRigKind::Camera : GsRigKind::Display;
     // The current viewpoint's block, re-framed with the other rig.
@@ -1872,6 +1947,7 @@ static void ResetView() {
     g_camOrbitYaw = 0.0f;  g_camOrbitPitch = 0.0f;
     g_scaleFactor = g_fitZoom;
     g_steadyIpd = 1.0f;
+    g_roamReset = g_roamActive;
     MarkUserInput();
     gsbrowser::chrome_note_reset();  // the chrome's "View reset" chip
     LOG_INFO("SPACE: view reset");
@@ -1881,6 +1957,32 @@ static void ResetView() {
 static void ToggleTurntable() {
     g_animateEnabled = !g_animateEnabled;
     LOG_INFO("M: turntable %s", g_animateEnabled ? "ON" : "OFF");
+}
+
+//! The walking key `sym` stands for, or null. `sym` is shift level 0: always lower case.
+static bool* WalkKey(uint32_t sym) {
+    switch (sym) {
+    case XK_w: return &g_walkKeys.w;
+    case XK_a: return &g_walkKeys.a;
+    case XK_s: return &g_walkKeys.s;
+    case XK_d: return &g_walkKeys.d;
+    case XK_e: return &g_walkKeys.e;
+    case XK_q: return &g_walkKeys.q;
+    case XK_Shift_L: case XK_Shift_R: return &g_walkKeys.shift;
+    default: return nullptr;
+    }
+}
+
+// Every event, before anyone consumes it: a release the Library or the chrome takes
+// must still stop the walk.
+static void TrackWalkKeys(const DxrWindowEvent& ev) {
+    if (ev.type == DxrWindowEvent::Type::FocusLost) {
+        g_walkKeys = {};
+    } else if (ev.type == DxrWindowEvent::Type::KeyUp ||
+               (ev.type == DxrWindowEvent::Type::KeyDown && !gsbrowser::showing() &&
+                (ev.mods & DxrModCtrl) == 0)) {
+        if (bool* k = WalkKey(ev.keysym)) *k = ev.type == DxrWindowEvent::Type::KeyDown;
+    }
 }
 
 // The Library's share of a window event while it shows; true = consumed (the
@@ -2052,6 +2154,9 @@ static bool HandleModeKey(const AppXrSession& xr, const DxrWindowEvent& ev) {
 //   F1 / ?                  the chrome's shortcuts sheet
 //   TAB                     the chrome's info panel
 //
+// WASD, E / Q and Shift walk while the Scene choice is a walk (RoamStep); they do
+// nothing on the other rigs, where Q closes the window.
+//
 // The Library (while it shows) and the viewer chrome take their share of the
 // events first (BrowserWindowEvent / ChromeWindowEvent); what they leave reaches
 // the bindings above unchanged.
@@ -2059,6 +2164,7 @@ static bool HandleModeKey(const AppXrSession& xr, const DxrWindowEvent& ev) {
 // The header bar, the window drag and F11 are the helper's; the orbit drag is
 // incremental and accumulates every Motion event.
 static void HandleWindowEvent(AppXrSession& xr, const DxrWindowEvent& ev) {
+    TrackWalkKeys(ev);
     if (gsbrowser::showing() && BrowserWindowEvent(ev)) return;
     if (!gsbrowser::showing() && ChromeWindowEvent(ev)) return;
     switch (ev.type) {
@@ -2068,6 +2174,7 @@ static void HandleWindowEvent(AppXrSession& xr, const DxrWindowEvent& ev) {
         if (HandleModeKey(xr, ev)) break;
         KeySym sym = (KeySym)ev.keysym;
         const bool ctrl = (ev.mods & DxrModCtrl) != 0;
+        if (g_roamActive && !ctrl && WalkKey(ev.keysym)) break;  // walking: Q sinks, Esc closes
             switch (sym) {
             case XK_o: case XK_O:
                 // Ctrl+O = open a scene (uniform across demos + platforms, #74).
@@ -2165,7 +2272,9 @@ static void HandleWindowEvent(AppXrSession& xr, const DxrWindowEvent& ev) {
         const int n = ev.scroll_steps;
         for (int i = 0; i < (n > 0 ? n : -n); i++) {
             const float factor = (n > 0) ? 1.1f : (1.0f / 1.1f);
-            if ((ev.mods & DxrModShift) != 0) {
+            if (g_roamActive) {
+                g_roamGrow /= factor;  // walking, the wheel changes how tall the user is
+            } else if ((ev.mods & DxrModShift) != 0) {
                 // Shift+wheel drives the 3D-effect strength, in lockstep with
                 // the +/- keys (input_handler.cpp:136).
                 float v = g_steadyIpd * factor;
@@ -2212,7 +2321,7 @@ static void HandleWindowEvent(AppXrSession& xr, const DxrWindowEvent& ev) {
                 else
                     g_cursor.setPointerUV((float)ev.x / (float)xr.xWinW, (float)ev.y / (float)xr.xWinH);
             }
-            if (g_camDragging && g_cameraRigActive && g_camRig.valid) {
+            if (g_camDragging && !g_roamActive && g_cameraRigActive && g_camRig.valid) {
                 MarkUserInput();
                 // Gain is per canvas FRACTION (GsOrbitFromDrag's contract), so a
                 // full-width drag reaches the comfort cone and no further,
@@ -2232,7 +2341,7 @@ static void HandleWindowEvent(AppXrSession& xr, const DxrWindowEvent& ev) {
                 g_camRig.ClampOrbit(g_camOrbitYaw, g_camOrbitPitch);
             } else if (g_dispDragging) {
                 MarkUserInput();
-                // Display rig — transcribed verbatim from input_handler.cpp:72-89,
+                // Walking, this is the look. Display rig — transcribed verbatim from input_handler.cpp:72-89,
                 // including the things that look arbitrary:
                 //   * 0.005 rad PER CLIENT PIXEL on both axes, with no window-size
                 //     or DPI normalisation (unlike the camera rig, whose gain is
@@ -2319,6 +2428,7 @@ static gsbrowser::ViewerState BuildViewerState(const AppXrSession& xr, uint32_t 
     v.auto_rotate_available = !camRig;  // no turntable on a photo-lifted scene
     v.rig_available = g_sceneRigAvailable && g_gsRenderer.hasScene();
     v.scene_rig = camRig;
+    v.roam_rig = v.rig_available && g_gsRenderer.sceneMeasurements().walk != nullptr;
     v.see_through_available = g_transparentCapable;
     v.see_through = g_transparentBg;
     char depth[16];
@@ -2801,6 +2911,10 @@ int main(int argc, char** argv) {
         // The move between viewpoints: a camera-rig move unwinds the scene orbit
         // it started from.
         g_views.Tick(dt, g_cameraRigActive && g_camRig.valid, g_camOrbitYaw, g_camOrbitPitch);
+        if (g_roamActive) {
+            RoamStep(g_roamReset, dt);
+            g_roamReset = false;
+        }
         // Never on the camera rig: a photo-lifted cloud has no support more than
         // ~15 deg off the capture axis, so a turntable shows floaters rather
         // than parallax — and the rest view has to stay the photograph.
@@ -2932,10 +3046,11 @@ int main(int argc, char** argv) {
                 // rendered views land on the two capture cameras; in a mono mode
                 // it stays on `rest`. See GsCameraRig::RigPose.
                 float rigPos[3], rigRot[4];
-                g_camRig.RigPose(false, rigPos, rigRot);
+                // Roaming, the head centre IS the stored pose: no photograph to match.
+                g_camRig.RigPose(g_roamActive, rigPos, rigRot);
                 thumbPose.orientation = {rigRot[0], rigRot[1], rigRot[2], rigRot[3]};
                 thumbPose.position = {rigPos[0], rigPos[1], rigPos[2]};
-                g_camRig.RigPose(camMonoMode, rigPos, rigRot);
+                g_camRig.RigPose(camMonoMode || g_roamActive, rigPos, rigRot);
                 cameraPose.orientation = {rigRot[0], rigRot[1], rigRot[2], rigRot[3]};
                 // Move the declared camera by MINUS the rig's displacement for
                 // the rest eye's canvas offset, in the camera's own frame, so the
@@ -3026,7 +3141,7 @@ int main(int argc, char** argv) {
                 // absolute scale: IpdScale() already carries the capture
                 // baseline, and a switch to 2D must still be able to flatten it to zero.
                 camRigDesc.ipdFactor = g_camRig.IpdScale(g_camRigMeasuredIpdM) * g_ipdFactor;
-                camRigDesc.parallaxFactor = 1.0f;
+                camRigDesc.parallaxFactor = g_roamActive ? g_roamEyeScale : 1.0f;
                 camRigDesc.convergenceDiopters = g_camRig.ConvergenceDiopters();
                 camRigDesc.verticalFov = g_camRig.VerticalFovRad(canvasAspect);
                 camRigDesc.metersToVirtual = 1.0f;
@@ -3161,7 +3276,8 @@ int main(int argc, char** argv) {
                     // one was seen. The gains are measured on untracked frames
                     // only — a tracked frame would bake a real head position in
                     // as if it were the rest — and reused while tracked.
-                    if (useRig) {
+                    // Roaming there is no photograph to land on.
+                    if (useRig && !g_roamActive) {
                         const bool untracked = (viewRigRaw.isTracking != XR_TRUE);
                         if (untracked && viewRigRaw.eyeCountOutput > 0) {
                             float sx = 0.0f, sy = 0.0f;

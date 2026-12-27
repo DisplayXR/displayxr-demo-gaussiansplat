@@ -714,3 +714,18 @@ GsOrbit GsOrbitFromDrag(float dxFrac, float dyFrac) {
     o.pitch = Clampf(dyFrac * gain, -cap, cap);
     return o;
 }
+
+void GsRoamToCameraRig(const GsRoamRig& roam, GsCameraRig& rig) {
+    rig.valid = true;
+    for (int k = 0; k < 3; k++) rig.restPosition[k] = roam.position[k];
+    for (int k = 0; k < 4; k++) rig.restRotation[k] = roam.rotation[k];
+    rig.pivotM = roam.convergence;
+    rig.focusLocal[0] = rig.focusLocal[1] = 0.0f;
+    rig.focusLocal[2] = -roam.convergence;
+    rig.baselineM = roam.eyeScale * kGsNominalHumanIpdM;
+    rig.width = 1600;
+    rig.height = 900;
+    rig.cx = 800.0f;
+    rig.cy = 450.0f;
+    rig.fx = rig.fy = 450.0f / std::tan(0.5f * roam.verticalFov);
+}
