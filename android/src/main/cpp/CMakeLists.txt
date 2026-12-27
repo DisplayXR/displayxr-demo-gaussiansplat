@@ -209,6 +209,7 @@ add_library(gausssplat_vk_android SHARED
     # is compiled here directly (this leg does not link displayxr_common_lib).
     ${GS_COMMON}/gs_viewpoints.cpp
     ${GS_COMMON}/gs_comfort.cpp
+    ${GS_COMMON}/gs_roam.cpp
     ${displayxr_common_rules_SOURCE_DIR}/include/dxr_view_math.c
     # Renderer-independent display-rig fit (bounds + vHeight). Shared with the
     # desktop legs so the framing is identical on every platform; this leg has

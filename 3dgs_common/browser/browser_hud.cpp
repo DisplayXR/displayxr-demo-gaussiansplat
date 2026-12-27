@@ -703,10 +703,10 @@ dxr::ui::ChromeFrame ViewerFrame(const ViewerState &v, float width, float height
 	Control rig = MakeControl("rig", Glyph::Rig, "View", "", 5, ControlKind::Menu);
 	rig.visible = v.rig_available;
 	rig.options = {"Object", "Scene"};
-	rig.optionDetails = {"Turn the object", "Look into the photo"};
+	rig.optionDetails = {"Turn the object", v.roam_rig ? "Walk around in it" : "Look into the photo"};
 	rig.selected = v.scene_rig ? 1 : 0;
 	rig.value = v.scene_rig ? "Scene" : "Object";
-	rig.tooltip = v.scene_rig ? "Scene: look into the photo" : "Object: turn the object";
+	rig.tooltip = v.scene_rig ? (v.roam_rig ? "Scene: walk around in it" : "Scene: look into the photo") : "Object: turn the object";
 	rig.separatorBefore = true;
 	// The scene's stored viewpoints (PageUp / PageDown, [ ], Home): value = the view,
 	// detail = "2 of 3", one row per view with its rig.

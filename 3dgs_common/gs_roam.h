@@ -1,0 +1,128 @@
+// Copyright 2026, The DisplayXR Project and its contributors
+// SPDX-License-Identifier: Apache-2.0
+/*!
+ * @file
+ * @brief  Roaming: standing inside a scene and walking through it.
+ *
+ * A site scan can be looked at from outside, like a model (the display rig), or from
+ * inside, like a place (the camera rig). This is the second. No capture camera is
+ * needed: the floor and the walls come from the splats themselves, as a voxel grid
+ * built once at load, and so does the spot to start from.
+ *
+ * The scene's unit is unknown, so every length is in EYE HEIGHTS, and the eye height is
+ * a share of the main object's size (kGsRoamEyeShare). The user can change it.
+ *
+ * Depth: the display's plane follows what is in front (GsRoamer::convergence), and the
+ * eye spread is what brings a background at infinity to the comfort limit of
+ * gs_comfort.h. Head movement scales with it, so depth and look-around stay in
+ * proportion, as on the display rig.
+ *
+ * App space throughout: +y up, looking down -z at yaw 0.
+ */
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+struct GsVertex;
+struct GsFitBounds;
+struct GsSceneCamera;
+struct GsSceneMeasurements;
+
+constexpr float kGsRoamEyeShare = 0.025f;     //!< eye height / main object's horizontal size
+constexpr float kGsRoamVoxelsPerEye = 8.0f;
+constexpr float kGsRoamVFovDeg = 50.0f;
+constexpr float kGsRoamSpeed = 2.0f;          //!< eye heights per second
+
+//! What is solid, from the splats.
+class GsWalkGrid {
+public:
+    //! Built once, at load (the CPU copy of the cloud is freed after). Empty when the
+    //! scene has no usable size.
+    static GsWalkGrid Build(const std::vector<GsVertex>& vertices, const GsFitBounds& bounds);
+
+    bool  Valid() const { return !bits_.empty(); }
+    float Resolution() const { return res_; }
+    float EyeHeight() const { return eye_; }
+    size_t Bytes() const { return bits_.size() * sizeof(uint64_t); }
+    bool  Solid(float x, float y, float z) const;
+    //! The top of the first solid at or below `fromY`, within `reach`.
+    bool  FloorBelow(float x, float fromY, float z, float reach, float& outY) const;
+    //! Distance along a unit direction to the first solid, or `reach`.
+    float Ray(const float from[3], const float dir[3], float reach) const;
+
+    struct Spot {
+        bool  valid = false;
+        float eye[3] = {0, 0, 0};
+        float yaw = 0.0f;
+        float enclosure = 0.0f;  //!< share of the horizon with something standing on it
+        float area = 0.0f;       //!< connected walkable ground, square eye heights
+    };
+    //! The place to stand: on the largest connected ground, in the open, with the most around it.
+    Spot  FindSpot() const;
+
+private:
+    bool At(int x, int y, int z) const {
+        if (x < 0 || y < 0 || z < 0 || x >= n_[0] || y >= n_[1] || z >= n_[2]) return false;
+        const size_t i = ((size_t)z * (size_t)n_[1] + (size_t)y) * (size_t)n_[0] + (size_t)x;
+        return (bits_[i >> 6] >> (i & 63)) & 1u;
+    }
+    float min_[3] = {0, 0, 0};
+    float object_[2] = {0, 0};  //!< the main object, x and z
+    int   n_[3] = {0, 0, 0};
+    float res_ = 0.0f, eye_ = 0.0f;
+    std::vector<uint64_t> bits_;
+};
+
+//! What a load keeps for roaming.
+struct GsWalkScene {
+    GsWalkGrid grid;
+    GsWalkGrid::Spot spot;
+};
+//! Null when the scene is a photo (its camera already stands in it) or has no place to
+//! stand. Called at load by both renderers, while the cloud is still in hand.
+std::shared_ptr<const GsWalkScene> GsMeasureWalk(const std::vector<GsVertex>& vertices,
+                                                 const GsSceneCamera& camera,
+                                                 const GsSceneMeasurements& measurements);
+
+struct GsRoamInput {
+    float forward = 0.0f, right = 0.0f, up = 0.0f;  //!< -1..1
+    bool  fast = false;
+    float yaw = 0.0f, pitch = 0.0f;                 //!< where the user looks, radians
+};
+
+//! The rig for one frame, for a camera rig with metersToVirtual 1.
+struct GsRoamRig {
+    float position[3];
+    float rotation[4];           //!< xyzw
+    float convergence;           //!< distance of the display's plane, scene units
+    float eyeScale;              //!< scene units per metre of eye movement: ipd and parallax factor
+    float verticalFov;           //!< radians
+};
+
+//! The walker. One per window; Enter() starts it on a scene.
+class GsRoamer {
+public:
+    void Enter(const GsWalkGrid& grid, const GsWalkGrid::Spot& spot);
+    //! One frame. `displayHeightM` and `nominalDistanceM` come from the display info.
+    void Step(const GsWalkGrid& grid, const GsRoamInput& in, float dt);
+    GsRoamRig Rig(float displayHeightM, float nominalDistanceM) const;
+    //! The user's size, 1 at Enter: twice as tall sees the place at half its size.
+    void  Grow(float factor);
+    float Size() const { return size_; }
+    const float* Eye() const { return eye_; }
+    float Convergence() const { return conv_; }
+
+private:
+    bool  Blocked(const GsWalkGrid& g, float x, float feetY, float z) const;
+    float NearDepth(const GsWalkGrid& g) const;
+    float eye_[3] = {0, 0, 0};
+    float vel_[2] = {0, 0};
+    float lift_ = 0.0f;          //!< raised above standing height by the user
+    float ground_ = 0.0f;
+    float yaw_ = 0.0f, pitch_ = 0.0f;
+    float conv_ = 1.0f;
+    float size_ = 1.0f;
+};

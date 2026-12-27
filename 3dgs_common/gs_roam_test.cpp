@@ -1,0 +1,205 @@
+// Copyright 2026, The DisplayXR Project and its contributors
+// SPDX-License-Identifier: Apache-2.0
+/*!
+ * @file
+ * @brief  Roaming (gs_roam.h) on a synthetic square with walls, a step, a wall too high
+ *         to step on and a hole. With scene files as arguments it prints what the grid
+ *         and the spot look like for each, and writes a map (PGM) beside --map=<prefix>.
+ */
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "gs_comfort.h"
+#include "gs_roam.h"
+#include "gs_scene_fit.h"
+#include "gs_scene_loader.h"
+#include "gs_scene_prepare.h"
+
+namespace {
+
+int g_failed = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); g_failed++; } } while (0)
+
+//! A box face of gaussians: `n` is the axis it faces.
+void Plate(std::vector<GsVertex>& out, int n, float at, float a0, float a1, float b0, float b1, float s = 0.1f) {
+    const int u = (n + 1) % 3, w = (n + 2) % 3;
+    for (float a = a0; a < a1; a += s) {
+        for (float b = b0; b < b1; b += s) {
+            GsVertex v;
+            std::memset(&v, 0, sizeof(v));
+            v.position[n] = at; v.position[u] = a; v.position[w] = b; v.position[3] = 1.0f;
+            v.scale_opacity[n] = 0.05f * s; v.scale_opacity[u] = v.scale_opacity[w] = 0.7f * s;
+            v.scale_opacity[3] = 0.95f;
+            v.rotation[0] = 1.0f;
+            out.push_back(v);
+        }
+    }
+}
+
+GsFitBounds Box(float x, float y, float z, float ex, float ey, float ez) {
+    GsFitBounds b;
+    b.valid = true;
+    const float c[3] = {x, y, z}, e[3] = {ex, ey, ez};
+    for (int k = 0; k < 3; k++) { b.center[k] = c[k]; b.extent[k] = e[k]; }
+    return b;
+}
+
+int SelfTest() {
+    // A 40 x 40 square, floor at 0, walls 4 high, so the eye height is 1.
+    std::vector<GsVertex> v;
+    Plate(v, 1, 0.0f, -20, 20, -20, 20);   // floor: axis y, spans z (a) and x (b)
+    Plate(v, 0, -18.0f, 0, 4, -18, 18);    // walls facing x: y, z
+    Plate(v, 0, 18.0f, 0, 4, -18, 18);
+    Plate(v, 2, -18.0f, -18, 18, 0, 4);    // walls facing z: x, y
+    Plate(v, 2, 18.0f, -18, 18, 0, 4);
+    const GsFitBounds b = Box(0, 2, 0, 40, 4, 40);
+    const GsWalkGrid g = GsWalkGrid::Build(v, b);
+    CHECK(g.Valid() && std::fabs(g.EyeHeight() - 1.0f) < 1e-3f);
+    CHECK(g.Solid(5.0f, 0.0f, 5.0f) && !g.Solid(5.0f, 1.0f, 5.0f));
+    const GsWalkGrid::Spot s = g.FindSpot();
+    CHECK(s.valid && s.enclosure > 0.9f);
+    CHECK(std::fabs(s.eye[1] - 1.1f) < 0.15f && std::fabs(s.eye[0]) < 17 && std::fabs(s.eye[2]) < 17);
+
+    // Walk into the wall ahead: stopped before it. At an angle: slid along it.
+    GsRoamer r;
+    GsWalkGrid::Spot at = s;
+    at.eye[0] = at.eye[2] = 0.0f;
+    at.yaw = 0.0f;
+    r.Enter(g, at);
+    GsRoamInput in;
+    in.forward = 1.0f;
+    for (int i = 0; i < 1200; i++) r.Step(g, in, 1.0f / 60.0f);
+    CHECK(r.Eye()[2] < -17.0f && r.Eye()[2] > -18.0f && std::fabs(r.Eye()[0]) < 0.2f);
+    in.yaw = 0.7f;  // half left
+    const float x0 = r.Eye()[0];
+    for (int i = 0; i < 240; i++) r.Step(g, in, 1.0f / 60.0f);
+    CHECK(r.Eye()[0] < x0 - 3.0f && r.Eye()[2] > -18.0f);
+    // One long frame does not carry through it either.
+    in.yaw = 0.0f;
+    in.fast = true;
+    for (int i = 0; i < 20; i++) r.Step(g, in, 5.0f);
+    CHECK(r.Eye()[2] > -18.0f);
+
+    // A step is climbed, a wall of an eye height is not, over a hole the walker stays level.
+    std::vector<GsVertex> w;
+    Plate(w, 1, 0.0f, -5, 20, -20, 20);
+    Plate(w, 1, 0.25f, -10, -5, -20, 20);
+    Plate(w, 1, 0.0f, -20, -12, -20, 20);
+    Plate(w, 2, -16.0f, -20, 20, 0, 1);
+    const GsWalkGrid h = GsWalkGrid::Build(w, b);
+    r.Enter(h, at);
+    in = GsRoamInput();
+    in.forward = 1.0f;
+    float top = 0.0f, hole = 0.0f;
+    for (int i = 0; i < 1200; i++) {
+        r.Step(h, in, 1.0f / 60.0f);
+        if (r.Eye()[2] < -8 && r.Eye()[2] > -9) top = r.Eye()[1];
+        if (r.Eye()[2] < -10.8f && r.Eye()[2] > -11.2f) hole = r.Eye()[1];
+    }
+    CHECK(std::fabs(top - 1.37f) < 0.15f);
+    CHECK(std::fabs(hole - top) < 0.15f);
+    CHECK(r.Eye()[2] < -15.0f && r.Eye()[2] > -16.0f);
+    // Raised, the user passes over it.
+    in.up = 1.0f;
+    for (int i = 0; i < 200; i++) r.Step(h, in, 1.0f / 60.0f);
+    CHECK(r.Eye()[2] < -16.5f);
+
+    // The rig: infinity lands on the comfort limit of any display, never beyond parallel.
+    r.Enter(g, at);
+    for (const float n : {0.4f, 0.6f, 1.0f, 3.0f}) {
+        const GsRoamRig rig = r.Rig(0.194f, n);
+        const float onDisplay = rig.eyeScale * 0.063f * 0.194f /
+                                (2.0f * std::tan(0.5f * rig.verticalFov) * rig.convergence);
+        CHECK(std::fabs(onDisplay - 0.063f * std::min(1.0f, kGsComfortFarDioptres * n)) < 1e-4f);
+    }
+
+    // Open ground with nothing on it, and nothing at all.
+    std::vector<GsVertex> flat;
+    Plate(flat, 1, 0.0f, -20, 20, -20, 20);
+    CHECK(GsWalkGrid::Build(flat, b).FindSpot().enclosure < 0.1f);
+    CHECK(!GsWalkGrid::Build({}, b).Valid() && !GsWalkGrid().FindSpot().valid);
+
+    std::printf(g_failed ? "gs_roam_test: %d failed\n" : "gs_roam_test: all passed\n", g_failed);
+    return g_failed ? 1 : 0;
+}
+
+int Report(const std::string& path, const std::string& map) {
+    std::vector<GsVertex> v;
+    GsSceneCamera cam;
+    std::string err;
+    if (!GsParseSceneFile(path, v, cam, err)) { std::printf("FAIL %s: %s\n", path.c_str(), err.c_str()); return 1; }
+    const GsFitBounds b = GsResolveFitBounds(v.data(), v.size(), 64u);
+    const auto t0 = std::chrono::steady_clock::now();
+    const GsWalkGrid g = GsWalkGrid::Build(v, b);
+    const auto t1 = std::chrono::steady_clock::now();
+    const GsWalkGrid::Spot s = g.FindSpot();
+    const auto t2 = std::chrono::steady_clock::now();
+    const auto ms = [](auto a, auto c) { return std::chrono::duration<double, std::milli>(c - a).count(); };
+    const std::string name = path.substr(path.find_last_of("/\\") + 1);
+    std::printf("%s: size %.1f x %.1f x %.1f, eye %.3f, grid %.1f MB; spot %s enclosure %.2f area %.0f at "
+                "(%.2f %.2f %.2f) yaw %.0f; build %.0f ms, spot %.0f ms\n",
+                name.c_str(), b.extent[0], b.extent[1], b.extent[2], g.EyeHeight(), (double)g.Bytes() / 1048576.0,
+                s.valid ? "yes" : "NO", s.enclosure, s.area, s.eye[0], s.eye[1], s.eye[2], s.yaw * 57.3f,
+                ms(t0, t1), ms(t1, t2));
+    if (s.valid) {
+        // How far three seconds of walking go, in eye heights (6 when nothing is in the way),
+        // ahead and then every 45 degrees to the left.
+        std::printf("   walks");
+        const auto w0 = std::chrono::steady_clock::now();
+        for (int k = 0; k < 8; k++) {
+            GsRoamer r;
+            r.Enter(g, s);
+            GsRoamInput in;
+            in.forward = 1.0f;
+            in.yaw = s.yaw + 0.785398f * (float)k;
+            for (int i = 0; i < 180; i++) r.Step(g, in, 1.0f / 60.0f);
+            std::printf(" %.1f", std::hypot(r.Eye()[0] - s.eye[0], r.Eye()[2] - s.eye[2]) / g.EyeHeight());
+        }
+        std::printf(", %.3f ms a frame\n", ms(w0, std::chrono::steady_clock::now()) / (8.0 * 180.0));
+    }
+    if (!map.empty()) {
+        // Heights from above, dark = low; the spot white with a tail where it looks.
+        const int n = 480;
+        const float half = 0.75f * std::max(b.extent[0], b.extent[2]);
+        std::vector<unsigned char> px((size_t)n * n, 0);
+        for (int j = 0; j < n; j++) {
+            for (int i = 0; i < n; i++) {
+                const float x = b.center[0] - half + 2 * half * ((float)i + 0.5f) / (float)n;
+                const float z = b.center[2] - half + 2 * half * ((float)j + 0.5f) / (float)n;
+                const float top = b.center[1] + 0.5f * b.extent[1] + 4 * g.EyeHeight(), span = b.extent[1] + 8 * g.EyeHeight();
+                float y;
+                if (g.FloorBelow(x, top, z, span, y)) px[(size_t)(j * n + i)] = (unsigned char)(40 + 170 * (1 - (top - y) / span));
+                const float dx = x - s.eye[0], dz = z - s.eye[2];
+                const float fw = -std::sin(s.yaw) * dx - std::cos(s.yaw) * dz, sd = std::cos(s.yaw) * dx - std::sin(s.yaw) * dz;
+                if (s.valid && (dx * dx + dz * dz < 1.2f * g.EyeHeight() * g.EyeHeight() ||
+                                (fw > 0 && fw < 6 * g.EyeHeight() && std::fabs(sd) < 0.3f * g.EyeHeight())))
+                    px[(size_t)(j * n + i)] = 255;
+            }
+        }
+        if (FILE* f = std::fopen((map + name + ".pgm").c_str(), "wb")) {
+            const float top = b.center[1] + 0.5f * b.extent[1] + 4 * g.EyeHeight();
+            std::fprintf(f, "P5\n# x %g z %g half %g top %g span %g\n%d %d\n255\n", b.center[0], b.center[2], half, top,
+                         b.extent[1] + 8 * g.EyeHeight(), n, n);
+            std::fwrite(px.data(), 1, px.size(), f);
+            std::fclose(f);
+        }
+    }
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string map;
+    int failed = 0, files = 0;
+    for (int i = 1; i < argc; i++) {
+        if (std::strncmp(argv[i], "--map=", 6) == 0) { map = argv[i] + 6; continue; }
+        files++;
+        failed += Report(argv[i], map);
+    }
+    return files ? (failed ? 1 : 0) : SelfTest();
+}

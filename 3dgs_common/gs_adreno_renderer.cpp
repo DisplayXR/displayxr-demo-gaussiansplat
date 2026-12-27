@@ -407,6 +407,7 @@ std::unique_ptr<GsPreparedScene> GsAdrenoRenderer::prepareScene(const char* scen
     // copy is dropped) and BEFORE any decimation, so no number here moves with
     // a perf knob. See GsSceneMeasurements.
     p->measurements = GsMeasureScene(verts);
+    p->measurements.walk = GsMeasureWalk(verts, p->camera, p->measurements);
     if (GsLoadCancelled()) {
         if (errorOut) *errorOut = "cancelled";
         return nullptr;

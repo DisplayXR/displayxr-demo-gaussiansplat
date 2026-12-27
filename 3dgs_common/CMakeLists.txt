@@ -269,6 +269,8 @@ add_library(gs_renderer STATIC
     gs_viewpoints.cpp
     gs_comfort.h
     gs_comfort.cpp
+    gs_roam.h
+    gs_roam.cpp
     gs_scene_fit.h
     gs_scene_fit.cpp
     gs_raycast.h
@@ -413,6 +415,17 @@ if(NOT ANDROID)
     set_target_properties(gs_comfort_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     if(MSVC)
         set_target_properties(gs_comfort_test PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        )
+    endif()
+
+    # gs_roam_test: standing in a scene and walking through it (gs_roam.h) on a synthetic
+    # square; with scene files as arguments, the ground and the starting spot of each.
+    add_executable(gs_roam_test gs_roam_test.cpp)
+    target_link_libraries(gs_roam_test PRIVATE gs_renderer ${SPZ_ZLIB_TARGET})
+    set_target_properties(gs_roam_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    if(MSVC)
+        set_target_properties(gs_roam_test PROPERTIES
             MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
         )
     endif()

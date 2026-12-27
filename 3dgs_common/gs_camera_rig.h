@@ -82,6 +82,7 @@
 #include <vector>
 
 #include "gs_comfort.h"
+#include "gs_roam.h"
 #include "gs_scene_loader.h"  // GsVertex, GsSceneCamera
 #include "gs_scene_fit.h"     // GsFitBounds — the photo-lift signature reads the object blob
 
@@ -138,6 +139,7 @@ struct GsOrbit {
 struct GsRigFlags {
     bool      hasRig = false;
     GsRigKind rig    = GsRigKind::Display;
+    bool      roam   = false;   //!< `--rig=roam`: open walking (gs_roam.h), where there is ground
 
     bool  hasFx = false;  float fx = 0.0f;
     bool  hasFy = false;  float fy = 0.0f;
@@ -447,6 +449,9 @@ struct GsSceneMeasurements {
 
     //! What the display rig's comfort rule looks at (gs_comfort.h).
     std::vector<GsDepthSample> depthSamples;
+
+    //! The ground and the place to stand (gs_roam.h). Null: nowhere to roam.
+    std::shared_ptr<const GsWalkScene> walk;
 };
 
 //! Why a cloud does or does not look like a photo lift.
