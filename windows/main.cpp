@@ -1191,7 +1191,7 @@ static void RoamStep_locked(InputState& in, bool reset, float dt) {
     m.pitch = in.pitch;
     if (const int click = reset ? 0 : g_roamClick.exchange(0))
         g_roamer.WalkTo(g_roamScene->grid, g_roamClickX.load(), g_roamClickY.load(),
-                        (float)g_windowWidth / (float)std::max(1u, (unsigned)g_windowHeight), click == 2);
+                        (float)g_windowWidth / (float)(g_windowHeight ? g_windowHeight : 1), click == 2);
     g_roamer.Follow(g_roamScene->grid, m, dt);
     in.yaw = m.yaw;
     g_roamer.Step(g_roamScene->grid, m, dt);
