@@ -1539,8 +1539,7 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
     ppPush.flags = gsperf::preprocFlags(knobs_);
     // DXR_GS_MAX_RADIUS_FRAC is a fraction of the RENDER height, so the cap
     // means the same thing on screen at any render scale.
-    ppPush.max_radius_px = (knobs_.maxRadiusFrac > 0.0f)
-                               ? knobs_.maxRadiusFrac * (float)rh : 0.0f;
+    ppPush.max_radius_px = maxRadiusFrac() * (float)rh;  // 0 = uncapped
     vkCmdPushConstants(cmd, layoutPreprocess_, VK_SHADER_STAGE_COMPUTE_BIT,
                        0, sizeof(ppPush), &ppPush);
     vkCmdDispatch(cmd, (N + 255) / 256, 1, 1);

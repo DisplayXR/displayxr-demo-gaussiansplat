@@ -30,6 +30,7 @@ struct Device {
     double fixed = 0.0;
     double pixels = 1.0;
     bool vsync = true;     // a late frame waits for the next refresh, else free-running
+    double capSaves = 0;   // the part of the pixel cost the splat cap takes away
     double gpuOfCost = 0;  // report the GPU time of one view (0 = unknown): this x cost / 2
 
     //! The device that needs exactly one period at `s`.
@@ -67,13 +68,14 @@ struct Sim {
             f.gpuScale = ctl.scale();
         }
         const float before = ctl.scale();
+        const bool capBefore = ctl.capped();
         if (ctl.frame(f)) changes.push_back({t, before, ctl.scale()});
-        else if (before != ctl.scale()) Check(false, "a change frame() did not report");
+        else if (before != ctl.scale() || capBefore != ctl.capped()) Check(false, "a change frame() did not report");
     }
     double Cost() const
     {
         const double s = ctl.scale();
-        return dev.fixed + dev.pixels * s * s;
+        return dev.fixed + dev.pixels * s * s * (ctl.capped() ? 1.0 - dev.capSaves : 1.0);
     }
     void Frame()
     {
@@ -150,9 +152,62 @@ int main()
         s.dev.pixels = cost;
         s.Run(cost < 6 ? 2.1 : 4.0);
         Check(Near(s.ctl.scale(), 0.5f), Str("cost %.0f periods: at the floor quickly (%.2f)", cost, s.ctl.scale()));
+        s.Run(3.0);
+        Check(Near(s.ctl.scale(), 0.5f) && s.ctl.capped(), "then the cap goes on");
         const double at = s.t;
         s.Run(600.0);
-        Check(s.ChangesSince(at) == 0 && Near(s.ctl.scale(), 0.5f), "and stays there without thrashing");
+        Check(s.ChangesSince(at) == 0 && s.ctl.capped(), "and it stays there without thrashing");
+    }
+
+    std::printf("fits the floor only with the cap\n");
+    {
+        Sim s(Device{});
+        s.dev.pixels = 8.0;  // 2 periods at 0.5, 0.8 with the cap
+        s.dev.capSaves = 0.6;
+        s.Run(6.0);
+        Check(Near(s.ctl.scale(), 0.5f) && s.ctl.capped(), "at the floor with the cap within 6 s");
+        s.Run(54.0);
+        const double from = s.t;
+        s.Run(600.0);
+        const int n = s.ChangesSince(from);
+        Check(s.ctl.capped() && n <= 24, Str("settles there: %.0f changes in 10 minutes", n));
+        Check(Near(s.MaxSince(from), 0.5f), "a try takes the cap off and keeps the scale");
+        s.ctl.reset();
+        Check(s.ctl.capped(), "a new scene keeps the cap");
+        s.dev = Device::FitsAt(1.5, true);
+        s.Run(5.0);
+        Check(!s.ctl.capped(), "a lighter scene loses the cap first");
+        s.Run(35.0);
+        Check(Near(s.ctl.scale(), 1.0f), "and is back at 1 within 40 s");
+    }
+    {
+        Sim s(Device::FitsAt(0.5, true));
+        s.Run(300.0);
+        Check(Near(s.ctl.scale(), 0.5f) && !s.ctl.capped(), "fits the floor without it: never capped");
+        Sim off(Device{});
+        off.dev.pixels = 8.0;
+        off.ctl.allowCap(false);
+        off.Run(300.0);
+        Check(Near(off.ctl.scale(), 0.5f) && !off.ctl.capped(), "not allowed: never capped");
+    }
+
+    std::printf("a remembered state\n");
+    {
+        Sim s(Device{});
+        s.dev.pixels = 8.0;
+        s.dev.capSaves = 0.6;
+        s.ctl.restore(0.5f, true);
+        s.Run(3.0);
+        Check(s.changes.empty() && s.ctl.capped(), "is in force from the first frame");
+        Sim fast(Device::FitsAt(1.5, true));
+        fast.ctl.restore(0.5f, true);
+        fast.Run(40.0);
+        Check(Near(fast.ctl.scale(), 1.0f), "a device that can do more leaves it");
+        GsAdaptiveScale c;
+        c.restore(7.0f, true);
+        Check(Near(c.scale(), 1.0f) && !c.capped(), "a scale too high is clamped, and has no cap");
+        c.restore(0.1f, false);
+        Check(Near(c.scale(), 0.5f) && !c.capped(), "so is one too low");
     }
 
     std::printf("hitches\n");

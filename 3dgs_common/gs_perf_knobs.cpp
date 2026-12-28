@@ -126,8 +126,9 @@ Knobs load(float defaultRenderScale, float defaultKeepFrac)
     // it only removes gaussians preprocess already culled — 0 % of butterfly.spz
     // and 3.4 % of a 364k object scan at their rest poses. See the PR body.
     k.compactDraw = getBool("DXR_GS_COMPACT", "debug.dxr.gs.compact", false);
-    k.maxRadiusFrac = getFloat("DXR_GS_MAX_RADIUS_FRAC", "debug.dxr.gs.maxradiusfrac", 0.0f);
-    if (!(k.maxRadiusFrac > 0.0f && k.maxRadiusFrac <= 1.0f)) k.maxRadiusFrac = 0.0f;
+    k.maxRadiusFrac = getFloat("DXR_GS_MAX_RADIUS_FRAC", "debug.dxr.gs.maxradiusfrac", -1.0f);
+    k.maxRadiusFracSet = (k.maxRadiusFrac >= 0.0f && k.maxRadiusFrac <= 1.0f);
+    if (!k.maxRadiusFracSet) k.maxRadiusFrac = 0.0f;
     lookup("DXR_GS_DUMP", "debug.dxr.gs.dump", k.dumpPath, sizeof(k.dumpPath));
     const float df = getFloat("DXR_GS_DUMP_FRAME", "debug.dxr.gs.dumpframe", 240.0f);
     k.dumpFrame = (df >= 0.0f) ? (unsigned long long)df : 240ull;

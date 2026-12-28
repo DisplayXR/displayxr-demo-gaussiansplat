@@ -70,6 +70,9 @@ struct Knobs {
     bool invisibleCull = true;      //!< DXR_GS_INVISIBLE_CULL=0 disables
     bool compactDraw = false;       //!< DXR_GS_COMPACT=1 enables (graphics path, LOSSLESS but measured slower on MoltenVK)
     float maxRadiusFrac = 0.0f;     //!< DXR_GS_MAX_RADIUS_FRAC (lossy, default off)
+    //! True when it was SET to a valid value, an explicit 0 (no cap) included. Then it
+    //! wins over GsAdrenoRenderer::setMaxRadiusFracOverride().
+    bool maxRadiusFracSet = false;
     char dumpPath[512] = {0};       //!< DXR_GS_DUMP=<file.png>, empty = no dump
     unsigned long long dumpFrame = 240;  //!< DXR_GS_DUMP_FRAME (eye counter)
     //! DXR_VK_FRAMES_IN_FLIGHT / debug.dxr.gs.fif — frames in flight of the
