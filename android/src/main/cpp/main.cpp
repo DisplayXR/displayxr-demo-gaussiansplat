@@ -84,6 +84,7 @@
 #include "sample_splats.h"
 #include "gs_capture_info.h"  // a photo-lifted scene's capture camera, for the Info panel
 #include "splat_safe_area.h"
+#include "render_quality_setting.h"  // Auto / Full / Balanced / Performance
 
 #define LOG_TAG "gausssplat_vk_android"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -202,6 +203,8 @@ std::atomic<bool> g_scene_loaded{false};
 // g_loads.Pump on android_main, so the looper is never held by a parse (Home during a
 // long load used to end in "not responding"). The scene on screen stays until then.
 GsLoadQueue g_loads;
+// Render quality (More > Render quality). android_main only.
+RenderQualitySetting g_quality;
 
 // Scene framing (W7): recenter the splat on its robust centroid so it
 // straddles the world origin — which IS the virtual display plane (the
@@ -1719,6 +1722,7 @@ frame_loaded_scene(const std::string &path, const std::string &title, const std:
 		                    g_cam_rig, g_rig_vh.load(std::memory_order_relaxed), g_display_h_m,
 		                    g_nominal_z, in);
 	}
+	g_quality.newScene();
 	g_scene_loaded.store(true, std::memory_order_relaxed);
 	g_thumb.arm(thumb);
 }
@@ -1919,6 +1923,8 @@ build_viewer_state(float hud_w, float hud_h)
 		std::snprintf(depth, sizeof(depth), "%d%%", (int)(g_depth * 100.0f + 0.5f));
 		v.depth = depth;
 	}
+	v.quality = g_quality.label();
+	v.quality_detail = g_quality.detail(g_gs);
 	v.info = g_info_panel;
 	if (g_info_panel) {
 		char line[160];
@@ -2010,6 +2016,8 @@ handle_viewer_press(const gsbrowser::ViewerPress &p)
 	case gsbrowser::ViewerAction::SeeThrough: break;  // not offered here
 	case gsbrowser::ViewerAction::DepthDown: adjust_depth(-0.1f); break;
 	case gsbrowser::ViewerAction::DepthUp: adjust_depth(+0.1f); break;
+	case gsbrowser::ViewerAction::QualityNext: g_quality.step(g_gs, +1); break;
+	case gsbrowser::ViewerAction::QualityPrev: g_quality.step(g_gs, -1); break;
 	case gsbrowser::ViewerAction::Hands: break;       // no hand tracking on this leg
 	case gsbrowser::ViewerAction::Info: g_info_panel = !g_info_panel; break;
 	}
@@ -2700,6 +2708,14 @@ render_frame()
 		log_xr_result("xrEndFrame", res);
 		return false;
 	}
+	// Auto render quality: measure this frame, unless a load, or the Library over the
+	// scene, decides the frame rate.
+	if (g_loads.Busy() || gsbrowser::showing()) {
+		g_quality.hold();
+	} else if (rendered) {
+		std::string line;
+		if (g_quality.frame(g_gs, (double)frame_state.predictedDisplayPeriod / 1.0e6, line)) LOGI("%s", line.c_str());
+	}
 	// The Library's picture of a just-opened user scene, once it has settled: two views
 	// offscreen, opaque, with the backdrop on the display rig.
 	if (g_scene_loaded.load(std::memory_order_relaxed)) {
@@ -2708,6 +2724,8 @@ render_frame()
 			std::memcpy(model.m, g_thumb_model, sizeof(model.m));
 			g_gs.setBackdrop(t.displayRig && g_viewpoints.wall);
 			g_gs.setBackdropStrength(t.displayRig && g_viewpoints.wall ? 1.0f : 0.0f);
+			const float scale = g_gs.renderScaleOverride();  // Auto's scale is the screen's, not the picture's
+			if (scale > 0.0f) g_gs.setRenderScaleOverride(1.0f);
 			g_gs.beginFrame();
 			for (uint32_t v = 0; v < 2; v++) {
 				Mat4 view{};
@@ -2718,6 +2736,7 @@ render_frame()
 				               t.views[v].clipFar, /*clipFadeFrac=*/0.15f);
 			}
 			g_gs.endFrame();
+			g_gs.setRenderScaleOverride(scale);
 		});
 	}
 
@@ -2729,10 +2748,10 @@ render_frame()
 		last = now;
 		g_avg_frame_ms = (float)ms;
 		LOGI("frame %llu  ~%.1f ms/frame (%.1f fps) | PHASE wait=%.1f setup=%.1f render=%.1f end=%.1f ms | "
-		     "predDisplayPeriod=%.1f ms",
+		     "predDisplayPeriod=%.1f ms | quality=%s scale=%.2f",
 		     (unsigned long long)g_frame_count,
 		     ms, ms > 0.0 ? 1000.0 / ms : 0.0, pf_wait, pf_setup, pf_render, pf_end,
-		     (double)frame_state.predictedDisplayPeriod / 1.0e6);
+		     (double)frame_state.predictedDisplayPeriod / 1.0e6, g_quality.label(), g_gs.lastRenderScale());
 	}
 	return true;
 }
@@ -2803,6 +2822,8 @@ handle_cmd(struct android_app *app, int32_t cmd)
 			    create_reference_space() &&
 			    gs_init();
 			if (ok) {
+				LOGI("%s", g_quality.init(g_gs, app->activity->internalDataPath != nullptr
+				                                    ? app->activity->internalDataPath : "").c_str());
 				// The Library and the viewer chrome (non-fatal: without them the
 				// scene shows with its gestures alone and Open is the system
 				// picker). Made before the first load so the load-time fit frames
@@ -2857,6 +2878,9 @@ handle_cmd(struct android_app *app, int32_t cmd)
 			}
 			LOGI(ok ? "Bring-up complete." : "Bring-up failed; see logs.");
 		}
+		break;
+	case APP_CMD_RESUME:
+		g_quality.hold();  // the first frames back say nothing about the render cost
 		break;
 	case APP_CMD_TERM_WINDOW:
 		// Stop polling a window that is going away.

@@ -194,6 +194,7 @@ add_library(gausssplat_vk_android SHARED
     ${GS_COMMON}/gs_adreno_renderer.cpp
     ${GS_COMMON}/gs_perf_knobs.cpp
     ${GS_COMMON}/gs_render_quality.cpp
+    ${GS_COMMON}/gs_adaptive_scale.cpp
     ${GS_COMMON}/gs_scene_loader.cpp
     ${GS_COMMON}/gs_scene_prepare.cpp
     ${GS_COMMON}/gs_load_queue.cpp

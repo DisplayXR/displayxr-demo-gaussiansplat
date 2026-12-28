@@ -753,8 +753,22 @@ nothing. The choice is remembered per user in `viewer.txt`
 overrides it for one launch, and `DXR_GS_SCALE` (below), when set, wins over
 the level. The renderer logs `render scale <s> (<level>, view WxH -> wxh)`
 whenever the scale actually changes. Logic and persistence:
-`3dgs_common/gs_render_quality.{h,cpp}` (Android does not use it and keeps its
-own default).
+`3dgs_common/gs_render_quality.{h,cpp}`.
+
+**On Android** the choice is in the viewer's **More** sheet (**Render quality**)
+and has a fourth value, **Auto**, which is the default. Auto starts at full size.
+When frames are being missed it lowers the scale of each view, in steps of 0.05
+and never below 0.5, until they arrive in time. When everything has been on time
+for a few seconds it tries a higher scale, and goes back if that one misses
+frames; each failed try doubles the wait before the next, up to a minute. A new
+scene keeps the scale and starts the wait over. It does not measure while a scene
+loads, while the Library covers it, or in the first second after the app comes
+back. The sheet shows the scale while it is below full size (`Auto · 70%`), and
+logcat has one `AUTOSCALE scale=... (was ...)` line per change. The choice is
+remembered in the app's own `viewer.txt`. `adb shell setprop debug.dxr.gs.quality
+auto|full|balanced|performance` overrides it at launch while the property is set,
+and `debug.dxr.gs.scale` still wins over everything. Rules:
+`3dgs_common/gs_adaptive_scale.{h,cpp}`.
 
 On **Android** each one also falls back to its historical `debug.dxr.gs.*`
 system property when the environment variable is unset, so
@@ -769,9 +783,9 @@ change the image are off until you ask for them.
 |---|---|---|---|
 | `DXR_GS_EXTENT` | `opacity` | no | Quad/tile extent is `sqrt(2·λ·ln(255·opacity))`, clamped to the historical 3σ — the radius beyond which the fragment shader's own `alpha < 1/255` test discards everything. Set to `3sigma` to restore the old formula. Bites on faint splats (`opacity < 0.353`); a dense opaque scene clamps to 3σ and is unaffected. |
 | `DXR_GS_INVISIBLE_CULL` | `1` | no | Drop gaussians whose effective opacity is below `1/255`. `alpha ≤ opacity` at every pixel, so these can never pass the fragment test. `0` disables. |
-| `DXR_GS_QUALITY` | remembered level, else `full` | **yes** | The [render quality](#render-quality) for this launch (`full`, `balanced`, `performance`); not remembered. |
+| `DXR_GS_QUALITY` | remembered level, else `full` | **yes** | The [render quality](#render-quality) for this launch (`full`, `balanced`, `performance`, and on Android `auto`, its default); not remembered. Android property: `debug.dxr.gs.quality`. |
 | `DXR_GS_QUALITY_CYCLE_S` | unset | **yes** | Measurement aid: step to the next render quality every N seconds and log `Render quality cycle: <level> averaged <fps> fps ...` for the level it leaves, so one run measures all three without a key press. |
-| `DXR_GS_SCALE` | `1.0` | **yes** | Render the whole pipeline at `scale ×` the eye viewport, then upscale-blit. Range `(0.05, 1.0]`. When set it wins over the render quality. Measured a *regression* on macOS/MoltenVK (the render pass still clears and stores the full-size attachment) — measure before trusting it on a new backend. |
+| `DXR_GS_SCALE` | `1.0` | **yes** | Render the whole pipeline at `scale ×` the eye viewport, then upscale-blit. Range `(0.05, 1.0]`. When set it wins over the render quality, Android's Auto included. Measured a *regression* on macOS/MoltenVK (the render pass still clears and stores the full-size attachment) — measure before trusting it on a new backend. |
 | `DXR_GS_KEEP` | `1.0` | **yes** | Load-time decimation: keep this fraction of gaussians, hash-selected so the thinning is spatially uniform regardless of file order. |
 | `DXR_GS_CULL_ALPHA` | `0` | **yes** | Load-time cull of gaussians below this opacity. Unlike `DXR_GS_INVISIBLE_CULL` this removes splats that *are* visible. |
 | `DXR_GS_MAX_RADIUS_FRAC` | `0` (off) | **yes** | Cap the on-screen splat radius at this fraction of the render height, to bound the overdraw of sky-sized mega-splats. |
