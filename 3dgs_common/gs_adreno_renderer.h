@@ -232,9 +232,19 @@ struct GsAdrenoRenderer {
     //! from its size. Read per renderEye, so a change shows on the next frame
     //! and re-creates nothing (renderImage_ is allocated at the full view size
     //! and the scaled corner of it is used). DXR_GS_SCALE / debug.dxr.gs.scale,
-    //! when set, wins. Default Full; Android never calls it.
+    //! when set, wins, then setRenderScaleOverride(). Default Full.
     void setRenderQuality(GsRenderQuality q) { quality_ = q; }
     GsRenderQuality renderQuality() const { return quality_; }
+    //! Render every view at this scale instead of the level's (Android's automatic
+    //! quality, gs_adaptive_scale.h). <= 0 = none, the default. DXR_GS_SCALE still wins.
+    void setRenderScaleOverride(float s) { scaleOverride_ = s; }
+    float renderScaleOverride() const { return scaleOverride_; }
+    //! DXR_GS_SCALE / debug.dxr.gs.scale is set: neither the level nor the override counts.
+    bool renderScaleForced() const { return knobs_.renderScaleSet; }
+    //! The GPU time of view 0 when it was last read (every 60 frames, never waited
+    //! for), and the scale that view rendered at. 0 = not known.
+    double lastGpuViewMs() const { return lastGpuViewMs_; }
+    float lastGpuViewScale() const { return lastGpuViewScale_; }
     //! The scale the last renderEye() rendered at (1 before the first).
     float lastRenderScale() const { return lastScale_; }
     uint32_t silhouetteCoverageWidth() const { return coverageW_; }
@@ -283,11 +293,12 @@ private:
     float renderScale_ = 1.0f;
     float keepFrac_ = 1.0f;     // load-time decimation (1.0 = keep all)
     GsRenderQuality quality_ = GsRenderQuality::Full;  // see setRenderQuality
+    float scaleOverride_ = 0.0f;  // see setRenderScaleOverride; <= 0 = none
     float lastScale_ = 1.0f;    // the scale the last view rendered at
     float loggedScale_ = -1.0f; // the scale last logged (a line per real change)
     GsRenderQuality loggedQuality_ = GsRenderQuality::Full;
     //! The scale a view of this size renders at: DXR_GS_SCALE when set, else
-    //! the quality level's. Logs one line when it moves.
+    //! the override, else the quality level's. Logs one line when it moves.
     float resolveRenderScale(uint32_t viewW, uint32_t viewH);
 
     // Resolved DXR_GS_* levers (gs_perf_knobs.h). Read once in init(); the
@@ -337,6 +348,9 @@ private:
     VkQueryPool tsPool_[kMaxRing] = {};  // per-slot, view 0 timed (read when the slot's fence signals)
     bool tsWritten_[kMaxRing] = {};      // slot's pool holds a complete view-0 record
     uint32_t tsRw_[kMaxRing] = {}, tsRh_[kMaxRing] = {};
+    float tsScale_[kMaxRing] = {};       // the render scale of that view 0
+    double lastGpuViewMs_ = 0.0;         // see lastGpuViewMs()
+    float lastGpuViewScale_ = 0.0f;
     float timestampPeriod_ = 0.0f;
     uint32_t tsValidBits_ = 0;
     uint64_t frameCounter_ = 0;  // EYES rendered (DXR_GS_DUMP_FRAME counts eyes)
