@@ -241,6 +241,18 @@ struct GsAdrenoRenderer {
     float renderScaleOverride() const { return scaleOverride_; }
     //! DXR_GS_SCALE / debug.dxr.gs.scale is set: neither the level nor the override counts.
     bool renderScaleForced() const { return knobs_.renderScaleSet; }
+    //! Cap a splat's on-screen radius at this fraction of the render height, from the
+    //! next view on. <= 0 = no cap, the default. An explicit DXR_GS_MAX_RADIUS_FRAC
+    //! (0 included) wins.
+    void setMaxRadiusFracOverride(float f) { maxRadiusOverride_ = f; }
+    float maxRadiusFracOverride() const { return maxRadiusOverride_; }
+    bool maxRadiusFracForced() const { return knobs_.maxRadiusFracSet; }
+    //! The cap in force (0 = none).
+    float maxRadiusFrac() const
+    {
+        if (knobs_.maxRadiusFracSet) return knobs_.maxRadiusFrac;
+        return maxRadiusOverride_ > 0.0f ? maxRadiusOverride_ : 0.0f;
+    }
     //! The GPU time of view 0 when it was last read (every 60 frames, never waited
     //! for), and the scale that view rendered at. 0 = not known.
     double lastGpuViewMs() const { return lastGpuViewMs_; }
@@ -294,6 +306,7 @@ private:
     float keepFrac_ = 1.0f;     // load-time decimation (1.0 = keep all)
     GsRenderQuality quality_ = GsRenderQuality::Full;  // see setRenderQuality
     float scaleOverride_ = 0.0f;  // see setRenderScaleOverride; <= 0 = none
+    float maxRadiusOverride_ = 0.0f;  // see setMaxRadiusFracOverride
     float lastScale_ = 1.0f;    // the scale the last view rendered at
     float loggedScale_ = -1.0f; // the scale last logged (a line per real change)
     GsRenderQuality loggedQuality_ = GsRenderQuality::Full;

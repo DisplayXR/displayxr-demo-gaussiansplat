@@ -3,7 +3,7 @@
 /*!
  * @file
  * @brief  Automatic render scale: lowers the scale each view renders at until the
- *         frames arrive in time, and carefully tries to raise it again.
+ *         frames arrive in time (then caps the splat size), and carefully tries to raise it again.
  *
  * Fed once per rendered frame with the time, the display period and, when known,
  * the GPU time of one view. The answer, scale(), is a multiple of 0.05 in [0.5, 1].
@@ -15,6 +15,12 @@
  *
  * Lowering. Two missing windows in a row lower the scale. The cost is taken as
  * proportional to scale squared, so a large miss takes a large step.
+ *
+ * The cap. Where a few very large splats are the cost, fewer pixels are not enough.
+ * Two more missing windows AT the floor turn on capped(): the caller then limits how
+ * large one splat may be drawn (kSplatCap). It is one more step below the floor scale,
+ * so it is only ever on there, and the first raise from it is "cap off, same scale",
+ * a trial like every other.
  *
  * Raising. Vsync hides how much time is left over, so a raise is a trial. After
  * `wait` seconds on target (4 at first) the scale goes one step up; if frames are
@@ -41,7 +47,10 @@ public:
         float gpuScale = 0.0f;   //!< the scale that GPU time was measured at
     };
 
-    //! Once per rendered frame. True when scale() changed.
+    //! The cap that goes with capped(): a splat's radius, as a fraction of the view height.
+    static constexpr float kSplatCap = 0.10f;
+
+    //! Once per rendered frame. True when scale() or capped() changed.
     bool frame(const Frame& f);
 
     //! Ignore everything until `nowS + forS`. Call it every frame while something
@@ -52,24 +61,36 @@ public:
     //! A new scene: keep the scale, measure afresh, try to raise soon.
     void reset();
 
-    float scale() const { return (float)idx_ / kStepsPerUnit; }
+    //! Start from a remembered state (then as reset()). A scale out of range is clamped.
+    void restore(float scale, bool capped);
+
+    //! False: never cap (the user fixed the cap by hand). Default true.
+    void allowCap(bool on);
+
+    float scale() const { return scaleOf(idx_); }
+    bool capped() const { return idx_ == kCapIdx; }
+    //! The last raise is still being tried out: not a state worth remembering.
+    bool onTrial() const { return trial_; }
     //! The scale before the last change, and the mean interval that caused it.
-    float previousScale() const { return (float)prevIdx_ / kStepsPerUnit; }
+    float previousScale() const { return scaleOf(prevIdx_); }
     double intervalMs() const { return intervalMs_; }
 
 private:
     static constexpr int kStepsPerUnit = 20;  // steps of 0.05
     static constexpr int kMaxIdx = 20;        // 1.0
-    static constexpr int kMinIdx = 10;        // 0.5
+    static constexpr int kFloorIdx = 10;      // 0.5
+    static constexpr int kCapIdx = 9;         // 0.5 and the cap
     static constexpr double kMinWaitS = 4.0;
     static constexpr double kMaxWaitS = 60.0;
 
+    static float scaleOf(int idx) { return (float)(idx < kFloorIdx ? kFloorIdx : idx) / kStepsPerUnit; }
     bool evaluate(double ratio, double seconds, const Frame& f);
     bool raise(const Frame& f);
     void raiseFailed();
     bool moveTo(int idx);
     void clearWindow();
 
+    bool capAllowed_ = true;
     int idx_ = kMaxIdx;
     int prevIdx_ = kMaxIdx;
     double intervalMs_ = 0.0;

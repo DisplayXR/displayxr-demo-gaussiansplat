@@ -50,9 +50,24 @@ void GsAdaptiveScale::reset()
     raised_ = false;
 }
 
+void GsAdaptiveScale::restore(float scale, bool capped)
+{
+    idx_ = std::clamp((int)std::lround(scale * kStepsPerUnit), kFloorIdx, kMaxIdx);
+    if (capped && capAllowed_ && idx_ == kFloorIdx) idx_ = kCapIdx;
+    prevIdx_ = idx_;
+    reset();
+}
+
+void GsAdaptiveScale::allowCap(bool on)
+{
+    capAllowed_ = on;
+    if (!on && idx_ == kCapIdx) idx_ = kFloorIdx;
+    if (!on && trialFrom_ == kCapIdx) trialFrom_ = kFloorIdx;
+}
+
 bool GsAdaptiveScale::moveTo(int idx)
 {
-    idx = std::clamp(idx, kMinIdx, kMaxIdx);
+    idx = std::clamp(idx, capAllowed_ ? kCapIdx : kFloorIdx, kMaxIdx);
     badWindows_ = 0;
     stableS_ = 0.0;
     if (idx == idx_) return false;
@@ -121,10 +136,11 @@ bool GsAdaptiveScale::evaluate(double ratio, double seconds, const Frame& f)
         if (++badWindows_ < 2) return false;
         if (raised_ && sinceRaiseS_ < kLateFailS) raiseFailed();
         raised_ = false;
+        if (idx_ <= kFloorIdx) return moveTo(kCapIdx);
         // Vsync rounds the interval up by up to a period, so take half of one off
         // before reading it as a cost.
         const double fit = std::min(1.0, 1.0 / std::sqrt(ratio - 0.5));
-        return moveTo(std::min(idx_ - 1, (int)std::floor(idx_ * fit + 1e-6)));
+        return moveTo(std::max(kFloorIdx, std::min(idx_ - 1, (int)std::floor(idx_ * fit + 1e-6))));
     }
     badWindows_ = 0;
     if (!onTarget) return false;
@@ -135,10 +151,12 @@ bool GsAdaptiveScale::evaluate(double ratio, double seconds, const Frame& f)
 bool GsAdaptiveScale::raise(const Frame& f)
 {
     if (idx_ >= kMaxIdx || stableS_ < waitS_) return false;
-    int to = std::min(kMaxIdx, idx_ + (coarse_ ? 2 : 1));
+    // From the cap: only take the cap off. (Its own cost is not known, so the GPU time
+    // then only has to say that there is room at all.)
+    int to = std::min(kMaxIdx, idx_ + (coarse_ && idx_ != kCapIdx ? 2 : 1));
     if (f.gpuViewMs > 0.0 && f.gpuScale > 0.0f && stableS_ < waitS_ + kGpuVetoMaxS) {
         auto fits = [&](int idx) {
-            const double k = (double)idx / kStepsPerUnit / f.gpuScale;
+            const double k = scaleOf(idx) / f.gpuScale;
             return 2.0 * f.gpuViewMs * k * k <= kGpuBudget * f.periodMs;
         };
         if (!fits(to)) to = idx_ + 1;
