@@ -7,7 +7,8 @@
 // produced. key = 65535 - depth16 so an ascending radix sort yields BACK-TO-
 // FRONT order (far gaussians first), which is what the "over" blend wants.
 // Culled gaussians (radii 0 / no magic) get the max key so they sort to the
-// end (and draw as degenerate quads). No prefix-sum / fragment expansion: the
+// end (and draw as degenerate quads), or keep their place when the order is
+// shared between views (KEY_ORDER_CULLED). No prefix-sum / fragment expansion: the
 // CPU already knows N, so this removes the GPU->CPU readback stall entirely.
 
 #version 450
@@ -40,8 +41,18 @@ layout (push_constant) uniform Constants {
     uint count;             // number of gaussians (N)
     float depthMin;
     float invDepthRange;    // 65535 / (depthMax - depthMin)
-    uint compact;           // 1 = count survivors + reserve 0xFFFF for culled
+    uint mode;              // KEY_* bits (kKey* in gs_adreno_renderer.cpp)
 };
+
+// Count survivors + reserve 0xFFFF for culled (DXR_GS_COMPACT).
+#define KEY_COMPACT 1u
+// Key a culled gaussian by its depth like any other (DXR_GS_SORT_ONCE). The
+// order is then a pure function of depth, not of what THIS view culled, so a
+// parallel view can draw with it: each view's own attr[] still collapses what
+// that view culled. Sorted last instead, a gaussian culled here but visible
+// there would be drawn over everything. Never set together with KEY_COMPACT,
+// which needs the culled ones at the end.
+#define KEY_ORDER_CULLED 2u
 
 layout (local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
@@ -53,7 +64,8 @@ void main() {
 
     payloads[i] = i;
 
-    if (attr[i].color_radii.w <= 0.0 || attr[i].magic != MAGIC) {
+    if ((mode & KEY_ORDER_CULLED) == 0u &&
+        (attr[i].color_radii.w <= 0.0 || attr[i].magic != MAGIC)) {
         keys[i] = 0xFFFFFFFFu;   // culled → sort last
         return;
     }
@@ -77,7 +89,7 @@ void main() {
     // atomicAdd gives the survivor COUNT, not an ordered slot — the ordering
     // still comes from the radix sort, and the survivors land in [0, count)
     // precisely because of the key reservation above.
-    if (compact != 0u) {
+    if ((mode & KEY_COMPACT) != 0u) {
         atomicAdd(instanceCount, 1u);
         uint depth16 = uint(clamp((attr[i].depth - depthMin) * invDepthRange, 0.0, 65534.0));
         keys[i] = 65534u - depth16;

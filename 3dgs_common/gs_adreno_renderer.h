@@ -17,6 +17,8 @@
  *      conic, SH colour, view depth and pixel radius.            (adreno_preprocess.comp)
  *   2. keygen + radix sort over N gaussians (NOT ~1.4M fragments) by view
  *      depth, far→near.                              (splat_keys.comp + hist/sort.comp)
+ *      With DXR_GS_SORT_ONCE (Android's default) the frame's first view does
+ *      this and the views parallel to it draw in the same order (gs_sort_share.h).
  *   3. draw one INSTANCED alpha-blended quad per gaussian in back-to-front
  *      order; the rasterizer + ROP composite in on-chip tile memory (GMEM).
  *                                                            (splat.vert/.frag)
@@ -51,6 +53,7 @@
 #include <vector>
 #include "gs_perf_knobs.h"
 #include "gs_render_quality.h"
+#include "gs_sort_share.h"
 #include "gs_vulkan_utils.h"
 #include "vk_frame_ring.h"  // displayxr-common (displayxr::rules) >= v2.28.0
 
@@ -254,7 +257,8 @@ struct GsAdrenoRenderer {
         return maxRadiusOverride_ > 0.0f ? maxRadiusOverride_ : 0.0f;
     }
     //! The GPU time of view 0 when it was last read (every 60 frames, never waited
-    //! for), and the scale that view rendered at. 0 = not known.
+    //! for), and the scale that view rendered at. 0 = not known. With one sort per
+    //! frame (DXR_GS_SORT_ONCE) view 0 is the one that sorts, so view 1 costs less.
     double lastGpuViewMs() const { return lastGpuViewMs_; }
     float lastGpuViewScale() const { return lastGpuViewScale_; }
     //! The scale the last renderEye() rendered at (1 before the first).
@@ -356,9 +360,25 @@ private:
     bool warnedSubmit_ = false;
     VkImage frameLastImage_ = VK_NULL_HANDLE;  // swapchain image the previous view wrote
 
+    // ── One depth sort per frame (DXR_GS_SORT_ONCE, gs_sort_share.h) ──
+    // The view that sorted last in the open frame, and whose sorted indices
+    // (valsEvenBuffer_[sortLeadSet_]) a later parallel view draws with. Only a
+    // view that sorts writes a set's keys/values, and it then becomes the lead,
+    // so the lead's order is never overwritten while it is the lead.
+    bool sortOnce_ = false;       // resolved in init()
+    bool sortLeadValid_ = false;  // reset by beginFrame()
+    uint32_t sortLeadSet_ = 0;
+    GsSortView sortLead_;
+    bool loggedSortShared_ = false;
+    bool loggedSortOwn_ = false;
+
     // ── GPU timestamp profiling (per-stage, logged every kTsLogPeriod eyes) ──
     static constexpr uint32_t kNumTimestamps = 6;  // top,preproc,keygen,radix,draw,blit
+    static constexpr uint32_t kTsViews = 2;        // views a pool has room for
     VkQueryPool tsPool_[kMaxRing] = {};  // per-slot, view 0 timed (read when the slot's fence signals)
+    bool tsView1On_ = false;             // time view 1 as well (Android, or DXR_GS_SORT_ONCE)
+    bool tsView1Written_[kMaxRing] = {};
+    bool tsView1Shared_[kMaxRing] = {};  // that view 1 drew with view 0's order
     bool tsWritten_[kMaxRing] = {};      // slot's pool holds a complete view-0 record
     uint32_t tsRw_[kMaxRing] = {}, tsRh_[kMaxRing] = {};
     float tsScale_[kMaxRing] = {};       // the render scale of that view 0
@@ -487,7 +507,8 @@ private:
     VkDescriptorSet dsHistOdd_[kMaxSets] = {};    // keysOdd→hist
     VkDescriptorSet dsSortEvenToOdd_[kMaxSets] = {};
     VkDescriptorSet dsSortOddToEven_[kMaxSets] = {};
-    VkDescriptorSet dsSplat_[kMaxSets] = {};
+    // [set whose attr[] is drawn][view set, in the same slot, whose sorted order is used]
+    VkDescriptorSet dsSplat_[kMaxSets][kViewSets] = {};
 
     // ── CPU-side scene data (auto-framing + depth-quant range) ──
     std::vector<float> posX_, posY_, posZ_;  // gaussian centers

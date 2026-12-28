@@ -144,6 +144,14 @@ between `DXR_GS_SCALE` and the level, and, when the floor scale is not enough,
 whenever something other than the splats decides the frame rate. Unit tests: `gs_render_quality_test`,
 `gs_adaptive_scale_test`, `gs_renderer_choice_test` (run in CI's Linux job).
 
+**One depth sort per frame** (`gs_sort_share.{h,cpp}`, `DXR_GS_SORT_ONCE` /
+`debug.dxr.gs.sortonce`; on for Android, off elsewhere): in `GsAdrenoRenderer` the
+frame's first view does keygen + radix and parallel views draw with its order;
+`gsCanShareSort` falls back to a sort per view. Preprocess and its culls stay per view, so
+the keys of a frame that may be shared come from depth alone, culled splats included
+(`KEY_ORDER_CULLED`): keyed last, a splat that only the first eye culls would be drawn
+over everything in the other. Unit test: `gs_sort_share_test` (CI's Linux job).
+
 ## Input handling
 
 Keyboard shortcuts are dispatched per leg: `windows/main.cpp::WindowProc` (`WM_KEYDOWN`), `macos/main.mm` (`MetalView keyDown:`), `linux/main.cpp::HandleWindowEvent`. The Library and the viewer chrome take input first (see below). A new shortcut also gets a row in the chrome's shortcuts sheet (`HelpRows` in `3dgs_common/browser/browser_hud.cpp`). The README documents the full list (WASD, M, F, Ctrl+Shift+3, Space, Tab, Esc, etc.).
