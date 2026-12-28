@@ -36,9 +36,10 @@ install them beside the binary.
 - **Dock:** 2D | 3D, auto-rotate (disabled on the camera rig: no turntable), reset,
   and **View: Object / Scene** when the loaded scene can take either rig. A right-edge
   rail in a landscape window, a bottom bar in a portrait one.
-- **More:** see-through (where the leg has it), the 3D depth stepper, ghost hands
+- **More:** see-through (where the leg has it), the 3D depth stepper, render quality (a
+  stepper, where the leg fills `ViewerState::quality`: Android), ghost hands
   (where the leg tracks hands), info, keyboard shortcuts (desktop).
-- **Chips:** a setting change (2D / 3D, auto-rotate, the rig, 3D depth, hands, leaving
+- **Chips:** a setting change (2D / 3D, auto-rotate, the rig, 3D depth, render quality, hands, leaving
   see-through, a reset) shows a short chip, derived from the `ViewerState` diff.
 
 In 3D the chrome fades after 4 s without input and the pointer brings it back; in 2D it

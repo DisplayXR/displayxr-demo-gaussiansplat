@@ -188,6 +188,10 @@ struct ViewerState {
 	bool see_through = false;
 	// 3D depth (- / =): "100 %"; empty: no depth row
 	std::string depth;
+	// Render quality: the choice in force ("Auto", "Full"); empty: no row. The detail is
+	// shown after it ("70%", the scale Auto picked) and changes without a chip.
+	std::string quality;
+	std::string quality_detail;
 	// Ghost hands (H), where the leg tracks hands
 	bool hands_available = false;
 	bool hands = false;
@@ -222,6 +226,8 @@ enum class ViewerAction {
 	SeeThrough,    // toggle the see-through background (Ctrl+T)
 	DepthDown,     // -
 	DepthUp,       // =
+	QualityNext,   // the next render quality
+	QualityPrev,   // the previous one
 	Hands,         // H
 	Info,          // toggle the info panel (Tab)
 	Viewpoint,     // option = the view picked from the dock's list
