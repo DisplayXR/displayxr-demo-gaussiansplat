@@ -2563,8 +2563,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_CLOSE:
-        if (g_xr && g_xr->session != XR_NULL_HANDLE && g_xr->sessionRunning) {
-            xrRequestExitSession(g_xr->session);
+        // Leave the closing to the session's own exit only while the render thread still
+        // reads its events. After a lost session (exitRequested) nobody does, and the
+        // window would never close.
+        if (g_xr && g_xr->session != XR_NULL_HANDLE && g_xr->sessionRunning && !g_xr->exitRequested &&
+            XR_SUCCEEDED(xrRequestExitSession(g_xr->session))) {
             return 0;
         }
         g_running.store(false);

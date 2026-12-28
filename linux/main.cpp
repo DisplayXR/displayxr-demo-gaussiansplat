@@ -2195,9 +2195,8 @@ static void HandleWindowEvent(AppXrSession& xr, const DxrWindowEvent& ev) {
                 // dropping the loop from under an in-flight frame. The hard
                 // stop is the fallback when there is no running session.
                 LOG_INFO("ESC/Q — exiting");
-                if (xr.session != XR_NULL_HANDLE && xr.sessionRunning) {
-                    xrRequestExitSession(xr.session);
-                } else {
+                if (xr.session == XR_NULL_HANDLE || !xr.sessionRunning ||
+                    XR_FAILED(xrRequestExitSession(xr.session))) {
                     g_running = false;
                 }
                 break;
