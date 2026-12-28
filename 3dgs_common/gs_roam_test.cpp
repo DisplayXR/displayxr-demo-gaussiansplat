@@ -306,6 +306,42 @@ int SelfTest() {
     CHECK(GsWalkGrid::Build(flat, b, 1.0f).FindSpot().enclosure < 0.1f);
     CHECK(!GsWalkGrid::Build({}, b, 1.0f).Valid() && !GsWalkGrid().FindSpot().valid);
 
+    // A home in metres, 8 x 10 with a ceiling at 2.6, and stray gaussians below its floor. It is
+    // smaller than the scenes taken for metres by their size.
+    {
+        std::vector<GsVertex> home;
+        Plate(home, 1, 0.0f, -5, 5, -4, 4);
+        Plate(home, 1, 2.6f, -5, 5, -4, 4);
+        Plate(home, 0, -4.0f, 0, 2.6f, -5, 5);
+        Plate(home, 0, 4.0f, 0, 2.6f, -5, 5);
+        Plate(home, 2, -5.0f, -4, 4, 0, 2.6f);
+        Plate(home, 2, 5.0f, -4, 4, 0, 2.6f);
+        Plate(home, 1, -1.9f, -1, 1, -1, 1);
+        GsSceneCamera cam;
+        const auto w = GsMeasureWalk(home, cam, GsSceneMeasurements());
+        CHECK(w && w->grid.CeilingShare() > 0.8f);
+        CHECK(w && std::fabs(w->grid.EyeHeight() - 1.6f) < 1e-4f && std::fabs(w->spot.eye[1] - 1.6f) < 0.25f);
+        CHECK(w && std::fabs(w->spot.eye[0]) < 4.0f && std::fabs(w->spot.eye[2]) < 5.0f);
+
+        // The file's own camera, in OpenCV's axes: at (2, 1.4, 3), looking along -x.
+        cam.present = cam.hasRest = cam.authored = true;
+        cam.convention = "opencv";
+        cam.restPosition[0] = 2.0f; cam.restPosition[1] = -1.4f; cam.restPosition[2] = -3.0f;
+        cam.restRotation[1] = -std::sqrt(0.5f); cam.restRotation[3] = std::sqrt(0.5f);
+        const auto o = GsMeasureWalk(home, cam, GsSceneMeasurements());
+        CHECK(o && std::fabs(o->spot.eye[0] - 2.0f) < 1e-3f && std::fabs(o->spot.eye[2] - 3.0f) < 1e-3f);
+        CHECK(o && std::fabs(std::sin(o->spot.yaw) - 1.0f) < 1e-3f);
+        // One that hangs above the house is not a place to stand.
+        cam.restPosition[1] = -12.0f;
+        const auto h = GsMeasureWalk(home, cam, GsSceneMeasurements());
+        CHECK(h && h->spot.eye[1] < 2.0f && w && std::fabs(h->spot.eye[0] - w->spot.eye[0]) < 1e-3f);
+
+        // The same size without a ceiling is an object.
+        std::vector<GsVertex> tray(home.begin(), home.begin() + (ptrdiff_t)(home.size() / 8));
+        const auto t = GsMeasureWalk(tray, GsSceneCamera(), GsSceneMeasurements());
+        CHECK(!t || t->grid.EyeHeight() < 0.5f);
+    }
+
     std::printf(g_failed ? "gs_roam_test: %d failed\n" : "gs_roam_test: all passed\n", g_failed);
     return g_failed ? 1 : 0;
 }

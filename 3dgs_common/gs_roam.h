@@ -36,6 +36,8 @@ constexpr float kGsRoamEyeM = 1.6f;           //!< a standing eye, metres
 //! object this wide is taken for one. Below it the eye height is a share of the object's size.
 constexpr float kGsRoamMetricSize = 15.0f;
 constexpr float kGsRoamEyeShare = 0.025f;
+//! A smaller scene is a home in metres when this much of it has a ceiling at the height of one.
+constexpr float kGsRoamIndoorShare = 0.35f;
 //! Voxels per eye height: fine enough for a doorway where the memory allows, else coarser.
 constexpr float kGsRoamVoxelsPerEye = 8.0f;
 constexpr float kGsRoamFineVoxelsPerEye = 20.0f;
@@ -70,6 +72,14 @@ public:
     };
     //! The place to stand: on the largest connected ground, in the open, with the most around it.
     Spot  FindSpot() const;
+    //! Rooms: less ground and less distance to the walls will do.
+    void  SetIndoor(bool indoor) { indoor_ = indoor; }
+    //! Share of the main object's columns with a free height between two surfaces of a room
+    //! in metres: 2 to 4.5 units.
+    float CeilingShare() const;
+    //! The place of a camera that stands in the scene: free, with ground a few steps below it.
+    //! `forward`: where it looks. Not valid when it hangs above the scene or outside it.
+    Spot  SpotAt(const float eye[3], const float forward[3]) const;
     //! The same space in cells `by` times larger, solid where any of the small ones is.
     GsWalkGrid Coarser(int by) const;
 
@@ -81,6 +91,8 @@ private:
     }
     float min_[3] = {0, 0, 0};
     float object_[2] = {0, 0};  //!< the main object, x and z
+    float objectHalf_[2] = {0, 0};
+    bool  indoor_ = false;
     int   n_[3] = {0, 0, 0};
     float res_ = 0.0f, eye_ = 0.0f;
     std::vector<uint64_t> bits_;

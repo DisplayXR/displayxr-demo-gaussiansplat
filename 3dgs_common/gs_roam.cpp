@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 #include "gs_camera_rig.h"
 #include "gs_comfort.h"
@@ -26,6 +27,7 @@ constexpr float kMaxSlope = 1.0f;      // rise over run a walker climbs: 45 degr
 constexpr float kRise = 2.5f;          // the most the ground lifts the eye, eye heights a second
 constexpr float kHead = 1.15f;         // free height a walker needs
 constexpr float kBodyRadius = 0.125f;  // 0.2 m
+constexpr float kRoomLow = 2.0f, kRoomHigh = 4.5f;  // floor to ceiling, metres
 constexpr float kGravity = 9.81f;      // metres a second squared
 constexpr float kFocusM = 2.0f;        // the display's plane, 0.5 dioptres; it never moves with the view
 constexpr float kNearIpd = 0.5f;       // in front of the display, at most this share of the eyes' distance
@@ -39,7 +41,8 @@ GsWalkGrid GsWalkGrid::Build(const std::vector<GsVertex>& vertices, const GsFitB
     g.eye_ = eyeHeight > 0.0f ? eyeHeight : size >= kGsRoamMetricSize ? kGsRoamEyeM : size * kGsRoamEyeShare;
     const float coarse = g.eye_ / kGsRoamVoxelsPerEye;
     // At most 640 coarse cells across, around the object's middle.
-    const float half = std::min(0.5f * size * kReachOfObject, 320.0f * coarse);
+    // A home's main part can be one room of it, so not less than 8 eye heights to each side.
+    const float half = std::min(std::max(0.5f * size * kReachOfObject, eyeHeight == kGsRoamEyeM ? 8.0f * g.eye_ : 0.0f), 320.0f * coarse);
     // The ground is often below the main object (a statue on a square); trees and towers above.
     const float below = 0.5f * b.extent[1] + 4.0f * g.eye_, above = 0.5f * b.extent[1] + 4.0f * g.eye_;
     const float lo[3] = {b.center[0] - half, b.center[1] - below, b.center[2] - half};
@@ -52,6 +55,8 @@ GsWalkGrid GsWalkGrid::Build(const std::vector<GsVertex>& vertices, const GsFitB
     }
     g.object_[0] = b.center[0];
     g.object_[1] = b.center[2];
+    g.objectHalf_[0] = 0.5f * b.extent[0];
+    g.objectHalf_[1] = 0.5f * b.extent[2];
     const size_t cells = (size_t)g.n_[0] * (size_t)g.n_[1] * (size_t)g.n_[2];
     std::vector<uint8_t> cover(cells, 0);
     const float inv = 1.0f / g.res_;
@@ -137,7 +142,8 @@ GsWalkGrid GsWalkGrid::Coarser(int by) const {
     g.eye_ = eye_;
     g.res_ = res_ * (float)by;
     for (int k = 0; k < 3; k++) { g.min_[k] = min_[k]; g.n_[k] = (n_[k] + by - 1) / by; }
-    for (int k = 0; k < 2; k++) g.object_[k] = object_[k];
+    for (int k = 0; k < 2; k++) { g.object_[k] = object_[k]; g.objectHalf_[k] = objectHalf_[k]; }
+    g.indoor_ = indoor_;
     g.bits_.assign(((size_t)g.n_[0] * (size_t)g.n_[1] * (size_t)g.n_[2] + 63) / 64, 0);
     size_t i = 0;
     for (int z = 0; z < n_[2]; z++) {
@@ -163,6 +169,48 @@ GsWalkGrid GsWalkGrid::Coarser(int by) const {
     return g;
 }
 
+float GsWalkGrid::CeilingShare() const {
+    if (!Valid()) return 0.0f;
+    const int lo = (int)std::ceil(kRoomLow / res_), hi = (int)(kRoomHigh / res_);
+    int rooms = 0, all = 0;
+    for (int z = 0; z < n_[2]; z += 2) {
+        if (std::fabs(min_[2] + ((float)z + 0.5f) * res_ - object_[1]) > objectHalf_[1]) continue;
+        for (int x = 0; x < n_[0]; x += 2) {
+            if (std::fabs(min_[0] + ((float)x + 0.5f) * res_ - object_[0]) > objectHalf_[0]) continue;
+            int last = -1;
+            bool any = false, room = false;
+            for (int y = 0; y < n_[1]; y++) {
+                if (!At(x, y, z)) continue;
+                const int gap = y - last - 1;
+                room = room || (last >= 0 && gap >= lo && gap <= hi);
+                last = y;
+                any = true;
+            }
+            all += any;
+            rooms += room;
+        }
+    }
+    return all ? (float)rooms / (float)all : 0.0f;
+}
+
+GsWalkGrid::Spot GsWalkGrid::SpotAt(const float eye[3], const float forward[3]) const {
+    Spot s;
+    if (!Valid() || Solid(eye[0], eye[1], eye[2])) return s;
+    float ground;
+    if (!FloorBelow(eye[0], eye[1], eye[2], 2.0f * eye_, ground)) return s;
+    for (int k = 0; k < 8; k++) {  // room for the body, from the knees to the head
+        const float a = 0.25f * kPi * (float)k, r = kBodyRadius * eye_;
+        for (float h = kLow; h <= kHead; h += 0.1f)
+            if (Solid(eye[0] + r * std::cos(a), ground + h * eye_, eye[2] + r * std::sin(a))) return s;
+    }
+    s.valid = true;
+    s.eye[0] = eye[0];
+    s.eye[1] = ground + eye_;
+    s.eye[2] = eye[2];
+    s.yaw = std::atan2(-forward[0], -forward[2]);
+    return s;
+}
+
 GsWalkGrid::Spot GsWalkGrid::FindSpot() const {
     Spot best;
     if (!Valid()) return best;
@@ -177,6 +225,28 @@ GsWalkGrid::Spot GsWalkGrid::FindSpot() const {
     const int head = (int)std::ceil(kHead * eye_ / res_);
     const int step = std::max(1, (int)(kStep * eye_ / res_));
     std::vector<int> floor((size_t)W * (size_t)D, -1);
+    // Indoors there are stray gaussians under the floor. The floor is the height that has the
+    // most ceilings over it; with two storeys, the larger one.
+    int level = -1;
+    if (indoor_) {
+        const int lo = (int)std::ceil(kRoomLow / res_), hi = (int)(kRoomHigh / res_);
+        std::vector<int> votes((size_t)n_[1] + 2, 0);
+        for (int z = 0; z < n_[2]; z++) {
+            for (int x = 0; x < n_[0]; x++) {
+                int last = -1;
+                for (int y = 0; y < n_[1]; y++) {
+                    if (!At(x, y, z)) continue;
+                    if (last >= 0 && y - last - 1 >= lo && y - last - 1 <= hi) votes[(size_t)last + 1]++;
+                    last = y;
+                }
+            }
+        }
+        int most = 0;
+        for (int y = 1; y <= n_[1]; y++) {
+            const int v = votes[(size_t)y - 1] + votes[(size_t)y] + votes[(size_t)y + 1];
+            if (v > most) { most = v; level = y; }
+        }
+    }
     for (int z = 0; z < D; z++) {
         for (int x = 0; x < W; x++) {
             int free = 0, found = -1;
@@ -184,7 +254,7 @@ GsWalkGrid::Spot GsWalkGrid::FindSpot() const {
                 bool s = false;
                 for (int k = 0; k < c * c && !s; k++) s = At(x * c + k % c, y, z * c + k / c);
                 if (s) {
-                    if (free >= head) found = y + 1;
+                    if (free >= head && (level < 0 || std::abs(y + 1 - level) <= std::max(1, step / 2))) found = y + 1;
                     free = 0;
                 } else {
                     free++;
@@ -221,7 +291,7 @@ GsWalkGrid::Spot GsWalkGrid::FindSpot() const {
     const int big = (int)(std::max_element(count.begin(), count.end()) - count.begin());
     const float cellEyes = (float)c * res_ / eye_;
     best.area = (float)count[(size_t)big] * cellEyes * cellEyes;
-    if (best.area < 64.0f) return best;  // under 8 x 8 eye heights: nowhere to go
+    if (best.area < (indoor_ ? 4.0f : 64.0f)) return best;  // outdoors under 8 x 8 eye heights: nowhere to go
 
     const int every = std::max(1, (int)(0.75f / cellEyes));
     constexpr int kRays = 24;
@@ -245,7 +315,7 @@ GsWalkGrid::Spot GsWalkGrid::FindSpot() const {
                 if (d[k] < reach) hits++;
                 open += d[k] / reach;
             }
-            if (nearest < 1.5f * eye_) continue;
+            if (nearest < (indoor_ ? 0.5f : 1.5f) * eye_) continue;
             // Ground that can be seen as ground: not between plants or rocks that reach up
             // towards the eye.
             int clear = 0;
@@ -292,15 +362,34 @@ std::shared_ptr<const GsWalkScene> GsMeasureWalk(const std::vector<GsVertex>& ve
                                                  const GsSceneMeasurements& measurements) {
     const GsFitBounds b = GsResolveFitBounds(vertices.data(), vertices.size(), 64u);
     const GsPhotoLiftSignature sig = GsDetectPhotoLift(measurements, b);
-    if (GsSelectRigKind(camera, GsRigFlags(), nullptr, &sig) == GsRigKind::Camera) return nullptr;
+    // A camera someone placed in a scan is a place to walk from, not a photo.
+    if (!camera.authored && GsSelectRigKind(camera, GsRigFlags(), nullptr, &sig) == GsRigKind::Camera) return nullptr;
     auto w = std::make_shared<GsWalkScene>();
-    w->grid = GsWalkGrid::Build(vertices, b);
-    w->spot = w->grid.FindSpot();
+    const float size = std::max(b.extent[0], b.extent[2]);
+    if (size > 3.0f && size < kGsRoamMetricSize) {
+        w->grid = GsWalkGrid::Build(vertices, b, kGsRoamEyeM);
+        const float rooms = w->grid.CeilingShare();
+        printf("Roam: ceilings over %.0f %% of the scene\n", 100.0f * rooms);
+        w->grid.SetIndoor(rooms >= kGsRoamIndoorShare);
+        if (rooms >= kGsRoamIndoorShare) w->spot = w->grid.FindSpot();
+    }
+    if (!w->spot.valid) {
+        w->grid = GsWalkGrid::Build(vertices, b);
+        w->spot = w->grid.FindSpot();
+    }
     const float share = std::max(b.extent[0], b.extent[2]) * kGsRoamEyeShare;
     if (!w->spot.valid && share > w->grid.EyeHeight()) {
         // Not in metres after all, or a landscape with no ground for someone that small.
         w->grid = GsWalkGrid::Build(vertices, b, share);
         w->spot = w->grid.FindSpot();
+    }
+    if (camera.present && camera.hasRest) {
+        float at[3], q[4];
+        GsCameraRestPoseRub(camera, at, q);
+        const float look[3] = {-2.0f * (q[0] * q[2] + q[3] * q[1]), -2.0f * (q[1] * q[2] - q[3] * q[0]),
+                               -1.0f + 2.0f * (q[0] * q[0] + q[1] * q[1])};
+        const GsWalkGrid::Spot own = w->grid.SpotAt(at, look);
+        if (own.valid) { w->spot = own; return w; }  // as the author left it, facing included
     }
     if (!w->spot.valid) return nullptr;
     // Forward has to lead somewhere: turn to the nearest direction with three eye heights to walk.
