@@ -57,6 +57,7 @@
 #include "sample_splats.h"        // gsbrowser::SampleOpenYawRad — a sample's opening turn
 #include "gs_capture_info.h"      // a photo-lifted scene's capture camera, for the Info panel
 #include "splat_safe_area.h"      // gsdemo::SafeArea — the display-rig fit runs clear of the chrome
+#include "tile_clamp.h"       // gsdemo::ClampTileToAtlas: a window larger than the display
 #include "mode_keys.h"            // dxr::ResolveModeKey — Ctrl+Shift+3 / +2 / +1
 
 // The Linux window (displayxr::linux_window) — before the OpenXR platform
@@ -3476,6 +3477,7 @@ int main(int argc, char** argv) {
                 uint32_t renderH = (uint32_t)((double)g_windowH * scaleY);
                 if (renderW == 0) renderW = 1;
                 if (renderH == 0) renderH = 1;
+                gsdemo::ClampTileToAtlas(renderW, renderH, tileColumns, tileRows, xr.swapchain.width, xr.swapchain.height);
 
                 uint32_t imageIndex;
                 if (AcquireSwapchainImage(xr, imageIndex)) {
