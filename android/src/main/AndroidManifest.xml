@@ -82,12 +82,12 @@
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
 
     <!--
-        Long XR sessions don't generate user-input events; without
-        WAKE_LOCK the screen dims/sleeps and the session pauses.
-        FLAG_KEEP_SCREEN_ON would also work but requires the Activity
-        to set it programmatically — for a NativeActivity, easier to
-        request the permission and let the runtime keep the wake
-        lock for its session duration.
+        The screen is kept on by FLAG_KEEP_SCREEN_ON, which MainActivity sets
+        on its window in onCreate: watching a scene generates no input events,
+        so without it the display dims and sleeps and the session pauses.
+        Nothing in this app takes a wake lock, and the runtime does not hold
+        one for it; the flag needs no permission. WAKE_LOCK stays declared
+        only so the permission set does not change.
     -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
