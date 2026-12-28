@@ -14,12 +14,9 @@ constexpr double kWindowMs = 500.0;     // a slow device closes a window on time
 constexpr int kWindowMinFrames = 6;     // ...with at least this many frames
 constexpr int kSettleFrames = 4;
 constexpr double kOutlier = 4.0;        // x the period
-constexpr double kOnTarget = 1.06;      // x the period
 constexpr double kMissing = 1.12;       // x the period
 constexpr double kTrialS = 2.0;         // probation after a raise
 constexpr double kLateFailS = 60.0;     // a miss this soon after a raise counts against it
-constexpr double kGpuBudget = 0.70;     // of the period, for both views
-constexpr double kGpuVetoMaxS = 60.0;
 
 }  // namespace
 
@@ -110,29 +107,28 @@ bool GsAdaptiveScale::frame(const Frame& f)
     intervalMs_ = sumMs_ / frames_;
     sumMs_ = 0.0;
     frames_ = 0;
-    return evaluate(intervalMs_ / f.periodMs, seconds, f);
+    return evaluate(intervalMs_ / f.periodMs, seconds);
 }
 
-bool GsAdaptiveScale::evaluate(double ratio, double seconds, const Frame& f)
+bool GsAdaptiveScale::evaluate(double ratio, double seconds)
 {
     sinceRaiseS_ += seconds;
-    const bool onTarget = ratio <= kOnTarget;
     const bool missing = ratio > kMissing;
 
     if (trial_) {
-        // On probation: one missing window, or two that are merely off target, end it.
-        badWindows_ = onTarget ? 0 : badWindows_ + 1;
-        if (missing || badWindows_ >= 2) {
+        // On probation: one missing window ends it.
+        if (missing) {
             raiseFailed();
             return moveTo(trialFrom_);
         }
         trialS_ += seconds;
-        if (trialS_ >= kTrialS && onTarget) trial_ = false;
-        if (onTarget) stableS_ += seconds;
+        if (trialS_ >= kTrialS) trial_ = false;
+        stableS_ += seconds;
         return false;
     }
 
     if (missing) {
+        stableS_ = 0.0;
         if (++badWindows_ < 2) return false;
         if (raised_ && sinceRaiseS_ < kLateFailS) raiseFailed();
         raised_ = false;
@@ -143,25 +139,15 @@ bool GsAdaptiveScale::evaluate(double ratio, double seconds, const Frame& f)
         return moveTo(std::max(kFloorIdx, std::min(idx_ - 1, (int)std::floor(idx_ * fit + 1e-6))));
     }
     badWindows_ = 0;
-    if (!onTarget) return false;
     stableS_ += seconds;
-    return raise(f);
+    return raise();
 }
 
-bool GsAdaptiveScale::raise(const Frame& f)
+bool GsAdaptiveScale::raise()
 {
     if (idx_ >= kMaxIdx || stableS_ < waitS_) return false;
-    // From the cap: only take the cap off. (Its own cost is not known, so the GPU time
-    // then only has to say that there is room at all.)
-    int to = std::min(kMaxIdx, idx_ + (coarse_ && idx_ != kCapIdx ? 2 : 1));
-    if (f.gpuViewMs > 0.0 && f.gpuScale > 0.0f && stableS_ < waitS_ + kGpuVetoMaxS) {
-        auto fits = [&](int idx) {
-            const double k = scaleOf(idx) / f.gpuScale;
-            return 2.0 * f.gpuViewMs * k * k <= kGpuBudget * f.periodMs;
-        };
-        if (!fits(to)) to = idx_ + 1;
-        if (!fits(to)) return false;
-    }
+    // From the cap: only take the cap off.
+    const int to = std::min(kMaxIdx, idx_ + (coarse_ && idx_ != kCapIdx ? 2 : 1));
     if (raised_) {  // the raise before this one held
         waitS_ = std::max(kMinWaitS, waitS_ * 0.5);
         if (waitS_ <= kMinWaitS) coarse_ = true;

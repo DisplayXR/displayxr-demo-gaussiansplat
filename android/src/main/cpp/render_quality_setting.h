@@ -90,8 +90,6 @@ public:
 		GsAdaptiveScale::Frame f;
 		f.nowS = nowS();
 		f.periodMs = periodMs;
-		f.gpuViewMs = gs.lastGpuViewMs();
-		f.gpuScale = gs.lastGpuViewScale();
 		// No frames for a while: the app was in the background.
 		if (lastS_ >= 0.0 && f.nowS - lastS_ > 2.0) ctl_.pause(f.nowS);
 		lastS_ = f.nowS;
@@ -100,8 +98,8 @@ public:
 		if (!changed) return false;
 		push(gs);
 		char gpu[48] = "unknown";
-		if (f.gpuViewMs > 0.0)
-			std::snprintf(gpu, sizeof(gpu), "%.1f ms/view at %.2f", f.gpuViewMs, f.gpuScale);
+		if (gs.lastGpuViewMs() > 0.0)  // for the reader only: see gs_adaptive_scale.h
+			std::snprintf(gpu, sizeof(gpu), "%.1f ms/view at %.2f", gs.lastGpuViewMs(), gs.lastGpuViewScale());
 		char b[200];
 		std::snprintf(b, sizeof(b), "AUTOSCALE scale=%.2f (was %.2f) cap=%s interval=%.1f ms period=%.1f ms gpu=%s",
 		              ctl_.scale(), ctl_.previousScale(), capText(ctl_.capped()), ctl_.intervalMs(), periodMs, gpu);

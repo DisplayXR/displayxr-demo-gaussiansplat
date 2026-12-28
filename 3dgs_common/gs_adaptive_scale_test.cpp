@@ -31,7 +31,8 @@ struct Device {
     double pixels = 1.0;
     bool vsync = true;     // a late frame waits for the next refresh, else free-running
     double capSaves = 0;   // the part of the pixel cost the splat cap takes away
-    double gpuOfCost = 0;  // report the GPU time of one view (0 = unknown): this x cost / 2
+    double pacing = 1.0;   // the interval of a frame in time, in periods...
+    double jitter = 0.0;   // ...give or take this much, slowly
 
     //! The device that needs exactly one period at `s`.
     static Device FitsAt(double s, bool vsync)
@@ -63,10 +64,6 @@ struct Sim {
         GsAdaptiveScale::Frame f;
         f.nowS = t;
         f.periodMs = dev.periodMs;
-        if (dev.gpuOfCost > 0.0) {
-            f.gpuViewMs = dev.gpuOfCost * Cost() * dev.periodMs / 2.0;
-            f.gpuScale = ctl.scale();
-        }
         const float before = ctl.scale();
         const bool capBefore = ctl.capped();
         if (ctl.frame(f)) changes.push_back({t, before, ctl.scale()});
@@ -88,6 +85,7 @@ struct Sim {
             periods = std::floor(debt + 1e-9);
             debt -= periods;
         }
+        periods *= dev.pacing + dev.jitter * std::sin(t * 1.7);  // slower than a window
         Step(periods * dev.periodMs);
     }
     void Run(double seconds)
@@ -280,22 +278,24 @@ int main()
         Check(n <= 48, Str("the back-off still grows: %.0f changes in 10 minutes", n));
     }
 
-    std::printf("GPU time\n");
+    std::printf("paces a little above its period, fits up to 0.8\n");
     {
-        Sim s(Device::FitsAt(0.6, true));
-        s.dev.gpuOfCost = 1.0;
+        // Every window is 1.05 +- 0.02 periods when the scale fits. (Such a device's GPU
+        // reads 80% of the period at any scale; the controller does not take that number.)
+        Sim s(Device::FitsAt(0.8, false));
+        s.dev.pacing = 1.05;
+        s.dev.jitter = 0.02;
+        s.ctl.restore(0.5f, true);
+        s.Run(10.0);
+        Check(!s.ctl.capped(), "loses the cap");
+        s.Run(50.0);
+        Check(s.ctl.scale() >= 0.75f && s.ctl.scale() <= 0.8001f, Str("at 0.75 to 0.8 within a minute: %.2f", s.ctl.scale()));
         s.Run(60.0);
         const double from = s.t;
         s.Run(600.0);
         const int n = s.ChangesSince(from);
-        Check(n <= 12, Str("a try that cannot fit is put off: %.0f changes in 10 minutes", n));
-        // A GPU time that always reads too long only delays.
-        s.ctl.reset();
-        s.dev = Device::FitsAt(1.5, true);
-        s.dev.gpuOfCost = 20.0;
-        const float before = s.ctl.scale();
-        s.Run(150.0);
-        Check(s.ctl.scale() > before, "a wrong GPU time does not hold the scale down for good");
+        Check(n <= 24 && s.ctl.scale() >= 0.75f && s.ctl.scale() <= 0.8001f,
+              Str("and settles there: %.2f, %.0f changes in 10 minutes", s.ctl.scale(), n));
     }
 
     std::printf("an unknown display period\n");
