@@ -2724,8 +2724,7 @@ render_frame()
 			std::memcpy(model.m, g_thumb_model, sizeof(model.m));
 			g_gs.setBackdrop(t.displayRig && g_viewpoints.wall);
 			g_gs.setBackdropStrength(t.displayRig && g_viewpoints.wall ? 1.0f : 0.0f);
-			const float scale = g_gs.renderScaleOverride();  // Auto's scale is the screen's, not the picture's
-			if (scale > 0.0f) g_gs.setRenderScaleOverride(1.0f);
+			const RenderQualitySetting::FullQuality full(g_gs);  // the setting is the screen's, not the picture's
 			g_gs.beginFrame();
 			for (uint32_t v = 0; v < 2; v++) {
 				Mat4 view{};
@@ -2736,7 +2735,6 @@ render_frame()
 				               t.views[v].clipFar, /*clipFadeFrac=*/0.15f);
 			}
 			g_gs.endFrame();
-			g_gs.setRenderScaleOverride(scale);
 		});
 	}
 
@@ -2748,10 +2746,11 @@ render_frame()
 		last = now;
 		g_avg_frame_ms = (float)ms;
 		LOGI("frame %llu  ~%.1f ms/frame (%.1f fps) | PHASE wait=%.1f setup=%.1f render=%.1f end=%.1f ms | "
-		     "predDisplayPeriod=%.1f ms | quality=%s scale=%.2f",
+		     "predDisplayPeriod=%.1f ms | quality=%s scale=%.2f cap=%.2f",
 		     (unsigned long long)g_frame_count,
 		     ms, ms > 0.0 ? 1000.0 / ms : 0.0, pf_wait, pf_setup, pf_render, pf_end,
-		     (double)frame_state.predictedDisplayPeriod / 1.0e6, g_quality.label(), g_gs.lastRenderScale());
+		     (double)frame_state.predictedDisplayPeriod / 1.0e6, g_quality.label(), g_gs.lastRenderScale(),
+		     g_gs.maxRadiusFrac());
 	}
 	return true;
 }
