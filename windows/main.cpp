@@ -1001,6 +1001,9 @@ static std::atomic<float> g_roamGrow{1.0f};          //!< wheel, consumed by the
 static GsRoamer g_roamer;
 static std::shared_ptr<const GsWalkScene> g_roamScene;
 static float g_roamEyeScale = 1.0f;
+//! A click in the walk, for the render thread: 0 none, 1 walk there, 2 run (double-click).
+static std::atomic<int> g_roamClick{0};
+static std::atomic<float> g_roamClickX{0.0f}, g_roamClickY{0.0f};  //!< -1..1, y up
 
 static void RoamEnter_locked();
 static void RoamStep_locked(InputState& in, bool reset, float dt);
@@ -1186,6 +1189,11 @@ static void RoamStep_locked(InputState& in, bool reset, float dt) {
     m.fast = GetForegroundWindow() == g_appWindow && (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
     m.yaw = in.yaw;
     m.pitch = in.pitch;
+    if (const int click = reset ? 0 : g_roamClick.exchange(0))
+        g_roamer.WalkTo(g_roamScene->grid, g_roamClickX.load(), g_roamClickY.load(),
+                        (float)g_windowWidth / (float)(g_windowHeight ? g_windowHeight : 1), click == 2);
+    g_roamer.Follow(g_roamScene->grid, m, dt);
+    in.yaw = m.yaw;
     g_roamer.Step(g_roamScene->grid, m, dt);
     RoamPlace_locked();
 }
@@ -2324,6 +2332,27 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     g_orbitMotion.cancelDrag();
                 }
             }
+        }
+    }
+
+    // A click that did not drag, in the walk: go there.
+    if (g_roamActive.load()) {
+        static float downX = 0.0f, downY = 0.0f;
+        static int clicks = 0;
+        if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
+            downX = MsgX(lParam);
+            downY = MsgY(lParam);
+            clicks = msg == WM_LBUTTONDBLCLK ? 2 : 1;
+        } else if (msg == WM_LBUTTONUP && clicks) {
+            RECT rc;
+            const float x = MsgX(lParam), y = MsgY(lParam), slack = 0.05f * (float)GetDpiForWindow(hwnd);
+            if (GetClientRect(hwnd, &rc) && rc.right > 0 && rc.bottom > 0 &&
+                std::fabs(x - downX) < slack && std::fabs(y - downY) < slack) {
+                g_roamClickX.store(2.0f * x / (float)rc.right - 1.0f);
+                g_roamClickY.store(1.0f - 2.0f * y / (float)rc.bottom);
+                g_roamClick.store(clicks);
+            }
+            clicks = 0;
         }
     }
 
