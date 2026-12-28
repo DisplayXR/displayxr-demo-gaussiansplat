@@ -42,6 +42,7 @@ import android.provider.Settings
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.WindowInsets
+import android.view.WindowManager
 
 class MainActivity : NativeActivity() {
 
@@ -323,6 +324,11 @@ class MainActivity : NativeActivity() {
         // Do NOT lock orientation — let all four orientations through.
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
         super.onCreate(savedInstanceState)
+        // Watching a scene is not input: without this the display dims and sleeps
+        // mid-session. A flag on the activity's own window, so it holds only while the
+        // activity is visible and needs no release. NativeActivity.onCreate only takes
+        // over the window's surface and format; it leaves this flag alone.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         pushRotation()
         (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
             .registerDisplayListener(displayListener, null)
