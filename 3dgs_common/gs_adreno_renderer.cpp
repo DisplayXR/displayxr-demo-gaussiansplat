@@ -1351,6 +1351,8 @@ bool GsAdrenoRenderer::beginFrame() {
             const uint64_t mask = (tsValidBits_ >= 64) ? ~0ULL : ((1ULL << tsValidBits_) - 1ULL);
             auto ms = [&](uint32_t a, uint32_t b) -> double {
                 return (double)((ts[b] & mask) - (ts[a] & mask)) * (double)timestampPeriod_ / 1.0e6; };
+            lastGpuViewMs_ = ms(0, kNumTimestamps - 1);
+            lastGpuViewScale_ = tsScale_[slot];
             // Survivor count from the same retired submission (host-visible
             // mirror of the VkDrawIndirectCommand; instanceCount is word 1).
             const uint32_t set0 = slot * kViewSets;  // view 0's buffer set
@@ -1364,7 +1366,7 @@ bool GsAdrenoRenderer::beginFrame() {
             GS_LOGI("GS_TS[adreno] N=%u drawn=%u render=%ux%u(scale=%.2f keep=%.2f fif=%u) | preproc=%.2f "
                     "keygen=%.2f radix=%.2f draw=%.2f blit=%.2f | TOTAL=%.2f ms (view 0)",
                     numGaussians_, knobs_.compactDraw ? lastDrawnInstances_ : numGaussians_,
-                    tsRw_[slot], tsRh_[slot], lastScale_, keepFrac_, ringN_,
+                    tsRw_[slot], tsRh_[slot], tsScale_[slot], keepFrac_, ringN_,
                     ms(0,1), ms(1,2), ms(2,3), ms(3,4), ms(4,5), ms(0,5));
         }
     }
@@ -1408,10 +1410,13 @@ void GsAdrenoRenderer::endFrame() {
 // ═══════════════════════════════ renderEye ══════════════════════════════════
 
 float GsAdrenoRenderer::resolveRenderScale(uint32_t viewW, uint32_t viewH) {
-    // DXR_GS_SCALE when set; under Full renderScale_ (1 unless DXR_GS_SCALE);
-    // else the quality level's scale for this view size.
+    // DXR_GS_SCALE when set, else the override when set, else the quality level's
+    // scale for this view size (under Full: renderScale_, which is then 1).
     float s = renderScale_;
-    if (!knobs_.renderScaleSet && quality_ != GsRenderQuality::Full)
+    const bool overridden = !knobs_.renderScaleSet && scaleOverride_ > 0.0f;
+    if (overridden)
+        s = std::clamp(scaleOverride_, 0.2f, 1.0f);
+    else if (!knobs_.renderScaleSet && quality_ != GsRenderQuality::Full)
         s = std::max(0.2f, gsRenderQualityScale(quality_, viewW, viewH));
     // One line when the scale really moves (a level change, a resize across a
     // step, a full-screen toggle) — never per frame, and a drag-resize that
@@ -1419,7 +1424,7 @@ float GsAdrenoRenderer::resolveRenderScale(uint32_t viewW, uint32_t viewH) {
     if (quality_ != loggedQuality_ || loggedScale_ < 0.0f || std::fabs(s - loggedScale_) >= 0.05f ||
         (s == 1.0f) != (loggedScale_ == 1.0f)) {
         GS_LOGI("GsAdreno: render scale %.2f (%s, view %ux%u -> %ux%u)", s,
-                knobs_.renderScaleSet ? "DXR_GS_SCALE" : gsRenderQualityLabel(quality_), viewW, viewH,
+                knobs_.renderScaleSet ? "DXR_GS_SCALE" : overridden ? "auto" : gsRenderQualityLabel(quality_), viewW, viewH,
                 (unsigned)std::lround(viewW * s), (unsigned)std::lround(viewH * s));
         loggedScale_ = s;
         loggedQuality_ = quality_;
@@ -1484,7 +1489,7 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
     // GPU timestamps for view 0 only (one GS_TS line describes one eye).
     const bool tsOn = (view == 0 && timestampPeriod_ > 0.0f && tsPool_[slot] != VK_NULL_HANDLE);
     VkQueryPool tsq = tsOn ? tsPool_[slot] : VK_NULL_HANDLE;
-    if (tsOn) { tsWritten_[slot] = true; tsRw_[slot] = rw; tsRh_[slot] = rh; }
+    if (tsOn) { tsWritten_[slot] = true; tsRw_[slot] = rw; tsRh_[slot] = rh; tsScale_[slot] = scale; }
 
     // Per-eye depth-quant range: project the cached scene bbox corners to view
     // depth, pad 2%, clamp to the cull window (matches the desktop derivation).

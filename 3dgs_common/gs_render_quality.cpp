@@ -222,20 +222,30 @@ std::string gsSettingsSet(const std::string& text, const char* key, const std::s
     return out;
 }
 
-GsRenderQuality gsLoadRenderQuality(const std::string& path, GsRenderQuality def)
+bool gsLoadSetting(const std::string& path, const char* key, std::string& outValue)
 {
-    if (path.empty()) return def;
+    if (path.empty()) return false;
     std::ifstream in(std::filesystem::path(path), std::ios::binary);
-    if (!in) return def;
+    if (!in) return false;
     std::stringstream ss;
     ss << in.rdbuf();
+    return gsSettingsGet(ss.str(), key, outValue);
+}
+
+GsRenderQuality gsLoadRenderQuality(const std::string& path, GsRenderQuality def)
+{
     std::string v;
     GsRenderQuality q = def;
-    if (gsSettingsGet(ss.str(), "render_quality", v) && gsParseRenderQuality(v.c_str(), q)) return q;
+    if (gsLoadSetting(path, "render_quality", v) && gsParseRenderQuality(v.c_str(), q)) return q;
     return def;
 }
 
 bool gsSaveRenderQuality(const std::string& path, GsRenderQuality q)
+{
+    return gsSaveSetting(path, "render_quality", gsRenderQualityName(q));
+}
+
+bool gsSaveSetting(const std::string& path, const char* key, const std::string& value)
 {
     if (path.empty()) return false;
     const std::filesystem::path p = std::filesystem::path(path);
@@ -252,7 +262,7 @@ bool gsSaveRenderQuality(const std::string& path, GsRenderQuality q)
     std::filesystem::create_directories(p.parent_path(), ec);
     std::ofstream out(p, std::ios::binary | std::ios::trunc);
     if (!out) return false;
-    out << gsSettingsSet(text, "render_quality", gsRenderQualityName(q));
+    out << gsSettingsSet(text, key, value);
     return (bool)out;
 }
 

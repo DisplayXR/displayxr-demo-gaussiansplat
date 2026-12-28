@@ -82,6 +82,13 @@ bool gsSettingsGet(const std::string& text, const char* key, std::string& outVal
 //! absent. Always ends in a newline.
 std::string gsSettingsSet(const std::string& text, const char* key, const std::string& value);
 
+//! The value of `key` in the settings file `path`. False when the file or the key
+//! is missing.
+bool gsLoadSetting(const std::string& path, const char* key, std::string& outValue);
+//! Write `key`=`value` into `path`, keeping every other line. Creates the directory.
+//! False on any I/O failure.
+bool gsSaveSetting(const std::string& path, const char* key, const std::string& value);
+
 //! The remembered level in `path` (`render_quality=`), or `def` when the file
 //! or the key is missing or unreadable.
 GsRenderQuality gsLoadRenderQuality(const std::string& path, GsRenderQuality def);
