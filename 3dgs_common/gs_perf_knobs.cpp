@@ -139,6 +139,12 @@ Knobs load(float defaultRenderScale, float defaultKeepFrac)
     // Kill switch for the graphics renderer's present pass (#143): 0 restores
     // the blit + UNORM scratch + vkCmdCopyImage transfer onto the swapchain.
     k.presentPass = getBool("DXR_GS_PRESENT_PASS", "debug.dxr.gs.present_pass", true);
+#if defined(__ANDROID__)
+    constexpr bool kSortOnceDefault = true;
+#else
+    constexpr bool kSortOnceDefault = false;
+#endif
+    k.sortOnce = getBool("DXR_GS_SORT_ONCE", "debug.dxr.gs.sortonce", kSortOnceDefault);
     return k;
 }
 

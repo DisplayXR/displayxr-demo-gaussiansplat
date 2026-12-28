@@ -76,6 +76,10 @@ struct GsPreprocPush {
 };
 static_assert(sizeof(GsPreprocPush) == 12, "GsPreprocPush must match the shader block");
 
+// ── Keygen `mode` bits (mirror of KEY_* in splat_keys.comp) ──
+constexpr uint32_t kKeyCompact = 1u;
+constexpr uint32_t kKeyOrderCulled = 2u;
+
 // ── Present-pass push constants (mirror of PresentPush in present.frag) ──
 struct GsPresentPush {
     float dst_origin[2];
@@ -285,7 +289,7 @@ bool GsAdrenoRenderer::init(VkInstance instance, VkPhysicalDevice physicalDevice
 
     if (timestampPeriod_ > 0.0f && tsValidBits_ > 0) {
         VkQueryPoolCreateInfo q = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-        q.queryType = VK_QUERY_TYPE_TIMESTAMP; q.queryCount = kNumTimestamps;
+        q.queryType = VK_QUERY_TYPE_TIMESTAMP; q.queryCount = kNumTimestamps * kTsViews;
         for (uint32_t i = 0; i < ringN_; i++) {
             if (vkCreateQueryPool(device_, &q, nullptr, &tsPool_[i]) != VK_SUCCESS) {
                 for (uint32_t j = 0; j < ringN_; j++) {
@@ -340,6 +344,18 @@ bool GsAdrenoRenderer::init(VkInstance instance, VkPhysicalDevice physicalDevice
             knobs_.invisibleCull ? "on" : "off",
             knobs_.compactDraw ? "on" : "off", knobs_.maxRadiusFrac,
             knobs_.presentPass ? "on" : "off");
+    // The compacted draw needs what THIS view culled at the end of the order and
+    // counts this view's survivors, so its order cannot serve another view.
+    sortOnce_ = knobs_.sortOnce && !knobs_.compactDraw;
+#if defined(__ANDROID__)
+    tsView1On_ = true;
+#else
+    tsView1On_ = sortOnce_;
+#endif
+    GS_LOGI("GsAdreno: depth sort = %s",
+            sortOnce_            ? "once per frame, shared by parallel views"
+            : knobs_.sortOnce    ? "per view (DXR_GS_COMPACT is on)"
+                                 : "per view");
     return true;
 }
 
@@ -731,17 +747,17 @@ bool GsAdrenoRenderer::createSceneResources() {
 
     // ── Descriptor pool ──
     {
-        // Per buffer set: 7 sets (preprocSet1, keys, histEven, histOdd, sortE2O,
-        // sortO2E, splat) using 21 storage + 1 dynamic-uniform descriptors (the
+        // Per buffer set: 6 sets (preprocSet1, keys, histEven, histOdd, sortE2O,
+        // sortO2E) + kViewSets splat sets, using 19 + 2 * kViewSets storage + 1 dynamic-uniform descriptors (the
         // keys set gained the VkDrawIndirectCommand for the compacted draw). Plus
         // 2 single sets (cov3d, preprocSet0) using 4 storage. Sized from numSets_.
         // (+1 storage IMAGE per slot: the #112 coverage raster on preprocSet1.)
         VkDescriptorPoolSize sizes[3] = {
-            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 21 * numSets_ + 4},
+            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, (19 + 2 * kViewSets) * numSets_ + 4},
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1 * numSets_},
             {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1 * numSets_}};
         VkDescriptorPoolCreateInfo ci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        ci.maxSets = 7 * numSets_ + 2; ci.poolSizeCount = 3; ci.pPoolSizes = sizes;
+        ci.maxSets = (6 + kViewSets) * numSets_ + 2; ci.poolSizeCount = 3; ci.pPoolSizes = sizes;
         if (vkCreateDescriptorPool(device_, &ci, nullptr, &descriptorPool_) != VK_SUCCESS)
             return false;
     }
@@ -767,7 +783,7 @@ bool GsAdrenoRenderer::createSceneResources() {
     { VkShaderModule m = makeModule(device_, adreno_preprocess_comp_data, sizeof(adreno_preprocess_comp_data));
       pipePreprocess_ = makeCompute(device_, layoutPreprocess_, m); vkDestroyShaderModule(device_, m, nullptr); }
 
-    // ── keygen: attr → {keys, payloads} + push {count, depthMin, invRange} ──
+    // ── keygen: attr → {keys, payloads} + push {count, depthMin, invRange, mode} ──
     dslKeys_ = makeDSL(device_, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -943,9 +959,14 @@ bool GsAdrenoRenderer::createSceneResources() {
         writeDS(device_, dsSortOddToEven_[s], 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, valsEvenBuffer_[s].buffer, valsEvenBuffer_[s].size);
         writeDS(device_, dsSortOddToEven_[s], 4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, histBuffer_[s].buffer, histBuffer_[s].size);
 
-        dsSplat_[s] = allocDS(device_, descriptorPool_, dslSplat_);
-        writeDS(device_, dsSplat_[s], 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, attrBuffer_[s].buffer, attrBuffer_[s].size);
-        writeDS(device_, dsSplat_[s], 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, valsEvenBuffer_[s].buffer, valsEvenBuffer_[s].size);
+        // This set's attributes with the order sorted in each set of the same slot
+        // (its own, or the lead view's: DXR_GS_SORT_ONCE).
+        for (uint32_t v = 0; v < kViewSets; v++) {
+            const uint32_t o = (s / kViewSets) * kViewSets + v;
+            dsSplat_[s][v] = allocDS(device_, descriptorPool_, dslSplat_);
+            writeDS(device_, dsSplat_[s][v], 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, attrBuffer_[s].buffer, attrBuffer_[s].size);
+            writeDS(device_, dsSplat_[s][v], 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, valsEvenBuffer_[o].buffer, valsEvenBuffer_[o].size);
+        }
     }
 
     // ── Present pass (#143): one sampler descriptor per buffer set's render target ──
@@ -1340,6 +1361,7 @@ bool GsAdrenoRenderer::beginFrame() {
     // Waits ONLY the fence of the frame that used this slot ringN_ frames ago.
     if (ring_.beginFrame() == VK_NULL_HANDLE) return false;
     viewInFrame_ = 0;
+    sortLeadValid_ = false;
     const uint32_t slot = ring_.slotIndex();
 
     // The slot's fence has signaled → its PREVIOUS view-0 timestamps and
@@ -1368,9 +1390,28 @@ bool GsAdrenoRenderer::beginFrame() {
                     numGaussians_, knobs_.compactDraw ? lastDrawnInstances_ : numGaussians_,
                     tsRw_[slot], tsRh_[slot], tsScale_[slot], keepFrac_, ringN_,
                     ms(0,1), ms(1,2), ms(2,3), ms(3,4), ms(4,5), ms(0,5));
+
+            uint64_t t1[kNumTimestamps] = {};
+            if (tsView1Written_[slot] &&
+                vkGetQueryPoolResults(device_, tsPool_[slot], kNumTimestamps, kNumTimestamps, sizeof(t1), t1,
+                    sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+                // View 1 is on the queue while view 0 still runs, so its first
+                // stamp can be from before view 0 ended: count it from there.
+                auto rel = [&](uint64_t t) -> double {
+                    return (double)((t - ts[0]) & mask) * (double)timestampPeriod_ / 1.0e6; };
+                double at[kNumTimestamps];
+                double prev = rel(ts[kNumTimestamps - 1]);
+                for (uint32_t i = 0; i < kNumTimestamps; i++) prev = at[i] = std::max(prev, rel(t1[i]));
+                GS_LOGI("GS_TS[adreno] order=%s | preproc=%.2f keygen=%.2f radix=%.2f draw=%.2f blit=%.2f | "
+                        "TOTAL=%.2f ms (view 1) | both views=%.2f ms",
+                        tsView1Shared_[slot] ? "shared" : "own",
+                        at[1] - at[0], at[2] - at[1], at[3] - at[2], at[4] - at[3], at[5] - at[4],
+                        at[5] - at[0], at[5]);
+            }
         }
     }
     tsWritten_[slot] = false;
+    tsView1Written_[slot] = false;
     frameIndex_++;
     return true;
 }
@@ -1486,10 +1527,13 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
     // submitted before it (pipeline barriers span submissions on one queue).
     if (view >= kViewSets) dxr::VkFrameRing::tileBarrier(cmd);
 
-    // GPU timestamps for view 0 only (one GS_TS line describes one eye).
-    const bool tsOn = (view == 0 && timestampPeriod_ > 0.0f && tsPool_[slot] != VK_NULL_HANDLE);
+    // GPU timestamps for view 0 (one GS_TS line describes one eye), and in a line
+    // of its own for view 1 where the two can differ (one sort per frame).
+    const bool tsOn = ((view == 0 || (view == 1 && tsView1On_)) && timestampPeriod_ > 0.0f && tsPool_[slot] != VK_NULL_HANDLE);
     VkQueryPool tsq = tsOn ? tsPool_[slot] : VK_NULL_HANDLE;
-    if (tsOn) { tsWritten_[slot] = true; tsRw_[slot] = rw; tsRh_[slot] = rh; tsScale_[slot] = scale; }
+    const uint32_t tsBase = view * kNumTimestamps;
+    if (tsOn && view == 1) tsView1Written_[slot] = true;
+    if (tsOn && view == 0) { tsWritten_[slot] = true; tsRw_[slot] = rw; tsRh_[slot] = rh; tsScale_[slot] = scale; }
 
     // Per-eye depth-quant range: project the cached scene bbox corners to view
     // depth, pad 2%, clamp to the cull window (matches the desktop derivation).
@@ -1510,13 +1554,32 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
         if (mx > mn + 1e-6f) { depthQMin = mn; depthQMax = mx; }
     }
 
+    // One sort per frame: draw with the order an earlier view of this frame
+    // sorted when that order holds for this view too (gs_sort_share.h).
+    const GsSortView sortView = gsSortViewOf(viewMatrix, depthQMin, depthQMax);
+    const bool shareSort = sortOnce_ && sortLeadValid_ && gsCanShareSort(sortLead_, sortView);
+    if (sortOnce_ && sortLeadValid_ && !(shareSort ? loggedSortShared_ : loggedSortOwn_)) {
+        (shareSort ? loggedSortShared_ : loggedSortOwn_) = true;
+        GS_LOGI("GsAdreno: view %u %s", view,
+                shareSort ? "draws with an earlier view's depth order (no sort of its own)"
+                          : "is not parallel to the view sorted before it, or needs other depths: sorts itself");
+    }
+    if (!shareSort) {
+        sortLeadValid_ = true;
+        sortLeadSet_ = set;
+        sortLead_ = sortView;
+        // Keys that reach a little past this view's window, for the others.
+        if (sortOnce_) gsPadSortWindow(depthQMin, depthQMax);
+    }
+    if (tsOn && view == 1) tsView1Shared_[slot] = shareSort;
+
     // This slot+view's private UBO slice: the slot's prior frame has retired
     // (beginFrame waited its fence) and no other view reads this slice.
     updateUniforms(uboDst, viewMatrix, projMatrix, rw, rh, clipNearViewSpace, clipFarViewSpace, clipFadeFrac);
 
     if (tsOn) {
-        vkCmdResetQueryPool(cmd, tsq, 0, kNumTimestamps);
-        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, tsq, 0);
+        vkCmdResetQueryPool(cmd, tsq, tsBase, kNumTimestamps);
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, tsq, tsBase + 0);
     }
 
     VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -1544,14 +1607,14 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
                        0, sizeof(ppPush), &ppPush);
     vkCmdDispatch(cmd, (N + 255) / 256, 1, 1);
     computeBarrier();
-    if (tsOn) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsq, 1);
+    if (tsOn) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsq, tsBase + 1);
 
     // ── 2. keygen: far-first depth key + index payload ──
     // Seed the VkDrawIndirectCommand first: vertexCount = 4 (the quad strip),
     // instanceCount = 0 for splat_keys.comp's atomicAdd to count survivors into.
     // vkCmdUpdateBuffer is a transfer, so it needs its own barrier before the
     // compute stage reads/writes the same memory.
-    const bool compactDraw = knobs_.compactDraw;
+    const bool compactDraw = knobs_.compactDraw;  // never together with sortOnce_
     if (compactDraw) {
         const uint32_t seed[4] = {4u, 0u, 0u, 0u};
         vkCmdUpdateBuffer(cmd, drawCmdBuffer_[set].buffer, 0, sizeof(seed), seed);
@@ -1561,14 +1624,17 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &tb, 0, nullptr, 0, nullptr);
     }
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeKeys_);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layoutKeys_, 0, 1, &dsKeys_[set], 0, nullptr);
-    struct { uint32_t count; float depthMin; float invRange; uint32_t compact; }
-        kpc = {N, depthQMin, 65535.0f / (depthQMax - depthQMin), compactDraw ? 1u : 0u};
-    vkCmdPushConstants(cmd, layoutKeys_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(kpc), &kpc);
-    vkCmdDispatch(cmd, (N + 255) / 256, 1, 1);
-    computeBarrier();
-    if (tsOn) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsq, 2);
+    if (!shareSort) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeKeys_);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layoutKeys_, 0, 1, &dsKeys_[set], 0, nullptr);
+        struct { uint32_t count; float depthMin; float invRange; uint32_t mode; }
+            kpc = {N, depthQMin, 65535.0f / (depthQMax - depthQMin),
+                   (compactDraw ? kKeyCompact : 0u) | (sortOnce_ ? kKeyOrderCulled : 0u)};
+        vkCmdPushConstants(cmd, layoutKeys_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(kpc), &kpc);
+        vkCmdDispatch(cmd, (N + 255) / 256, 1, 1);
+        computeBarrier();
+    }
+    if (tsOn) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsq, tsBase + 2);
 
     // ── 3. radix sort N keys. The depth key (splat_keys.comp: 65535-depth16)
     //    is only 16-bit, so just 2 of the 4 8-bit passes carry information —
@@ -1578,7 +1644,7 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
     //    draw as degenerate quads anyway. 2 passes → result back in EVEN. ──
     constexpr uint32_t kRadixPasses = 2;  // 16-bit depth key
     struct RadixPC { uint32_t num_elements, shift, num_workgroups, num_blocks_per_workgroup; };
-    for (uint32_t pass = 0; pass < kRadixPasses; pass++) {
+    for (uint32_t pass = 0; !shareSort && pass < kRadixPasses; pass++) {
         bool even = (pass % 2 == 0);
         RadixPC pc = {N, pass * 8, numSortWorkgroups_, numRadixBlocksPerWG_};
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeHist_);
@@ -1594,10 +1660,12 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
         vkCmdDispatch(cmd, numSortWorkgroups_, 1, 1);
         computeBarrier();
     }
-    if (tsOn) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsq, 3);
+    if (tsOn) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsq, tsBase + 3);
 
     // Make attr[] + sorted payloads visible to the vertex shader, and the
-    // survivor count visible to the indirect-draw fetch.
+    // survivor count visible to the indirect-draw fetch. A shared order was
+    // written by an earlier submission of this frame; a barrier's first scope
+    // reaches back over the whole queue, so this covers it as well.
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -1632,7 +1700,7 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
         }
     }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeSplat_);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layoutSplat_, 0, 1, &dsSplat_[set], 0, nullptr);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layoutSplat_, 0, 1, &dsSplat_[set][sortLeadSet_ % kViewSets], 0, nullptr);
     uint32_t splatPC[2] = {rw, rh};
     vkCmdPushConstants(cmd, layoutSplat_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(splatPC), splatPC);
     if (compactDraw) {
@@ -1644,7 +1712,7 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
         vkCmdDraw(cmd, 4, N, 0, 0);
     }
     vkCmdEndRenderPass(cmd);  // renderImage_ now in TRANSFER_SRC_OPTIMAL
-    if (tsOn) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsq, 4);
+    if (tsOn) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsq, tsBase + 4);
 
     // ── One-shot DXR_GS_DUMP: copy the (pre-transfer, pre-upscale) render
     //    target into a host buffer in this same frame's submission. Fires on
@@ -1755,7 +1823,7 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &sb);
     }
-    if (tsOn) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsq, 5);
+    if (tsOn) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsq, tsBase + 5);
 
     // Mirror the survivor count for the next throttled GS_TS line (view 0,
     // like the timestamps). Read when this slot's fence next signals, so
@@ -1886,7 +1954,8 @@ void GsAdrenoRenderer::cleanupScene() {
     if (ring_.frameOpen()) endFrame();
     ring_.waitAll();
     dumpPending_ = false;
-    for (uint32_t s = 0; s < kMaxRing; s++) tsWritten_[s] = false;
+    for (uint32_t s = 0; s < kMaxRing; s++) tsWritten_[s] = tsView1Written_[s] = false;
+    sortLeadValid_ = false;
     auto dp = [&](VkPipeline& p){ if (p) { vkDestroyPipeline(device_, p, nullptr); p = VK_NULL_HANDLE; } };
     auto dl = [&](VkPipelineLayout& l){ if (l) { vkDestroyPipelineLayout(device_, l, nullptr); l = VK_NULL_HANDLE; } };
     auto ds = [&](VkDescriptorSetLayout& l){ if (l) { vkDestroyDescriptorSetLayout(device_, l, nullptr); l = VK_NULL_HANDLE; } };
@@ -1905,7 +1974,8 @@ void GsAdrenoRenderer::cleanupScene() {
     for (auto& d : dsPresent_) d = VK_NULL_HANDLE;
     for (uint32_t s = 0; s < kMaxSets; s++) {
         dsPreprocessSet1_[s] = dsKeys_[s] = VK_NULL_HANDLE;
-        dsHistEven_[s] = dsHistOdd_[s] = dsSortEvenToOdd_[s] = dsSortOddToEven_[s] = dsSplat_[s] = VK_NULL_HANDLE;
+        dsHistEven_[s] = dsHistOdd_[s] = dsSortEvenToOdd_[s] = dsSortOddToEven_[s] = VK_NULL_HANDLE;
+        for (auto& d : dsSplat_[s]) d = VK_NULL_HANDLE;
     }
 
     gsDestroyBuffer(device_, vertexBuffer_); gsDestroyBuffer(device_, cov3dBuffer_);

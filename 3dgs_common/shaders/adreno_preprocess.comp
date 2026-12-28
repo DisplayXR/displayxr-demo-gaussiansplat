@@ -198,9 +198,12 @@ void main() {
     // gaussian's quad to a degenerate point (covers no fragments).
     attr[index].color_radii.w = 0.0;
     attr[index].magic = 0u;
-    attr[index].depth = 0.0;
 
+    // Depth is written for culled gaussians too: with one sort shared by the
+    // frame's views (KEY_ORDER_CULLED in splat_keys.comp) another view may draw
+    // what this one culls, and needs it at its place in the order.
     vec4 p_view = view_mat * vertices[index].position;
+    attr[index].depth = p_view.z;
     if (p_view.z <= 0.2f) {
         return;
     }
@@ -299,6 +302,5 @@ void main() {
     attr[index].color_radii.xyz = compute_sh();
     attr[index].color_radii.w = radii;
     attr[index].uv = uv;
-    attr[index].depth = p_view.z;
     attr[index].magic = MAGIC;
 }

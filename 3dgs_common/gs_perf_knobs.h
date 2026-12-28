@@ -86,6 +86,10 @@ struct Knobs {
     //! Adreno allocates and zeroes GPU memory inside the driver every frame
     //! (#143). Lossless either way (bit-identical at render scale 1).
     bool presentPass = true;
+    //! DXR_GS_SORT_ONCE / debug.dxr.gs.sortonce — graphics renderer only. true:
+    //! parallel views of one frame share the first one's depth sort
+    //! (gs_sort_share.h). Default on for Android, off elsewhere.
+    bool sortOnce = false;
 };
 
 //! Resolve every knob. `defaultRenderScale`/`defaultKeepFrac` are the platform

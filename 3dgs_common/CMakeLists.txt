@@ -254,6 +254,8 @@ add_library(gs_renderer STATIC
     gs_render_quality.cpp
     gs_adaptive_scale.h
     gs_adaptive_scale.cpp
+    gs_sort_share.h
+    gs_sort_share.cpp
     gs_renderer_choice.h
     gs_scene_loader.h
     gs_scene_loader.cpp
@@ -499,14 +501,17 @@ if(NOT ANDROID)
     # gs_renderer_choice_test + gs_render_quality_test: which splat renderer a
     # GPU gets (vendor, DXR_GS_RENDERER, a missing capability) and the render
     # quality's scale rule + its settings text; gs_adaptive_scale_test: the automatic render
-    # scale against simulated devices. Pure C++; exit 0 = pass.
+    # scale against simulated devices; gs_sort_share_test: when two views can share one
+    # depth sort. Pure C++; exit 0 = pass.
     add_executable(gs_renderer_choice_test gs_renderer_choice_test.cpp)
     target_include_directories(gs_renderer_choice_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     add_executable(gs_render_quality_test gs_render_quality_test.cpp gs_render_quality.cpp)
     target_include_directories(gs_render_quality_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     add_executable(gs_adaptive_scale_test gs_adaptive_scale_test.cpp gs_adaptive_scale.cpp)
     target_include_directories(gs_adaptive_scale_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    foreach(_t gs_renderer_choice_test gs_render_quality_test gs_adaptive_scale_test)
+    add_executable(gs_sort_share_test gs_sort_share_test.cpp gs_sort_share.cpp)
+    target_include_directories(gs_sort_share_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    foreach(_t gs_renderer_choice_test gs_render_quality_test gs_adaptive_scale_test gs_sort_share_test)
         set_target_properties(${_t} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
         if(MSVC)
             set_target_properties(${_t} PROPERTIES
