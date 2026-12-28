@@ -69,6 +69,7 @@
 #include "sample_splats.h"  // gsbrowser::SampleOpenYawRad — a sample's opening turn
 #include "gs_capture_info.h" // a photo-lifted scene's capture camera, for the Info panel
 #include "splat_safe_area.h" // gsdemo::SafeArea — the display-rig fit runs clear of the chrome
+#include "tile_clamp.h"       // gsdemo::ClampTileToAtlas: a window larger than the display
 #include <shobjidl.h>       // IFileOpenDialog (the Library's "Add folder...")
 
 #include <atomic>
@@ -2562,8 +2563,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_CLOSE:
-        if (g_xr && g_xr->session != XR_NULL_HANDLE && g_xr->sessionRunning) {
-            xrRequestExitSession(g_xr->session);
+        // Leave the closing to the session's own exit only while the render thread still
+        // reads its events. After a lost session (exitRequested) nobody does, and the
+        // window would never close.
+        if (g_xr && g_xr->session != XR_NULL_HANDLE && g_xr->sessionRunning && !g_xr->exitRequested &&
+            XR_SUCCEEDED(xrRequestExitSession(g_xr->session))) {
             return 0;
         }
         g_running.store(false);
@@ -4099,7 +4103,8 @@ static void RenderThreadFunc(
                         // mode's view_scale and the live window size. Atlas dims
                         // (cols × renderW, rows × renderH) are what gets written to
                         // the swapchain and snapshotted by the 'I' key. Swapchain
-                        // creation already sized for the largest atlas, so no clamp.
+                        // creation sized it for a window that fills the display;
+                        // ClampTileToAtlas covers a larger one.
                         // Falls back to the global recommendedViewScale (and 1.0 for
                         // mono) if the runtime didn't advertise per-mode info.
                         float scaleX, scaleY;
@@ -4121,6 +4126,7 @@ static void RenderThreadFunc(
                         uint32_t renderH = (uint32_t)((double)windowH * scaleY);
                         if (renderW == 0) renderW = 1;
                         if (renderH == 0) renderH = 1;
+                        gsdemo::ClampTileToAtlas(renderW, renderH, cols, rows, xr->swapchain.width, xr->swapchain.height);
 
                         // runtime#1486 clamp inputs. This app's swapchain is TILED
                         // (CreateSwapchain defaults arraySize=1, every projection view
