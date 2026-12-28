@@ -31,8 +31,15 @@ struct GsFitBounds;
 struct GsSceneCamera;
 struct GsSceneMeasurements;
 
-constexpr float kGsRoamEyeShare = 0.025f;     //!< eye height / main object's horizontal size
+constexpr float kGsRoamEyeM = 1.6f;           //!< a standing eye, metres
+//! No splat file says how large its units are. Scans of places are mostly in metres; a main
+//! object this wide is taken for one. Below it the eye height is a share of the object's size.
+constexpr float kGsRoamMetricSize = 15.0f;
+constexpr float kGsRoamEyeShare = 0.025f;
+//! Voxels per eye height: fine enough for a doorway where the memory allows, else coarser.
 constexpr float kGsRoamVoxelsPerEye = 8.0f;
+constexpr float kGsRoamFineVoxelsPerEye = 20.0f;
+constexpr float kGsRoamMaxVoxels = 128.0e6f;  //!< a byte each while building, a bit after
 constexpr float kGsRoamVFovDeg = 50.0f;
 constexpr float kGsRoamSpeed = 2.0f;          //!< eye heights per second
 
@@ -41,7 +48,8 @@ class GsWalkGrid {
 public:
     //! Built once, at load (the CPU copy of the cloud is freed after). Empty when the
     //! scene has no usable size.
-    static GsWalkGrid Build(const std::vector<GsVertex>& vertices, const GsFitBounds& bounds);
+    //! `eyeHeight` in scene units; 0 = by the rule above.
+    static GsWalkGrid Build(const std::vector<GsVertex>& vertices, const GsFitBounds& bounds, float eyeHeight = 0.0f);
 
     bool  Valid() const { return !bits_.empty(); }
     float Resolution() const { return res_; }
@@ -62,6 +70,8 @@ public:
     };
     //! The place to stand: on the largest connected ground, in the open, with the most around it.
     Spot  FindSpot() const;
+    //! The same space in cells `by` times larger, solid where any of the small ones is.
+    GsWalkGrid Coarser(int by) const;
 
 private:
     bool At(int x, int y, int z) const {
@@ -122,6 +132,8 @@ private:
     //! direction it rises in, x and z.
     bool  Steep(const GsWalkGrid& g, float up[2]) const;
     float NearDepth(const GsWalkGrid& g) const;
+    //! The ground under the body, averaged. False when there is too little of it.
+    bool  Ground(const GsWalkGrid& g, float& outY) const;
     float eye_[3] = {0, 0, 0};
     float vel_[2] = {0, 0};
     float lift_ = 0.0f;          //!< raised above standing height by the user
