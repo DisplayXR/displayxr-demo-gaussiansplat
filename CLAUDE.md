@@ -136,10 +136,12 @@ when set; Full keeps the historical path exactly. Remembered in
 (unattended A/B). Android adds **Auto**, its default
 (`gs_adaptive_scale.{h,cpp}`, `android/src/main/cpp/render_quality_setting.h`): the
 measured frame interval drives `GsAdrenoRenderer::setRenderScaleOverride`, which sits
-between `DXR_GS_SCALE` and the level; the row is in the chrome's More sheet
-(`ViewerState::quality`, empty on desktop = no row), the choice in `<files dir>/viewer.txt`,
-`debug.dxr.gs.quality` overrides it. Call `g_quality.hold()` whenever something other than
-the splats decides the frame rate. Unit tests: `gs_render_quality_test`,
+between `DXR_GS_SCALE` and the level, and, when the floor scale is not enough,
+`setMaxRadiusFracOverride` (a splat size cap; Android's Performance has it too; an explicit
+`DXR_GS_MAX_RADIUS_FRAC` wins); the row is in the chrome's More sheet
+(`ViewerState::quality`, empty on desktop = no row), the choice and Auto's last state in
+`<files dir>/viewer.txt`, `debug.dxr.gs.quality` overrides it. Call `g_quality.hold()`
+whenever something other than the splats decides the frame rate. Unit tests: `gs_render_quality_test`,
 `gs_adaptive_scale_test`, `gs_renderer_choice_test` (run in CI's Linux job).
 
 ## Input handling

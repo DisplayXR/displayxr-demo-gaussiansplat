@@ -760,14 +760,21 @@ and has a fourth value, **Auto**, which is the default. Auto starts at full size
 When frames are being missed it lowers the scale of each view, in steps of 0.05
 and never below 0.5, until they arrive in time. When everything has been on time
 for a few seconds it tries a higher scale, and goes back if that one misses
-frames; each failed try doubles the wait before the next, up to a minute. A new
-scene keeps the scale and starts the wait over. It does not measure while a scene
+frames; each failed try doubles the wait before the next, up to a minute. If
+frames are still missed at 0.5, Auto also caps how large a single splat is drawn
+(a radius of 0.10 of the view height, the `DXR_GS_MAX_RADIUS_FRAC` lever), which
+helps scenes with very large splats; the cap is the first thing it takes off
+again. **Performance** always has this cap on Android; Full and Balanced never
+do. A new scene keeps the scale and starts the wait over. It does not measure while a scene
 loads, while the Library covers it, or in the first second after the app comes
 back. The sheet shows the scale while it is below full size (`Auto · 70%`), and
-logcat has one `AUTOSCALE scale=... (was ...)` line per change. The choice is
-remembered in the app's own `viewer.txt`. `adb shell setprop debug.dxr.gs.quality
+logcat has one `AUTOSCALE scale=... (was ...) cap=...` line per change. The choice is
+remembered in the app's own `viewer.txt`, together with the state Auto settled in
+(`auto_scale`, `auto_cap`), where the next launch starts. `adb shell setprop debug.dxr.gs.quality
 auto|full|balanced|performance` overrides it at launch while the property is set,
-and `debug.dxr.gs.scale` still wins over everything. Rules:
+and `debug.dxr.gs.scale` still wins over everything (and then nothing is capped
+unless `debug.dxr.gs.maxradiusfrac` says so, which always wins for the cap, 0
+included). Rules:
 `3dgs_common/gs_adaptive_scale.{h,cpp}`.
 
 On **Android** each one also falls back to its historical `debug.dxr.gs.*`
@@ -788,7 +795,7 @@ change the image are off until you ask for them.
 | `DXR_GS_SCALE` | `1.0` | **yes** | Render the whole pipeline at `scale ×` the eye viewport, then upscale-blit. Range `(0.05, 1.0]`. When set it wins over the render quality, Android's Auto included. Measured a *regression* on macOS/MoltenVK (the render pass still clears and stores the full-size attachment) — measure before trusting it on a new backend. |
 | `DXR_GS_KEEP` | `1.0` | **yes** | Load-time decimation: keep this fraction of gaussians, hash-selected so the thinning is spatially uniform regardless of file order. |
 | `DXR_GS_CULL_ALPHA` | `0` | **yes** | Load-time cull of gaussians below this opacity. Unlike `DXR_GS_INVISIBLE_CULL` this removes splats that *are* visible. |
-| `DXR_GS_MAX_RADIUS_FRAC` | `0` (off) | **yes** | Cap the on-screen splat radius at this fraction of the render height, to bound the overdraw of sky-sized mega-splats. |
+| `DXR_GS_MAX_RADIUS_FRAC` | `0` (off) | **yes** | Cap the on-screen splat radius at this fraction of the render height, to bound the overdraw of sky-sized mega-splats. When set, also to `0`, it wins over the cap that [render quality](#render-quality) applies on Android. |
 | `DXR_GS_COMPACT` | `0` (off) | no | Draw only the gaussians that survived preprocess, via `vkCmdDrawIndirect` (graphics path only; the compute path already compacts through its prefix sum). Lossless, but measured *slower* on macOS/MoltenVK and it removes almost nothing at a rest pose. |
 | `DXR_GS_DUMP` | unset | no | Write the internal render target (pre-blit, pre-upscale) to this path as a PNG, once, then stop. For diffing two runs. |
 | `DXR_GS_DUMP_FRAME` | `240` | no | Which eye `DXR_GS_DUMP` fires on. |
