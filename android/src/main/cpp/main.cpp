@@ -3163,9 +3163,29 @@ process_touch_event(int32_t action, int32_t count, float x0, float y0, float x1,
 			if (g_orbit_motion.inputSuppressed()) break;
 			// macOS/Windows gauss: 0.005 rad/px, sign-flipped so the display tracks
 			// the finger; pitch clamped to the scene's range.
-			float yaw = g_orbit_yaw.load(std::memory_order_relaxed) - dx * 0.005f;
-			const float pitch =
-			    g_pitch_range.clamp(g_orbit_pitch.load(std::memory_order_relaxed) - dy * 0.005f);
+			//
+			// A photo scene only turns inside a small cone, so the same rate would
+			// reach its edge after a few millimetres. There the drag is a share of
+			// the window: half its width (or height) takes the scene to the edge,
+			// and the angle stops at the edge so the way back starts at once.
+			float gx = 0.005f, gy = 0.005f;
+			const bool photo = g_camera_rig_active;
+			const float cone = kGsRigMaxAngleDeg * 3.14159265f / 180.0f;
+			if (photo) {
+				const uint32_t ww = g_win_px_w.load(std::memory_order_relaxed);
+				const uint32_t wh = g_win_px_h.load(std::memory_order_relaxed);
+				if (ww > 0 && wh > 0) {
+					gx = 2.0f * cone / (float)ww;
+					gy = 2.0f * cone / (float)wh;
+				}
+			}
+			float yaw = g_orbit_yaw.load(std::memory_order_relaxed) - dx * gx;
+			float pitch =
+			    g_pitch_range.clamp(g_orbit_pitch.load(std::memory_order_relaxed) - dy * gy);
+			if (photo) {
+				yaw = std::min(cone, std::max(-cone, yaw));
+				pitch = std::min(cone, std::max(-cone, pitch));
+			}
 			g_orbit_yaw.store(yaw, std::memory_order_relaxed);
 			g_orbit_pitch.store(pitch, std::memory_order_relaxed);
 		}
