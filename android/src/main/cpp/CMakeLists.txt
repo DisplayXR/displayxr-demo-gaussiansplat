@@ -159,10 +159,9 @@ find_package(OpenXR REQUIRED CONFIG)
 FetchContent_Declare(displayxr_common_rules
     GIT_REPOSITORY https://github.com/DisplayXR/displayxr-common.git
     # v2.43.0 (displayxr-common#106): displayxr::ui.
-    # displayxr-common#109: dxr::AutoRenderScale. A commit of its branch: move to the tag
-    # that ships it before a release.
-    GIT_TAG 3284620e2ac4b17e7a9208583f86cb568a51ba3d
-    GIT_SHALLOW FALSE)
+    # v2.45.0 (displayxr-common#109): dxr::AutoRenderScale.
+    GIT_TAG v2.45.0
+    GIT_SHALLOW TRUE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)
     FetchContent_Populate(displayxr_common_rules)

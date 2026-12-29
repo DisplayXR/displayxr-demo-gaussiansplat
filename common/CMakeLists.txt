@@ -73,11 +73,10 @@ FetchContent_Declare(
     #   draw with it. v2.37..v2.42 also bring dxr::ModeTable's live mode-table follow
     #   (v2.37.0) and the Ctrl+Shift+3 2D/3D chord (v2.39.0), which retires the bare V
     #   key in the Windows input handler.
-    # displayxr-common#109: dxr::AutoRenderScale (common/auto_render_scale.h), the
-    #   automatic render quality's controller. A commit of its branch: move to the tag that
-    #   ships it before a release.
-    GIT_TAG 3284620e2ac4b17e7a9208583f86cb568a51ba3d
-    GIT_SHALLOW FALSE
+    # v2.45.0 (displayxr-common#109): dxr::AutoRenderScale (common/auto_render_scale.h),
+    #   the automatic render quality's controller.
+    GIT_TAG v2.45.0
+    GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(displayxr_common)
 
