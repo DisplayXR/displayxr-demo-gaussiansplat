@@ -103,6 +103,9 @@ struct GsAutoRenderer {
     //! Leave the loaded scene out of the picture: see GsRenderer. A no-op before init().
     void setSceneHidden(bool hidden);
     bool sceneHidden() const;
+    //! Draw the scene part-way through its reveal (gs_reveal.h): see GsRenderer.
+    void setReveal(const GsRevealBlock* block);
+    bool revealing() const;
     const std::string& scenePath() const;
     const std::string& lastLoadError() const;
     const GsSceneCamera& sceneCamera() const;

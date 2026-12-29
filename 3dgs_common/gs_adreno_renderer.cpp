@@ -22,6 +22,7 @@
 #include "gs_scene_fit.h"
 #include "gs_backdrop.h"
 
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <cmath>
@@ -63,8 +64,11 @@ struct alignas(16) GsUniformBuffer {
     float clip_far;
     float clip_fade_frac;
     float clip_near;
+    float pad;
+    GsRevealBlock reveal;  // gs_reveal.h; read by the reveal pipeline only
 };
-static_assert(sizeof(GsUniformBuffer) == 176, "GsUniformBuffer must be 176 bytes");
+static_assert(offsetof(GsUniformBuffer, reveal) == 176 && sizeof(GsUniformBuffer) == 272,
+              "GsUniformBuffer must match the shader block");
 
 // ── Preprocess push constants (mirror of PreprocPush in adreno_preprocess.comp) ──
 // The perf levers ride here rather than in the UBO so they stay per-dispatch
@@ -781,7 +785,13 @@ bool GsAdrenoRenderer::createSceneResources() {
     layoutPreprocess_ = makePipeLayout(device_, {dslPreprocessSet0_, dslPreprocessSet1_},
                                        sizeof(GsPreprocPush));
     { VkShaderModule m = makeModule(device_, adreno_preprocess_comp_data, sizeof(adreno_preprocess_comp_data));
-      pipePreprocess_ = makeCompute(device_, layoutPreprocess_, m); vkDestroyShaderModule(device_, m, nullptr); }
+      pipePreprocess_ = makeCompute(device_, layoutPreprocess_, m);
+      // The same shader with the reveal compiled in (constant 0), for setReveal().
+      const VkBool32 on = VK_TRUE;
+      const VkSpecializationMapEntry entry = {0, 0, sizeof(on)};
+      const VkSpecializationInfo spec = {1, &entry, sizeof(on), &on};
+      pipePreprocessReveal_ = makeCompute(device_, layoutPreprocess_, m, &spec);
+      vkDestroyShaderModule(device_, m, nullptr); }
 
     // ── keygen: attr → {keys, payloads} + push {count, depthMin, invRange, mode} ──
     dslKeys_ = makeDSL(device_, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -1150,6 +1160,7 @@ void GsAdrenoRenderer::updateUniforms(void* dst,
     ub.tan_fovx = (std::abs(p00) > 1e-6f) ? (1.0f / std::abs(p00)) : 1.0f;
     ub.tan_fovy = (std::abs(p11) > 1e-6f) ? (1.0f / std::abs(p11)) : 1.0f;
     ub.clip_far = clipFar; ub.clip_fade_frac = clipFadeFrac; ub.clip_near = clipNear;
+    ub.pad = 0.0f; ub.reveal = reveal_;
     // The ring's UBO is persistently mapped + host-coherent, and this slice
     // belongs to the open frame's slot and view alone — no flush, no race.
     memcpy(dst, &ub, sizeof(GsUniformBuffer));
@@ -1596,7 +1607,8 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
 
     // ── 1. preprocess: project + conic + SH + depth → attr[] ──
     if (splats) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipePreprocess_);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                          revealOn_ && pipePreprocessReveal_ ? pipePreprocessReveal_ : pipePreprocess_);
         VkDescriptorSet pp[] = {dsPreprocessSet0_, dsPreprocessSet1_[set]};
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layoutPreprocess_, 0, 2, pp, 1, &uboOffset);
         // #112: arm/disarm the pre-cull silhouette scatter. Session-level, not
@@ -1968,7 +1980,7 @@ void GsAdrenoRenderer::cleanupScene() {
     auto dl = [&](VkPipelineLayout& l){ if (l) { vkDestroyPipelineLayout(device_, l, nullptr); l = VK_NULL_HANDLE; } };
     auto ds = [&](VkDescriptorSetLayout& l){ if (l) { vkDestroyDescriptorSetLayout(device_, l, nullptr); l = VK_NULL_HANDLE; } };
 
-    dp(pipeCov3d_); dp(pipePreprocess_); dp(pipeKeys_); dp(pipeHist_); dp(pipeSort_); dp(pipeSplat_); dp(pipeBackdrop_);
+    dp(pipeCov3d_); dp(pipePreprocess_); dp(pipePreprocessReveal_); dp(pipeKeys_); dp(pipeHist_); dp(pipeSort_); dp(pipeSplat_); dp(pipeBackdrop_);
     for (uint32_t s = 0; s < kMaxSets; s++) {
         if (framebuffer_[s]) { vkDestroyFramebuffer(device_, framebuffer_[s], nullptr); framebuffer_[s] = VK_NULL_HANDLE; }
     }
@@ -2015,6 +2027,7 @@ void GsAdrenoRenderer::cleanupScene() {
 void GsAdrenoRenderer::cleanup() {
     if (device_ == VK_NULL_HANDLE) return;
     sceneHidden_ = false;
+    revealOn_ = false;
     abortAdopt();
     cleanupScene();          // ends + waits the ring
     ring_.destroy();         // waitAll + frees cmd buffers, fences, UBO

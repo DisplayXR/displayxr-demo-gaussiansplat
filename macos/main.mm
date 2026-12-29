@@ -4635,6 +4635,20 @@ int main(int argc, char** argv) {
                                     g_gsRenderer.setBackdrop(bw > 0.0f);
                                     g_gsRenderer.setBackdropStrength(bw);
                                 }
+                                // A scene that has just landed assembles from its dots (gs_reveal.h): the orbit
+                                // pivot on the display rig, the convergence point on the camera rig. The Library
+                                // covers the scene: the reveal waits for it to go.
+                                {
+                                    std::vector<GsRevealView> rv((size_t)eyeCount);
+                                    for (int eye = 0; eye < eyeCount; eye++) rv[eye] = {viewMat[eye].data(), projMat[eye].data()};
+                                    const float convD = camRigDesc.convergenceDiopters > 0.0f ? 1.0f / camRigDesc.convergenceDiopters
+                                                                                               : g_camRig.pivotM;
+                                    const GsRevealFocus focus = camRig ? GsRevealFocus::Ahead(convD)
+                                                                       : GsRevealFocus::At(thumbPose.position.x, thumbPose.position.y,
+                                                                                           thumbPose.position.z);
+                                    g_loads.UpdateReveal(g_gsRenderer, rv.data(), eyeCount, focus,
+                                                         !gsbrowser::showing(), gsbrowser::reduced_motion());
+                                }
                                 g_gsRenderer.beginFrame();
                                 for (int eye = 0; eye < eyeCount; eye++) {
                                     // Geometric near/far culls come from the resolved

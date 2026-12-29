@@ -263,6 +263,10 @@ jobs:
       - name: Load wait unit test
         if: needs.DetectChanges.outputs.docs_only != 'true'
         run: ./build/3dgs_common/gs_load_wait_test
+      # A scene that has just loaded assembles (3dgs_common/gs_reveal.h). CPU-only.
+      - name: Reveal unit test
+        if: needs.DetectChanges.outputs.docs_only != 'true'
+        run: ./build/3dgs_common/gs_reveal_test
       # When two views can share one depth sort (graphics renderer). CPU-only.
       - name: Sort share unit test
         if: needs.DetectChanges.outputs.docs_only != 'true'

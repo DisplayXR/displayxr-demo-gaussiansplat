@@ -4752,6 +4752,20 @@ static void RenderThreadFunc(
                                 // mode (renderEye's transparentBg).
                                 g_gsRenderer.setBackdrop(vpBackdrop > 0.0f);
                                 g_gsRenderer.setBackdropStrength(vpBackdrop);  // a viewpoint move crossfades it
+                                // A scene that has just landed assembles from its dots (gs_reveal.h): the orbit
+                                // pivot on the display rig, the convergence point on the camera rig. The Library
+                                // covers the scene: the reveal waits for it to go.
+                                {
+                                    GsRevealView rv[8] = {};
+                                    for (int eye = 0; eye < eyeCount && eye < 8; eye++) rv[eye] = {viewMat[eye], projMat[eye]};
+                                    const float convD = camRigDesc.convergenceDiopters > 0.0f ? 1.0f / camRigDesc.convergenceDiopters
+                                                                                               : g_camRig.pivotM;
+                                    const GsRevealFocus focus = camRig ? GsRevealFocus::Ahead(convD)
+                                                                       : GsRevealFocus::At(thumbPose.position.x, thumbPose.position.y,
+                                                                                           thumbPose.position.z);
+                                    g_loads.UpdateReveal(g_gsRenderer, rv, eyeCount < 8 ? eyeCount : 8, focus,
+                                                         !gsbrowser::showing(), gsbrowser::reduced_motion());
+                                }
                                 g_gsRenderer.beginFrame();
                                 for (int eye = 0; eye < eyeCount; eye++) {
                                     // Row-major eye placement in the atlas; for 2×1 SBS

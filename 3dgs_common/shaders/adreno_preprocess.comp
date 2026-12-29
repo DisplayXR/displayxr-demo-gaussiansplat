@@ -36,6 +36,13 @@ layout (std140, set = 1, binding = 0) uniform Params {
     float clip_far;        // view-space far cull distance; 0 = disabled
     float clip_fade_frac;  // soft NEAR-clip band as a fraction of clip_near; 0 = hard cut (far always hard)
     float clip_near;       // view-space near cull distance; 0 = disabled
+    // The reveal's frame (reveal.glsl); read only by the REVEAL pipeline.
+    vec4 reveal_eye;
+    vec4 reveal_fwd;
+    vec4 reveal_right;
+    vec4 reveal_up;
+    vec4 reveal_focus;
+    vec4 reveal_misc;
 };
 
 layout (std430, set = 1, binding = 1) writeonly buffer VertexAttributes {
@@ -68,6 +75,12 @@ layout (push_constant) uniform PreprocPush {
 // (exp(power) <= 1 everywhere), so they can never pass the FS test.
 #define FLAG_INVISIBLE_CULL 2u
 
+// The renderer makes two pipelines of this shader: the everyday one, where all of the
+// reveal's code is compiled out, and the one it uses while a scene that has just loaded
+// assembles (setReveal).
+layout (constant_id = 0) const bool REVEAL = false;
+#include "reveal.glsl"
+
 layout (local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 mat3 get_projection_jacobian_approx(vec3 t) {
@@ -88,15 +101,29 @@ mat3 get_projection_jacobian_approx(vec3 t) {
     );
 }
 
-mat2 compute_cov2d(vec3 cam) {
+mat3 stored_sigma() {
     uint index = gl_GlobalInvocationID.x;
-    mat3 J = get_projection_jacobian_approx(cam);
-    mat3 W = transpose(mat3(view_mat));
-    mat3 Sigma = mat3(
+    return mat3(
         cov3ds[index * 6], cov3ds[index * 6 + 1], cov3ds[index * 6 + 2],
         cov3ds[index * 6 + 1], cov3ds[index * 6 + 3], cov3ds[index * 6 + 4],
         cov3ds[index * 6 + 2], cov3ds[index * 6 + 4], cov3ds[index * 6 + 5]
     );
+}
+
+// The covariance of precomp_cov3d.comp, for another scale (a dot of the reveal).
+mat3 scaled_sigma(vec3 scale) {
+    mat3 R = rotationFromQuaternion(vertices[gl_GlobalInvocationID.x].rotation);
+    mat3 S = mat3(1.0);
+    S[0][0] = scale.x;
+    S[1][1] = scale.y;
+    S[2][2] = scale.z;
+    mat3 M = S * R;
+    return transpose(M) * M;
+}
+
+mat2 compute_cov2d(vec3 cam, mat3 Sigma) {
+    mat3 J = get_projection_jacobian_approx(cam);
+    mat3 W = transpose(mat3(view_mat));
     mat3 T = W * J;
     mat3 cov2d = transpose(T) * Sigma * T;
     cov2d[0][0] += 0.3f;
@@ -204,6 +231,19 @@ void main() {
     // what this one culls, and needs it at its place in the order.
     vec4 p_view = view_mat * vertices[index].position;
     attr[index].depth = p_view.z;
+
+    // The reveal: from here on the gaussian is where it is NOW, so every test below
+    // (near, far, size) and the silhouette judge the dot that is drawn. Only the depth
+    // above, the sort key, stays that of its own place.
+    vec4 position = vertices[index].position;
+    float reveal_lp = 1.0;
+    if (REVEAL) {
+        reveal_lp = revealLocal(position.xyz);
+        if (reveal_lp < 1.0) {
+            position.xyz = revealCenter(position.xyz, reveal_lp);
+            p_view = view_mat * position;
+        }
+    }
     if (p_view.z <= 0.2f) {
         return;
     }
@@ -233,6 +273,11 @@ void main() {
 
     // Effective opacity — exactly what splat.frag receives as v_opacity.
     float opacity = vertices[index].scale_opacity.w * opacity_scale;
+    float reveal_grown = 1.0;
+    if (REVEAL && reveal_lp < 1.0) {
+        reveal_grown = revealGrown(reveal_lp);
+        opacity *= mix(RV_FLIGHT_ALPHA, 1.0, reveal_grown);
+    }
 
     // Exactly-invisible cull. alpha = min(0.99, opacity * exp(power)) and
     // power <= 0 for a positive-definite conic, so alpha <= opacity at every
@@ -244,11 +289,15 @@ void main() {
         return;
     }
 
-    vec4 p_hom = proj_mat * vertices[index].position;
+    vec4 p_hom = proj_mat * position;
     float p_w = 1.0f / p_hom.w;
     vec3 ndc = vec3(p_hom.xyz * p_w);
 
-    mat2 cov2d = compute_cov2d(p_view.xyz);
+    mat3 sigma = stored_sigma();
+    if (REVEAL && reveal_lp < 1.0) {
+        sigma = scaled_sigma(revealScale(vertices[index].scale_opacity.xyz, position.xyz, reveal_grown));
+    }
+    mat2 cov2d = compute_cov2d(p_view.xyz, sigma);
     float det = determinant(cov2d);
     if (det <= 0.0) {
         return;
@@ -299,7 +348,11 @@ void main() {
 
     attr[index].conic_opacity.xyz = vec3(conic[0][0], conic[0][1], conic[1][1]);
     attr[index].conic_opacity.w = opacity;
-    attr[index].color_radii.xyz = compute_sh();
+    vec3 color = compute_sh();  // of its own place: a dot keeps its colour on the way
+    if (REVEAL && reveal_lp < 1.0) {
+        color += RV_GLOW * (1.0 - reveal_grown);
+    }
+    attr[index].color_radii.xyz = color;
     attr[index].color_radii.w = radii;
     attr[index].uv = uv;
     attr[index].magic = MAGIC;

@@ -9,6 +9,7 @@
 #include "gs_load_wait.h"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 
 namespace {
@@ -94,14 +95,17 @@ void TestWait() {
 void TestShowScope() {
     struct Renderer {
         bool hidden = false;
+        bool revealing = true;
         bool sceneHidden() const { return hidden; }
         void setSceneHidden(bool h) { hidden = h; }
+        void setReveal(std::nullptr_t) { revealing = false; }
     } r;
     for (bool before : {true, false}) {
         r.hidden = before;
+        r.revealing = true;
         {
             const GsShowSceneScope<Renderer> show(r);
-            CHECK(!r.hidden);  // the picture has its scene
+            CHECK(!r.hidden && !r.revealing);  // the picture has its scene, assembled
         }
         CHECK(r.hidden == before);
     }
