@@ -44,6 +44,8 @@ struct FakeRenderer {
     bool hidden = false;    // the scene is not drawn
     void setSceneHidden(bool h) { hidden = h; }
     bool sceneHidden() const { return hidden; }
+    float reveal = 1.0f;    // how far the scene is assembled in the next picture
+    void setReveal(const GsRevealBlock* b) { reveal = b ? b->amount : 1.0f; }
 
     GsPrepareConfig prepareConfig() const { return GsPrepareConfig(); }
     static std::unique_ptr<GsPreparedScene> prepareScene(const char* path, const GsPrepareConfig&, std::string* err)
@@ -243,6 +245,43 @@ void TestWait()
     Check(queue.UpdateWait(r, true) == 0.0f && !r.hidden, "no wait left after Shutdown");
 }
 
+// A scene that Load() brought in assembles from the first frame that shows it; one that
+// failed, was cancelled or came through LoadNow() is there at once.
+void TestReveal()
+{
+    FakeRenderer r;
+    r.scene = "old";
+    GsLoadQueue queue;
+    queue.UpdateWait(r, true);
+    const float view[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -2, 1};
+    const float proj[16] = {2, 0, 0, 0, 0, 2, 0, 0, 0, 0, -1, -1, 0, 0, -0.1f, 0};
+    const GsRevealView eye = {view, proj};
+    const GsRevealFocus focus = GsRevealFocus::At(0, 0, 0);
+    auto frame = [&](bool drawn, bool still = false) { return queue.UpdateReveal(r, &eye, 1, focus, drawn, still); };
+    auto note = [](const GsLoadOutcome&) {};
+
+    Check(!frame(true) && r.reveal == 1.0f, "nothing landed: the scene is as it is");
+    queue.Load(r, "a", note);
+    Check(!frame(true) && r.reveal == 1.0f, "nothing assembles while the load is on");
+    Check(PumpUntilIdle(queue, r, 2000) && queue.Revealing(), "a lands, ready to assemble");
+    Check(frame(false) && r.reveal == 1.0f, "the Library covers it: waiting");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    Check(frame(true) && r.reveal == 0.0f, "the first frame that shows it is the start");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    Check(frame(true) && r.reveal > 0.0f && r.reveal < 1.0f, "... and it goes on");
+    Check(queue.LoadNow(r, "b") && r.reveal == 1.0f && !queue.Revealing(), "LoadNow shows its scene at once");
+    Check(!frame(true) && r.reveal == 1.0f, "... in every frame");
+
+    queue.Load(r, "bad-c", note);
+    Check(PumpUntilIdle(queue, r, 2000) && !queue.Revealing(), "a failed load: the old scene is just back");
+    queue.Load(r, "slow-d", note);
+    queue.Cancel(r);
+    Check(!queue.Revealing(), "a cancelled load: the same");
+    queue.Load(r, "e", note);
+    Check(PumpUntilIdle(queue, r, 2000), "e lands");
+    Check(!frame(true, true) && r.reveal == 1.0f && !queue.Revealing(), "reduced motion: there at once");
+}
+
 void TestMemoryRule()
 {
     const uint64_t MB = 1ull << 20, GB = 1ull << 30;
@@ -321,6 +360,7 @@ int main()
 {
     TestQueue();
     TestWait();
+    TestReveal();
     TestMemoryRule();
     TestPlyCancel();
     std::printf("gs_load_queue_test: %d/%d checks passed\n", g_checks - g_failures, g_checks);

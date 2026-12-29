@@ -23,6 +23,7 @@
  * stop, its result is dropped, and its `done` never runs. A failure shows the old scene
  * again (if it was not dropped) and runs `done` with ok = false, where the leg shows its
  * message.
+ * A scene that lands assembles from a swarm of dots (gs_reveal.h, UpdateReveal()).
  * Everything that depends on "loaded" (framing, viewpoints, the backdrop, the
  * thumbnail, Recent, the title, the MCP state) goes in `done`, which runs on the
  * render thread right after the swap, in the order it always ran.
@@ -40,6 +41,7 @@
 #pragma once
 
 #include "gs_load_wait.h"
+#include "gs_reveal.h"
 #include "gs_scene_prepare.h"
 
 #include <atomic>
@@ -91,6 +93,8 @@ public:
     bool LoadNow(R& renderer, const std::string& path)
     {
         Cancel(renderer);
+        reveal_.Cancel();  // the picture is the finished scene from its first frame
+        renderer.setReveal(nullptr);
         return renderer.loadScene(path.c_str());
     }
     // Once a frame on the render thread, outside the renderer's beginFrame/endFrame:
@@ -120,6 +124,21 @@ public:
         renderer.setSceneHidden(wait_.HidesScene());
         return wait_.Alpha(NowSeconds());
     }
+    // Once a frame on the render thread, just before the scene's views are drawn: the
+    // reveal of a scene that Pump() brought in (gs_reveal.h). `views` are the matrices
+    // renderEye() is about to get. `drawn`: this frame shows the scene; the reveal starts
+    // on the first one that does. `still`: the platform asks for reduced motion. True
+    // while it plays or waits to.
+    template <class R>
+    bool UpdateReveal(R& renderer, const GsRevealView* views, int count, const GsRevealFocus& focus, bool drawn,
+                      bool still)
+    {
+        const bool shows = drawn && renderer.hasScene() && !renderer.sceneHidden();
+        renderer.setReveal(reveal_.Update(NowSeconds(), views, count, focus, shows, still));
+        return reveal_.Active();
+    }
+    // A scene that landed assembles, or is about to.
+    bool Revealing() const { return reveal_.Active(); }
     // The memory rule freed the old scene for the load in flight: nothing is on screen
     // until it lands.
     bool OldSceneDropped() const { return active_ != nullptr && oldDropped_; }
@@ -147,6 +166,8 @@ private:
         wait_.End();
         renderer.setSceneHidden(false);
     }
+    // Not in a DXR_GS_DUMP run: it saves a frame by its number, and that frame is the scene.
+    static bool RevealWanted();
     static double NowSeconds()
     {
         return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -156,6 +177,7 @@ private:
     bool adopting_ = false;        // active_'s scene is uploading into the renderer
     bool oldDropped_ = false;
     GsLoadWait wait_;
+    GsReveal reveal_;
     uint64_t uploadBudget_ = 48ull << 20;
     std::chrono::steady_clock::time_point activeSince_;
 };
@@ -188,6 +210,7 @@ void GsLoadQueue::Pump(R& renderer)
     if (r == 0) return;
     adopting_ = false;
     EndWait(renderer);
+    if (r == 1 && RevealWanted()) reveal_.Arm();
     Finish(r == 1, r == 1 ? std::string() : renderer.lastLoadError());
 }
 

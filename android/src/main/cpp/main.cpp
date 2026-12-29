@@ -2753,6 +2753,32 @@ render_frame()
 						g_gs.setBackdrop(bw > 0.0f);
 						g_gs.setBackdropStrength(bw);
 					}
+					// A scene that has just landed assembles from its dots (gs_reveal.h): the
+					// orbit pivot on the display rig, the convergence point on the camera
+					// rig. The Library covers the scene: the reveal waits for it to go.
+					if (splats) {
+						// The matrices the loop below makes (the clip planes play no part here).
+						Mat4 rv_view[kViewCount], rv_proj[kViewCount];
+						GsRevealView rv[kViewCount] = {};
+						const uint32_t rv_count = g_loads.Revealing() ? kViewCount : 0;
+						for (uint32_t i = 0; i < rv_count; ++i) {
+							XrFovf fov = views[i].fov;
+							if (cam_rig) {
+								fov.angleLeft = std::atan(std::tan(fov.angleLeft) + cam_shift_u);
+								fov.angleRight = std::atan(std::tan(fov.angleRight) + cam_shift_u);
+								fov.angleUp = std::atan(std::tan(fov.angleUp) + cam_shift_v);
+								fov.angleDown = std::atan(std::tan(fov.angleDown) + cam_shift_v);
+							}
+							rv_view[i] = mat4_mul(view_matrix_from_pose(views[i].pose), splat_model);
+							rv_proj[i] = mat4_from_xr_fov(fov, 0.01f, 100.0f);
+							rv[i] = {rv_view[i].m, rv_proj[i].m};
+						}
+						const GsRevealFocus focus =
+						    cam_rig ? GsRevealFocus::Ahead(cam_invd > 0.0f ? 1.0f / cam_invd : g_cam_rig.pivotM)
+						            : GsRevealFocus::At(g_scene_center[0], g_scene_center[1], g_scene_center[2]);
+						g_loads.UpdateReveal(g_gs, rv, (int)rv_count, focus, !gsbrowser::showing(),
+						                     gsbrowser::reduced_motion());
+					}
 					if (splats) g_gs.beginFrame();
 					for (uint32_t i = 0; i < kViewCount; ++i) {
 						const uint32_t tile_x = i * g_views[0].width;
@@ -2872,9 +2898,9 @@ render_frame()
 		log_xr_result("xrEndFrame", res);
 		return false;
 	}
-	// Auto render quality: measure this frame, unless a load, or the Library over the
-	// scene, decides the frame rate.
-	if (g_loads.Busy() || gsbrowser::showing()) {
+	// Auto render quality: measure this frame, unless a load, the Library over the scene,
+	// or the scene's dots on their way home decide the frame rate.
+	if (g_loads.Busy() || g_loads.Revealing() || gsbrowser::showing()) {
 		g_quality.hold();
 	} else if (rendered) {
 		std::string line;

@@ -16,6 +16,7 @@
 #include "gs_sog_loader.h"
 #include "gs_camera_rig.h"
 #include "gs_scene_fit.h"
+#include <cstddef>
 #include <cstdio>
 
 // On Android, printf() to stdout is NOT captured by logcat — only
@@ -58,8 +59,11 @@ struct alignas(16) GsUniformBuffer {
     float clip_far;            // offset 160 — view-space far cull (0 = disabled)
     float clip_fade_frac;      // offset 164 — soft NEAR-clip band as fraction of clip_near (0 = hard cut; far is always hard)
     float clip_near;           // offset 168 — view-space near cull (0 = disabled)
+    float pad;                 // offset 172
+    GsRevealBlock reveal;      // offset 176 — gs_reveal.h; read by the reveal pipeline only
 };
-static_assert(sizeof(GsUniformBuffer) == 176, "GsUniformBuffer must be 176 bytes");
+static_assert(offsetof(GsUniformBuffer, reveal) == 176 && sizeof(GsUniformBuffer) == 272,
+              "GsUniformBuffer must match the shader block");
 
 // ── Preprocess push constants (mirror of PreprocPush in preprocess.comp) ──
 // Identical layout to the graphics renderer's, deliberately: the two
@@ -394,6 +398,11 @@ bool GsRenderer::createPipelines()
         auto mod = createShaderModule(device_, preprocess_comp_data,
                                       sizeof(preprocess_comp_data));
         pipePreprocess_ = createComputePipeline(device_, layoutPreprocess_, mod);
+        // The same shader with the reveal compiled in (constant 0), for setReveal().
+        const VkBool32 on = VK_TRUE;
+        const VkSpecializationMapEntry entry = {0, 0, sizeof(on)};
+        const VkSpecializationInfo spec = {1, &entry, sizeof(on), &on};
+        pipePreprocessReveal_ = createComputePipeline(device_, layoutPreprocess_, mod, &spec);
         vkDestroyShaderModule(device_, mod, nullptr);
     }
 
@@ -1540,6 +1549,8 @@ void GsRenderer::updateUniforms(const float viewMatrix[16], const float projMatr
     ub.clip_fade_frac = clipFadeFrac;
     // Near cull (view-space forward distance). 0 = disabled.
     ub.clip_near = clipNear;
+    ub.pad = 0.0f;
+    ub.reveal = reveal_;
 
     // Map and write
     void* mapped = nullptr;
@@ -1651,7 +1662,8 @@ void GsRenderer::renderEye(VkImage swapchainImage,
         }
 
         // Preprocess dispatch
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipePreprocess_);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                          revealOn_ && pipePreprocessReveal_ ? pipePreprocessReveal_ : pipePreprocess_);
         VkDescriptorSet ppSets[] = {dsPreprocessSet0_, dsPreprocessSet1_};
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
             layoutPreprocess_, 0, 2, ppSets, 0, nullptr);
@@ -2553,6 +2565,7 @@ void GsRenderer::cleanup()
 {
     if (!device_) return;
     sceneHidden_ = false;
+    revealOn_ = false;
     vkDeviceWaitIdle(device_);
     abortAdopt();
 
@@ -2562,6 +2575,7 @@ void GsRenderer::cleanup()
     auto dp = [&](VkPipeline& p) { if (p) { vkDestroyPipeline(device_, p, nullptr); p = VK_NULL_HANDLE; } };
     dp(pipePrecompCov3d_);
     dp(pipePreprocess_);
+    dp(pipePreprocessReveal_);
     dp(pipePrefixSum_);
     dp(pipePreprocessSort_);
     dp(pipeHist_);

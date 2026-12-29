@@ -131,7 +131,7 @@ foreach(S ${GS_SHADERS})
         COMMAND ${GLSLANGVALIDATOR_COMMAND}
             -V --target-env vulkan1.2 -I${SHADER_DIR}
             ${SHADER_DIR}/${S} --vn ${VN}_data -o ${HDR}
-        DEPENDS ${SHADER_DIR}/${S} ${SHADER_DIR}/common.glsl ${SHADER_DIR}/backdrop.glsl
+        DEPENDS ${SHADER_DIR}/${S} ${SHADER_DIR}/common.glsl ${SHADER_DIR}/backdrop.glsl ${SHADER_DIR}/reveal.glsl
         COMMENT "Compiling SPIR-V: ${S}")
     list(APPEND SHADER_HEADERS ${HDR})
 endforeach()

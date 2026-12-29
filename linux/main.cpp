@@ -3539,6 +3539,40 @@ int main(int argc, char** argv) {
                         g_gsRenderer.setBackdrop(bw > 0.0f);
                         g_gsRenderer.setBackdropStrength(bw);
                     }
+                    // A scene that has just landed assembles from its dots (gs_reveal.h): the orbit
+                    // pivot on the display rig, the convergence point on the camera rig. The Library
+                    // covers the scene: the reveal waits for it to go.
+                    if (frameBracket) {
+                        // The matrices the loop below makes (the clip planes play no part here).
+                        float rvView[8][16], rvProj[8][16];
+                        GsRevealView rv[8] = {};
+                        const int rvCount = !g_loads.Revealing() ? 0 : eyeCount < 8 ? eyeCount : 8;
+                        for (int eye = 0; eye < rvCount; eye++) {
+                            const XrView& v = views[eye < (int)runtimeViewCount ? eye : 0];
+                            XrFovf fov = v.fov;
+                            mat4_view_from_xr_pose(rvView[eye], v.pose);
+                            if (useRig && camRig) {
+                                fov.angleLeft  = atanf(tanf(fov.angleLeft)  + camShiftU);
+                                fov.angleRight = atanf(tanf(fov.angleRight) + camShiftU);
+                                fov.angleUp    = atanf(tanf(fov.angleUp)    + camShiftV);
+                                fov.angleDown  = atanf(tanf(fov.angleDown)  + camShiftV);
+                                if (camOrbiting) {
+                                    float combined[16];
+                                    mat4_multiply(combined, rvView[eye], camSceneOrbit);
+                                    memcpy(rvView[eye], combined, sizeof(combined));
+                                }
+                            }
+                            mat4_from_xr_fov(rvProj[eye], fov, 0.01f, 100.0f);
+                            rv[eye] = {rvView[eye], rvProj[eye]};
+                        }
+                        const float convD = camRigDesc.convergenceDiopters > 0.0f ? 1.0f / camRigDesc.convergenceDiopters
+                                                                                   : g_camRig.pivotM;
+                        const GsRevealFocus focus = camRig ? GsRevealFocus::Ahead(convD)
+                                                           : GsRevealFocus::At(thumbPose.position.x, thumbPose.position.y,
+                                                                               thumbPose.position.z);
+                        g_loads.UpdateReveal(g_gsRenderer, rv, rvCount, focus,
+                                             !gsbrowser::showing(), gsbrowser::reduced_motion());
+                    }
                     if (frameBracket) g_gsRenderer.beginFrame();
                     for (int eye = 0; eye < eyeCount; eye++) {
                         int srcView = eye < (int)runtimeViewCount ? eye : 0;

@@ -264,8 +264,11 @@ void chrome_poke();
 // chip. The other setting chips (2D / 3D, auto-rotate, the rig, 3D depth, focus, hands, leaving
 // see-through) come from the ViewerState by themselves.
 void chrome_note_reset();
-// Any thread: the platform asks for reduced motion (the chip shows / hides without fades).
+// Any thread: the platform asks for reduced motion (the chip shows / hides without fades,
+// a scene that landed is there at once).
 void chrome_reduced_motion(bool reduced);
+// Any thread: ... and whether it does (false until the leg says so).
+bool reduced_motion();
 // Any thread, no HUD needed: the part of a width x height window (any unit, with
 // px_per_dp of them per dp; insets in the same unit: left, top, right, bottom) that the
 // viewer chrome leaves to the scene -- below the top bar, above the bottom dock (portrait)

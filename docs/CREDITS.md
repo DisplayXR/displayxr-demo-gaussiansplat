@@ -35,6 +35,33 @@ entries), made with adaptive decimation, under the same file name.
   `"authored"`) added; the splats are unchanged on desktop, and the Android copies keep
   about 400,000 splats each. Source and licence: to confirm.
 
+## The reveal of a scene that has just loaded
+
+The motion is the DisplayXR web SDK's "assemble" effect. Its hash and noise functions
+(`3dgs_common/shaders/reveal.glsl`, mirrored in `3dgs_common/gs_reveal.h`) are adapted from
+the PlayCanvas engine, `scripts/esm/gsplat/shader-effect-dissolve.mjs` (v2.22.3), under the
+MIT licence:
+
+> Copyright (c) 2011-2026 PlayCanvas Ltd.
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in
+> all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+> THE SOFTWARE.
+
 ## About-screen text
 
 > Sample scene and icon: "butterfly" Gaussian splat, from the examples of the Spark renderer (sparkjs.dev). Author and licence: TODO.

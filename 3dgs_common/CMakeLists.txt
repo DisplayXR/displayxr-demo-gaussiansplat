@@ -235,6 +235,7 @@ foreach(GLSL_REL ${SHADER_SOURCES})
             --vn ${VARNAME}
             -o ${HEADER}
         DEPENDS ${GLSL_SRC} ${SHADER_INCLUDE_DIR}/common.glsl ${SHADER_INCLUDE_DIR}/backdrop.glsl
+                ${SHADER_INCLUDE_DIR}/reveal.glsl
         COMMENT "Compiling SPIR-V: ${GLSL_NAME}"
     )
     list(APPEND SHADER_HEADERS ${HEADER})
@@ -430,6 +431,17 @@ if(NOT ANDROID)
     set_target_properties(gs_load_wait_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     if(MSVC)
         set_target_properties(gs_load_wait_test PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        )
+    endif()
+
+    # gs_reveal_test: a scene that has just loaded assembles (gs_reveal.h): when it runs, the
+    # frame it is taken in, and where the dots are (a mirror of the shader). CPU-only.
+    add_executable(gs_reveal_test gs_reveal_test.cpp)
+    target_link_libraries(gs_reveal_test PRIVATE gs_renderer ${SPZ_ZLIB_TARGET})
+    set_target_properties(gs_reveal_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    if(MSVC)
+        set_target_properties(gs_reveal_test PROPERTIES
             MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
         )
     endif()

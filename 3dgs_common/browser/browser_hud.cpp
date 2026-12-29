@@ -1179,6 +1179,12 @@ chrome_reduced_motion(bool reduced)
 }
 
 bool
+reduced_motion()
+{
+	return g_reduced_motion.load(std::memory_order_relaxed);
+}
+
+bool
 chrome_content_area(float width, float height, float px_per_dp, const float insets[4], bool touch,
                     bool chrome_shown, float out[4])
 {

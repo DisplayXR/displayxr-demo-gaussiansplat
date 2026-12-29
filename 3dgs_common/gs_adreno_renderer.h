@@ -53,6 +53,7 @@
 #include <vector>
 #include "gs_perf_knobs.h"
 #include "gs_render_quality.h"
+#include "gs_reveal.h"      // GsRevealBlock
 #include "gs_sort_share.h"
 #include "gs_vulkan_utils.h"
 #include "vk_frame_ring.h"  // displayxr-common (displayxr::rules) >= v2.28.0
@@ -92,6 +93,14 @@ struct GsAdrenoRenderer {
     //! sets it while another scene loads (gs_load_wait.h).
     void setSceneHidden(bool hidden) { sceneHidden_ = hidden; }
     bool sceneHidden() const { return sceneHidden_; }
+    //! Draw the scene part-way through its reveal (gs_reveal.h) from the next renderEye() on;
+    //! nullptr: as it is. The block is copied. GsLoadQueue::UpdateReveal sets it every frame.
+    void setReveal(const GsRevealBlock* block)
+    {
+        revealOn_ = block != nullptr && block->amount < 1.0f;
+        if (revealOn_) reveal_ = *block;
+    }
+    bool revealing() const { return revealOn_; }
     const std::string& scenePath() const { return loadedScenePath_; }
 
     //! One-line reason the last loadScene() returned false (empty after a
@@ -303,6 +312,8 @@ private:
     bool initialized_ = false;
     bool sceneLoaded_ = false;
     bool sceneHidden_ = false;  // setSceneHidden()
+    bool revealOn_ = false;     // setReveal()
+    GsRevealBlock reveal_;
     std::string loadedScenePath_;
     std::string lastLoadError_;
     GsSceneCamera sceneCamera_;
@@ -475,6 +486,7 @@ private:
     // ── Compute pipelines (5) ──
     VkPipeline pipeCov3d_ = VK_NULL_HANDLE;
     VkPipeline pipePreprocess_ = VK_NULL_HANDLE;
+    VkPipeline pipePreprocessReveal_ = VK_NULL_HANDLE;  // while a scene assembles (setReveal)
     VkPipeline pipeKeys_ = VK_NULL_HANDLE;
     VkPipeline pipeHist_ = VK_NULL_HANDLE;
     VkPipeline pipeSort_ = VK_NULL_HANDLE;

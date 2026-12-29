@@ -1,6 +1,7 @@
 // Copyright 2026, The DisplayXR Project and its contributors
 // SPDX-License-Identifier: Apache-2.0
 #include "gs_load_queue.h"
+#include "gs_perf_knobs.h"
 
 #include "gs_scene_loader.h"
 
@@ -162,6 +163,12 @@ void GsLoadQueue::Finish(bool ok, const std::string& error)
     if (job->done) job->done(out);
     // oldDropped_ stays as it was until the next Load(): `done` has run, and a failed
     // load that dropped the old scene leaves nothing on screen.
+}
+
+bool GsLoadQueue::RevealWanted()
+{
+    char path[512] = {0};
+    return !gsperf::lookup("DXR_GS_DUMP", "debug.dxr.gs.dump", path, sizeof(path));
 }
 
 std::string GsLoadQueue::Requested() const { return active_ ? active_->requested : std::string(); }

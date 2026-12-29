@@ -214,6 +214,18 @@ as the synchronous form of the same two halves. Quit does not wait for a parse:
 `Shutdown(200)` detaches a worker that cannot stop yet and the desktop legs end with
 `GsQuitWithoutWaiting`.
 
+A scene that lands through `Pump` assembles from a swarm of dots in 2.6 s of wall-clock
+time, from the focus outward (`gs_reveal.h` + `shaders/reveal.glsl`, the web SDK's
+"assemble" with its defaults; the header has a C++ mirror of the shader, change the two
+together). Each leg calls `GsLoadQueue::UpdateReveal` just before `beginFrame`; the clock
+starts on the first frame that shows the scene (not under the Library). `LoadNow`, a
+`DXR_GS_DUMP` run, a failed or cancelled load, viewpoint moves and the platform's reduced-motion setting play nothing,
+and `GsShowSceneScope` draws the Library's picture whole. The renderers take the frame with
+`setReveal` and then use a second preprocess pipeline (specialization constant `REVEAL`);
+without it the everyday pipeline and its work are unchanged. Everything in the motion is a
+function of a splat's own centre and of ONE frame taken at the start (never of the eye), the
+sort keeps the splats' own depths, and every visibility test judges the dot where it is now.
+
 ## OpenXR + Vulkan integration notes
 
 - Uses `XR_KHR_vulkan_enable` (creates own VkInstance/Device).

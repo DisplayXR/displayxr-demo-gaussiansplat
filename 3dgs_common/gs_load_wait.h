@@ -72,13 +72,15 @@ private:
     double since_ = 0.0;
 };
 
-//! Draws a renderer's scene for the length of a scope although it is hidden: around an
-//! offscreen picture of it (gs_thumbnail.h) that comes due while another scene loads.
+//! Draws a renderer's scene for the length of a scope although it is hidden, and whole
+//! although it is still assembling: around an offscreen picture of it (gs_thumbnail.h).
+//! The reveal is not put back: GsLoadQueue::UpdateReveal sets it before each frame's views.
 template <class R>
 class GsShowSceneScope {
 public:
     explicit GsShowSceneScope(R& renderer) : renderer_(renderer), was_(renderer.sceneHidden()) {
         renderer_.setSceneHidden(false);
+        renderer_.setReveal(nullptr);
     }
     ~GsShowSceneScope() { renderer_.setSceneHidden(was_); }
     GsShowSceneScope(const GsShowSceneScope&) = delete;
