@@ -82,6 +82,7 @@
 #include "library_cache.h"  // dxr::library::ThumbnailKey / TrimThumbnailCache — the thumbnail cache
 #include "gs_thumbnail.h"   // GsThumbnailMaker — the Library's picture of a user scene
 #include "sample_splats.h"
+#include "gs_orbit_motion.h"  // OrbitMotion — the glide back on a reset
 #include "gs_capture_info.h"  // a photo-lifted scene's capture camera, for the Info panel
 #include "splat_safe_area.h"
 
@@ -358,11 +359,16 @@ float g_thumb_model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 //   double-tap     → focus: raycast the splat; the picked 3D point becomes the
 //                    orbit/spin PIVOT (g_scene_center), so orbit AND the auto-spin
 //                    rotate about the tapped feature, at its true depth.
-//   long-press     → reset (orbit/zoom + pivot back to the framed centroid)
+//   long-press     → reset: orbit, zoom and pivot glide back to the opening view
+//                    together; a new touch takes over from wherever they are
 std::atomic<float> g_orbit_yaw{0.0f};   // 1-finger drag, 0.005 rad/px, -= convention
 std::atomic<float> g_open_yaw{0.0f};    // the loaded scene's opening yaw (sample_splats.h); reset returns here
 std::atomic<float> g_orbit_pitch{0.0f}; // clamped ±1.5 rad
 std::atomic<float> g_zoom{1.0f};        // pinch: >1 zooms in (rig_vh = base/g_zoom)
+// The reset glide. Touch changes the pose on the UI thread and the glide on the render
+// thread, so both hold the mutex from reading it to writing it. No fling here.
+std::mutex g_orbit_mutex;
+gsorbit::OrbitMotion g_orbit_motion;
 
 // ── Load-time fit extents, cached so a viewport change can re-derive the base
 // without re-measuring the scene (they are properties of the CONTENT, not of
@@ -534,11 +540,11 @@ refit_for_viewport(float vp_w, float vp_h, const gsdemo::SafeArea &safe, const c
 	     g_zoom.load(std::memory_order_relaxed));
 }
 
-// Double-tap focus / long-press reset: the UI thread sets a pending tap NDC (or a
-// reset request); the render loop raycasts it (needs the located views) and
-// smooth-transitions g_scene_center — the recenter pivot build_splat_model rotates
-// about — toward the hit (focus) or the framed centroid (reset). 3D, so the tapped
-// feature's true depth becomes the pivot (and lands at the comfortable ZDP).
+// Double-tap focus: the UI thread sets a pending tap NDC; the render loop raycasts it
+// (needs the located views) and smooth-transitions g_scene_center — the recenter pivot
+// build_splat_model rotates about — toward the hit. 3D, so the tapped feature's true
+// depth becomes the pivot (and lands at the comfortable ZDP). A reset is a pending
+// request too: step_reset_glide starts it.
 std::atomic<bool> g_focus_pending{false};
 std::atomic<float> g_focus_ndc_x{0.0f};
 std::atomic<float> g_focus_ndc_y{0.0f};
@@ -548,6 +554,7 @@ bool g_pivot_transitioning = false;
 float g_pivot_from[3] = {0, 0, 0};
 float g_pivot_to[3] = {0, 0, 0};
 float g_pivot_t = 0.0f;
+constexpr float kPivotMoveS = 0.28f;
 float g_scene_center_orig[3] = {0, 0, 0}; // framed centroid (set at load) — reset target
 
 // ── Stored viewpoints (extras.displayxr.views; 3dgs_common/gs_viewpoints.h) ──
@@ -1328,6 +1335,51 @@ stage_asset(AAssetManager *mgr, const std::string &name, const std::string &out_
 	return ok;
 }
 
+// End a reset glide where it is, or one that waits to start.
+void
+stop_reset_glide()
+{
+	std::lock_guard<std::mutex> lk(g_orbit_mutex);
+	g_reset_pending.store(false, std::memory_order_relaxed);
+	g_orbit_motion.stop();
+}
+
+// Once a frame, before the rig pose is read: start a requested reset and advance the
+// glide. Yaw (the short way round), pitch, zoom and pivot arrive together
+// (gs_orbit_motion.h, as the reset on the desktop).
+void
+step_reset_glide(float dt)
+{
+	std::lock_guard<std::mutex> lk(g_orbit_mutex);
+	gsorbit::OrbitPose pose;
+	pose.yaw = g_orbit_yaw.load(std::memory_order_relaxed);
+	pose.pitch = g_orbit_pitch.load(std::memory_order_relaxed);
+	pose.zoom = g_zoom.load(std::memory_order_relaxed);
+	for (int a = 0; a < 3; a++) pose.pos[a] = g_scene_center[a];
+	// A move between viewpoints ends first: it writes the orbit itself.
+	if (!g_viewpoints.trans.Moving() && g_reset_pending.exchange(false, std::memory_order_acquire)) {
+		gsorbit::OrbitPose home;  // the camera rig's scene orbit rests at 0, 0
+		if (g_camera_rig_active) {
+			// A drag may have gone on past the cone the scene turns in: start at its edge.
+			g_cam_rig.ClampOrbit(pose.yaw, pose.pitch);
+		} else {
+			// The turntable's turn is undone as well: it becomes part of the yaw.
+			pose.yaw -= g_spin_angle;
+			g_spin_angle = 0.0f;
+			home.yaw = g_open_yaw.load(std::memory_order_relaxed);
+			home.pitch = g_open_pitch.load(std::memory_order_relaxed);
+		}
+		for (int a = 0; a < 3; a++) home.pos[a] = g_scene_center_orig[a];
+		g_pivot_transitioning = false;
+		g_orbit_motion.startReset(pose, home);
+	}
+	if (!g_orbit_motion.step(dt, pose)) return;
+	g_orbit_yaw.store(pose.yaw, std::memory_order_relaxed);
+	g_orbit_pitch.store(pose.pitch, std::memory_order_relaxed);
+	g_zoom.store(pose.zoom, std::memory_order_relaxed);
+	for (int a = 0; a < 3; a++) g_scene_center[a] = pose.pos[a];
+}
+
 // Which rig frames the loaded scene, from g_rig_flags: all-unset (every load)
 // means the file decides -- a `camera` block or a photo-lift signature means the
 // camera rig, otherwise the display rig and the auto-fit. The chrome's Object |
@@ -1341,6 +1393,7 @@ apply_rig_for_camera(const GsSceneCamera &view_cam)
 	// the auto-fit (fit_loaded_scene). A camera rig that cannot be resolved falls
 	// back to the display rig with a WARN rather than inventing intrinsics.
 	g_camera_rig_active = false;
+	stop_reset_glide();  // a new framing: nothing to glide back from
 	// The view's dxr.ipd_factor as the display rig takes it (read on that rig only).
 	g_display_file_ipd = GsDisplayRigFileIpd(view_cam);
 	g_display_file_parallax = GsDisplayRigFileParallax(view_cam);
@@ -1656,6 +1709,7 @@ apply_view(int i)
 void
 go_to_view(int target, const char *why)
 {
+	stop_reset_glide();
 	const float yaw = g_orbit_yaw.load(std::memory_order_relaxed);
 	const float pitch = g_orbit_pitch.load(std::memory_order_relaxed);
 	float cur_q[4];
@@ -1693,7 +1747,6 @@ frame_loaded_scene(const std::string &path, const std::string &title, const std:
 	g_spin_angle = 0.0f;
 	g_pivot_transitioning = false;
 	g_focus_pending.store(false, std::memory_order_relaxed);
-	g_reset_pending.store(false, std::memory_order_relaxed);
 
 	g_rig_flags = GsRigFlags();  // the file decides the first framing
 	apply_rig_for_loaded_scene();
@@ -2092,17 +2145,19 @@ render_frame()
 		// XrView{pose, fov}. Identity pose = display plane at the world
 		// origin; the recentered splat straddles it. The raw channel reports
 		// the DP's display-space eyes (verification/logging only — no HUD).
-		// Advance the pivot transition (double-tap focus / long-press reset), easing
-		// g_scene_center toward the target over ~0.4 s. build_splat_model recenters +
-		// spins about g_scene_center, so orbit AND the auto-spin pivot around it.
+		// Advance the pivot transition (double-tap focus), easing g_scene_center toward
+		// the target. build_splat_model recenters + spins about g_scene_center, so orbit
+		// AND the auto-spin pivot around it.
+		const float refit_dt = frame_dt_s();
 		if (g_pivot_transitioning) {
-			g_pivot_t += 0.06f; // ~16 frames at 60 fps
+			g_pivot_t += refit_dt / kPivotMoveS;
 			float u = g_pivot_t > 1.0f ? 1.0f : g_pivot_t;
 			const float s = u * u * (3.0f - 2.0f * u); // smoothstep
 			for (int a = 0; a < 3; a++)
 				g_scene_center[a] = g_pivot_from[a] + (g_pivot_to[a] - g_pivot_from[a]) * s;
 			if (u >= 1.0f) g_pivot_transitioning = false;
 		}
+		step_reset_glide(refit_dt);
 
 		// Tablet gestures applied to the rig: pinch → zoom (smaller vH = zoomed in),
 		// 2-finger drag → pan (rig position in its view plane), 1-finger drag →
@@ -2111,7 +2166,6 @@ render_frame()
 		// Advance the rotation refit, then apply the user's pinch on top: the
 		// zoom is RELATIVE to whatever the current base is, so a 2x pinch stays
 		// 2x across a rotation instead of the subject changing size.
-		const float refit_dt = frame_dt_s();
 		refit_update(refit_dt);
 		// The move between viewpoints: a camera-rig move unwinds the scene orbit it
 		// started from.
@@ -2401,17 +2455,6 @@ render_frame()
 				if (!cam_rig && g_auto_rotate && now - last > 10000) g_spin_angle += g_spin_speed;
 			}
 
-			// Long-press reset: ease the pivot back to the framed centroid (orbit/zoom
-			// were already reset on the UI thread).
-			if (g_reset_pending.exchange(false, std::memory_order_acquire)) {
-				for (int a = 0; a < 3; a++) {
-					g_pivot_from[a] = g_scene_center[a];
-					g_pivot_to[a] = g_scene_center_orig[a];
-				}
-				g_pivot_t = 0.0f;
-				g_pivot_transitioning = true;
-			}
-
 			// Double-tap focus: raycast the tapped point against the splat; the hit
 			// (in 3D) becomes the new pivot (g_scene_center), so orbit AND the auto-
 			// spin rotate about the tapped feature at its true depth — the Android
@@ -2470,6 +2513,7 @@ render_frame()
 				{ float l = sqrtf(rayDir[0]*rayDir[0] + rayDir[1]*rayDir[1] + rayDir[2]*rayDir[2]); if (l > 1e-6f) { rayDir[0] /= l; rayDir[1] /= l; rayDir[2] /= l; } }
 				float hit[3];
 				if (g_gs.pickGaussian(rayOrigin, rayDir, hit, 100.0f)) {
+					stop_reset_glide();  // it moves the pivot too
 					g_pivot_from[0] = g_scene_center[0];
 					g_pivot_from[1] = g_scene_center[1];
 					g_pivot_from[2] = g_scene_center[2]; g_pivot_to[0] = hit[0];
@@ -2893,6 +2937,7 @@ process_touch_event(int32_t action, int32_t count, float x0, float y0, float x1,
 	static bool two_finger = false;                        // a 2-finger gesture is active
 	static bool drag_valid = false;                        // a clean 1-finger drag
 
+	std::lock_guard<std::mutex> lk(g_orbit_mutex);  // against the reset glide
 	if (count >= 2) {
 		// ── two fingers: pinch-to-zoom ── (suppresses orbit). Two-finger pan was
 		// intentionally dropped — it competed with the pinch; lateral navigation is
@@ -2923,6 +2968,7 @@ process_touch_event(int32_t action, int32_t count, float x0, float y0, float x1,
 		if (action == AMOTION_EVENT_ACTION_POINTER_DOWN) {
 			pinch_last = dist;
 			two_finger = true;
+			g_orbit_motion.stop();  // the fingers take over from a reset glide
 			return;
 		}
 		if (two_finger && pinch_last > 1.0f) {
@@ -2953,6 +2999,12 @@ process_touch_event(int32_t action, int32_t count, float x0, float y0, float x1,
 		last_y = y0;
 		drag_valid = true;
 		two_finger = false;
+		// A new touch takes over from a reset glide, wherever it is.
+		g_reset_pending.store(false, std::memory_order_relaxed);
+		g_orbit_motion.cancelDrag();  // also one whose release never came
+		g_orbit_motion.beginDrag(gsorbit::OrbitSource::Touch, (double)now_ms() * 1e-3,
+		                         g_orbit_yaw.load(std::memory_order_relaxed),
+		                         g_orbit_pitch.load(std::memory_order_relaxed));
 		break;
 	case AMOTION_EVENT_ACTION_MOVE:
 		// Suppress orbit while/after a 2-finger gesture (until all fingers lift) so
@@ -2962,6 +3014,8 @@ process_touch_event(int32_t action, int32_t count, float x0, float y0, float x1,
 			const float dy = y0 - last_y;
 			last_x = x0;
 			last_y = y0;
+			// The finger of the long-press that started the glide: not until it is back.
+			if (g_orbit_motion.inputSuppressed()) break;
 			// macOS/Windows gauss: 0.005 rad/px, sign-flipped so the display tracks
 			// the finger; pitch clamped ±1.5.
 			float yaw = g_orbit_yaw.load(std::memory_order_relaxed) - dx * 0.005f;
@@ -2976,6 +3030,7 @@ process_touch_event(int32_t action, int32_t count, float x0, float y0, float x1,
 	case AMOTION_EVENT_ACTION_CANCEL:
 		drag_valid = false;
 		two_finger = false;
+		g_orbit_motion.cancelDrag();
 		break;
 	default:
 		break;
@@ -2993,17 +3048,13 @@ request_focus(float ndc_x, float ndc_y)
 	g_focus_pending.store(true, std::memory_order_release);
 }
 
-// Long-press / reset: orbit + zoom here; the pivot eases back to the framed centroid
-// on the render thread (g_reset_pending).
+// Long-press, or Reset in the chrome: the render thread glides orbit, zoom and pivot back
+// to the opening view (step_reset_glide).
 void
 reset_view(void)
 {
 	mark_user_input();
-	g_orbit_yaw.store(g_open_yaw.load(std::memory_order_relaxed), std::memory_order_relaxed);
-	g_orbit_pitch.store(g_open_pitch.load(std::memory_order_relaxed), std::memory_order_relaxed);
-	g_zoom.store(1.0f, std::memory_order_relaxed);
 	g_reset_pending.store(true, std::memory_order_release);
-	/* pivot reset runs on the render thread */
 	LOGI("gesture: reset view");
 }
 
