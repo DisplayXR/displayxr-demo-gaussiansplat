@@ -127,6 +127,15 @@ fling; it also undoes the turntable's turn. Both are the model viewer's (`3dgs_c
 `DXR_GS_FLING_FRICTION`, `DXR_GS_FLING_MAX`, `DXR_GS_FLING_MIN_SCALE`,
 `DXR_GS_RESET_OMEGA` (reset spring rate, default 8; 0 = snap).
 
+**No view from below a ground (display rig).** A scene that stands on a ground can be
+orbited from almost straight above down to level with the pivot, not further; an
+object scan turns as far down as up. A scene has a ground when its camera block says
+`kind: "authored"`, or when the splats show one that goes on around the main object
+(`GsSceneHasGround`, `3dgs_common/gs_roam.*`); without either it is an object. An
+opening view below that limit is kept, and the orbit reaches as far down as it. Drag,
+fling, pinch and the MCP camera tools all follow it (`gsorbit::OrbitPitchRange`). The
+camera rig and walking are unchanged.
+
 **Double-click focuses on both rigs**, and it is the same gesture meaning the
 same thing — *look at that* — with a different consequence. The display rig
 moves its orbit centre to the picked splat. The camera rig moves the **focus

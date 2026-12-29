@@ -57,6 +57,8 @@ GsWalkGrid GsWalkGrid::Build(const std::vector<GsVertex>& vertices, const GsFitB
     g.object_[1] = b.center[2];
     g.objectHalf_[0] = 0.5f * b.extent[0];
     g.objectHalf_[1] = 0.5f * b.extent[2];
+    g.objectY_[0] = b.center[1] - 0.5f * b.extent[1];
+    g.objectY_[1] = b.center[1];
     const size_t cells = (size_t)g.n_[0] * (size_t)g.n_[1] * (size_t)g.n_[2];
     std::vector<uint8_t> cover(cells, 0);
     const float inv = 1.0f / g.res_;
@@ -142,7 +144,7 @@ GsWalkGrid GsWalkGrid::Coarser(int by) const {
     g.eye_ = eye_;
     g.res_ = res_ * (float)by;
     for (int k = 0; k < 3; k++) { g.min_[k] = min_[k]; g.n_[k] = (n_[k] + by - 1) / by; }
-    for (int k = 0; k < 2; k++) { g.object_[k] = object_[k]; g.objectHalf_[k] = objectHalf_[k]; }
+    for (int k = 0; k < 2; k++) { g.object_[k] = object_[k]; g.objectHalf_[k] = objectHalf_[k]; g.objectY_[k] = objectY_[k]; }
     g.indoor_ = indoor_;
     g.bits_.assign(((size_t)g.n_[0] * (size_t)g.n_[1] * (size_t)g.n_[2] + 63) / 64, 0);
     size_t i = 0;
@@ -191,6 +193,27 @@ float GsWalkGrid::CeilingShare() const {
         }
     }
     return all ? (float)rooms / (float)all : 0.0f;
+}
+
+float GsWalkGrid::GroundAround() const {
+    if (!Valid()) return 0.0f;
+    constexpr int kSide = 32;
+    const float hx = 1.1f * objectHalf_[0], hz = 1.1f * objectHalf_[1];
+    const float reach = objectY_[1] - objectY_[0] + 2.0f * eye_;  // a little below its bottom too
+    int found = 0;
+    for (int i = 0; i < kSide; i++) {
+        const float u = 2.0f * ((float)i + 0.5f) / (float)kSide - 1.0f;
+        const float at[4][2] = {{u, -1.0f}, {1.0f, u}, {-u, 1.0f}, {-1.0f, -u}};
+        float y;
+        for (const auto& p : at)
+            found += FloorBelow(object_[0] + p[0] * hx, objectY_[1], object_[1] + p[1] * hz, reach, y);
+    }
+    return (float)found / (float)(4 * kSide);
+}
+
+bool GsSceneHasGround(const GsSceneCamera& camera, const GsSceneMeasurements& measurements) {
+    if (camera.present && camera.authored) return true;
+    return measurements.walk && measurements.walk->grid.GroundAround() >= kGsRoamGroundShare;
 }
 
 GsWalkGrid::Spot GsWalkGrid::SpotAt(const float eye[3], const float forward[3]) const {

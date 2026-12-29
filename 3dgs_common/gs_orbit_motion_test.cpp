@@ -17,6 +17,8 @@ using gsorbit::OrbitMotion;
 using gsorbit::OrbitMotionConfig;
 using gsorbit::OrbitPose;
 using gsorbit::OrbitSource;
+using gsorbit::OrbitPitchRange;
+using gsorbit::PitchRange;
 
 namespace {
 
@@ -194,6 +196,41 @@ void TestPitchLimit() {
     }
     Check(maxPitch <= 1.4f + 1e-6f, "never passes the limit");
     Check(lastStep < 0.01f, "arrives slowly (last increment < 0.01 rad), no hard stop");
+
+    std::printf("the pitch range: a floor for a scene that stands on a ground\n");
+    const PitchRange object = OrbitPitchRange(1.4f, false, 0.f);
+    Check(object.min == -1.4f && object.max == 1.4f, "an object: as far up as down");
+    const PitchRange place = OrbitPitchRange(1.4f, true, -0.5f);
+    Check(place.min == -1.4f && place.max == 0.f, "a place: from above down to level, never below");
+    Check(place.clamp(0.3f) == 0.f && place.clamp(-0.3f) == -0.3f && place.clamp(-2.f) == -1.4f, "clamp");
+    const PitchRange low = OrbitPitchRange(1.4f, true, 0.2f);
+    Check(low.max == 0.2f && low.min == -1.4f, "an opening view below the floor stays reachable");
+    Check(OrbitPitchRange(1.4f, true, -1.5f).min == -1.5f && OrbitPitchRange(1.4f, false, 1.5f).max == 1.5f,
+          "so does one beyond the limit");
+
+    std::printf("a fling eases onto the floor\n");
+    OrbitMotion g;
+    g.setPitchRange(place);
+    g.beginDrag(OrbitSource::Touch, 0.0, 0.f, -1.2f);
+    for (double t = dt; t <= 0.2; t += dt) g.dragSample(t, 0.f, (float)(-1.2 + 4.0 * t));
+    Check(g.endDrag(0.2, 0.f, -0.4f), "the throw flings");
+    OrbitPose gp;
+    gp.pitch = -0.4f;
+    float top = gp.pitch, last = 1.f;
+    for (int i = 0; i < 600 && g.step(1.f / 60.f, gp); ++i)
+        if (gp.pitch > top) { last = gp.pitch - top; top = gp.pitch; }
+    Check(top <= 0.f && top > -0.05f, "reaches the floor and never passes it");
+    Check(last < 0.01f, "arrives slowly");
+
+    // From anywhere in the range back to the opening view: inside the range all the way.
+    OrbitPose at, home;
+    at.pitch = place.min;
+    home.pitch = -0.5f;
+    g.stop();
+    g.startReset(at, home);
+    bool inside = true;
+    while (g.step(1.f / 60.f, at)) inside = inside && at.pitch >= place.min && at.pitch <= place.max;
+    Check(inside && at.pitch == home.pitch, "a reset stays inside the range and lands on the opening pitch");
 
     std::printf("no pitch limit: a fling tumbles through the pole\n");
     OrbitMotion f;

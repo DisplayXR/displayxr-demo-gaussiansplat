@@ -82,7 +82,8 @@
 #include "library_cache.h"  // dxr::library::ThumbnailKey / TrimThumbnailCache — the thumbnail cache
 #include "gs_thumbnail.h"   // GsThumbnailMaker — the Library's picture of a user scene
 #include "sample_splats.h"
-#include "gs_orbit_motion.h"  // OrbitMotion — the glide back on a reset
+#include "gs_orbit_motion.h"  // OrbitMotion — the glide back on a reset; the pitch range
+#include "gs_roam.h"          // GsSceneHasGround
 #include "gs_capture_info.h"  // a photo-lifted scene's capture camera, for the Info panel
 #include "splat_safe_area.h"
 
@@ -363,12 +364,14 @@ float g_thumb_model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 //                    together; a new touch takes over from wherever they are
 std::atomic<float> g_orbit_yaw{0.0f};   // 1-finger drag, 0.005 rad/px, -= convention
 std::atomic<float> g_open_yaw{0.0f};    // the loaded scene's opening yaw (sample_splats.h); reset returns here
-std::atomic<float> g_orbit_pitch{0.0f}; // clamped ±1.5 rad
+std::atomic<float> g_orbit_pitch{0.0f}; // clamped to g_pitch_range
 std::atomic<float> g_zoom{1.0f};        // pinch: >1 zooms in (rig_vh = base/g_zoom)
 // The reset glide. Touch changes the pose on the UI thread and the glide on the render
 // thread, so both hold the mutex from reading it to writing it. No fling here.
 std::mutex g_orbit_mutex;
 gsorbit::OrbitMotion g_orbit_motion;
+constexpr float kOrbitPitchLimit = 1.5f;  // rad
+gsorbit::PitchRange g_pitch_range{-kOrbitPitchLimit, kOrbitPitchLimit};  // under g_orbit_mutex
 
 // ── Load-time fit extents, cached so a viewport change can re-derive the base
 // without re-measuring the scene (they are properties of the CONTENT, not of
@@ -1380,6 +1383,20 @@ step_reset_glide(float dt)
 	for (int a = 0; a < 3; a++) g_scene_center[a] = pose.pos[a];
 }
 
+// How far a drag may tilt, for the rig and the view just framed: a scene that stands on a
+// ground is not seen from below (gs_roam.h). The camera rig has its own cone.
+void
+update_pitch_range()
+{
+	const bool ground = !g_camera_rig_active &&
+	                    GsSceneHasGround(g_gs.sceneCamera(), g_gs.sceneMeasurements());
+	const float open = g_camera_rig_active ? 0.0f : g_open_pitch.load(std::memory_order_relaxed);
+	std::lock_guard<std::mutex> lk(g_orbit_mutex);
+	g_pitch_range = gsorbit::OrbitPitchRange(kOrbitPitchLimit, ground, open);
+	LOGI("Orbit: %s, pitch %.0f..%.0f deg", ground ? "stands on a ground" : "no ground",
+	     g_pitch_range.min * 57.2957795f, g_pitch_range.max * 57.2957795f);
+}
+
 // Which rig frames the loaded scene, from g_rig_flags: all-unset (every load)
 // means the file decides -- a `camera` block or a photo-lift signature means the
 // camera rig, otherwise the display rig and the auto-fit. The chrome's Object |
@@ -1434,6 +1451,7 @@ apply_rig_for_camera(const GsSceneCamera &view_cam)
 				g_camera_rig_active = true;
 				g_cam_rig_rest_sampled = false;  // a new scene, a new camera
 				g_spin_angle = 0.0f;             // no turntable on a photo lift
+				update_pitch_range();
 				LOGI("Camera rig: fx=%.3f fy=%.3f cx=%.1f cy=%.1f %dx%d "
 				     "baseline=%.4fm pivot=%.3fm (%s)",
 				     g_cam_rig.fx, g_cam_rig.fy, g_cam_rig.cx, g_cam_rig.cy,
@@ -1674,6 +1692,7 @@ place_display_view(const GsSceneCamera &cam, bool is_default)
 	g_zoom.store(1.0f, std::memory_order_relaxed);
 	g_spin_angle = 0.0f;
 	g_pivot_transitioning = false;
+	update_pitch_range();
 }
 
 dxr_rig_display_info
@@ -3017,11 +3036,10 @@ process_touch_event(int32_t action, int32_t count, float x0, float y0, float x1,
 			// The finger of the long-press that started the glide: not until it is back.
 			if (g_orbit_motion.inputSuppressed()) break;
 			// macOS/Windows gauss: 0.005 rad/px, sign-flipped so the display tracks
-			// the finger; pitch clamped ±1.5.
+			// the finger; pitch clamped to the scene's range.
 			float yaw = g_orbit_yaw.load(std::memory_order_relaxed) - dx * 0.005f;
-			float pitch = g_orbit_pitch.load(std::memory_order_relaxed) - dy * 0.005f;
-			if (pitch > 1.5f) pitch = 1.5f;
-			if (pitch < -1.5f) pitch = -1.5f;
+			const float pitch =
+			    g_pitch_range.clamp(g_orbit_pitch.load(std::memory_order_relaxed) - dy * 0.005f);
 			g_orbit_yaw.store(yaw, std::memory_order_relaxed);
 			g_orbit_pitch.store(pitch, std::memory_order_relaxed);
 		}

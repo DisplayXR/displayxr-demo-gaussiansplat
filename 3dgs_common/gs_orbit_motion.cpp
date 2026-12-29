@@ -321,9 +321,9 @@ bool OrbitMotion::step(float dt, OrbitPose& pose) {
         // moving toward the limit, it decelerates at exactly the rate that
         // stops it ON the limit (a = v^2 / 2d), so pitch eases in and rests
         // there instead of hitting a wall.
-        // No limit (pitchLimit_ <= 0): pitch tumbles freely, like yaw.
-        const bool limited = pitchLimit_ > 0.f;
-        const float dist = vel_[1] > 0.f ? (pitchLimit_ - pose.pitch) : (pose.pitch + pitchLimit_);
+        // No limit (setPitchLimit(0)): pitch tumbles freely, like yaw.
+        const bool limited = pitchLimited_;
+        const float dist = vel_[1] > 0.f ? (pitch_.max - pose.pitch) : (pose.pitch - pitch_.min);
         if (limited && vel_[1] != 0.f && dist < cfg_.pitchBrakeZoneRad) {
             const float v = std::fabs(vel_[1]);
             const float d = dist > 1e-5f ? dist : 1e-5f;
@@ -339,8 +339,8 @@ bool OrbitMotion::step(float dt, OrbitPose& pose) {
             pose.pitch += vel_[1] * tau * (1.f - dp);
             vel_[1] *= dp;
         }
-        if (limited && pose.pitch > pitchLimit_) { pose.pitch = pitchLimit_; vel_[1] = 0.f; }
-        if (limited && pose.pitch < -pitchLimit_) { pose.pitch = -pitchLimit_; vel_[1] = 0.f; }
+        if (limited && pose.pitch > pitch_.max) { pose.pitch = pitch_.max; vel_[1] = 0.f; }
+        if (limited && pose.pitch < pitch_.min) { pose.pitch = pitch_.min; vel_[1] = 0.f; }
 
         // Constant friction along the velocity: finite stopping time.
         float s = std::sqrt(vel_[0] * vel_[0] + vel_[1] * vel_[1]);

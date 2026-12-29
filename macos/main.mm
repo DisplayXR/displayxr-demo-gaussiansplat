@@ -70,6 +70,7 @@
 #include "gs_camera_rig.h"       // GsCameraRig / GsRigFlags — the photo-lifted rig
 #include <openxr/XR_DXR_view_rig.h>
 #include "gs_viewpoints.h"       // extras.displayxr.views: stepping + the move between views
+#include "gs_orbit_motion.h"     // OrbitPitchRange: how far the orbit may tilt
 #include "gs_rest_anchor.h"      // the rig's rest anchor, relative to the canvas (#162)
 #include "gs_scene_fit.h"        // the shared, depth-aware display-rig fit
 #include "color_policy.h"        // dxr::DisplayReferredToSceneLinear — the sRGB EOTF the placeholder clear needs
@@ -228,6 +229,15 @@ static GsRigFlags      g_rigFlags;      //!< rig flags (--rig/--fx/--size/...)
 static GsCameraRig     g_camRig;        //!< resolved camera rig, valid while active
 static bool            g_cameraRigActive = false;
 static bool            g_roamActive = false;  //!< ... and it is a walk (gs_roam.h)
+//! How far the orbit may tilt, for a leg limit of `limit` radians: a scene that stands on a
+//! ground is not seen from below on the display rig (gs_roam.h GsSceneHasGround). The
+//! camera rig, a walk's look included, keeps the limit both ways.
+static bool g_orbitGround = false;  //!< the framed display-rig scene stands on a ground
+static gsorbit::PitchRange OrbitPitch(float limit) {
+    if (g_cameraRigActive) return gsorbit::OrbitPitchRange(limit, false, 0.0f);
+    return gsorbit::OrbitPitchRange(limit, g_orbitGround, g_fitPitch);
+}
+
 // Stored viewpoints (extras.displayxr.views; 3dgs_common/gs_viewpoints.h).
 static GsViewpoints g_views;
 static void GoToView(int target, const char* why);
@@ -904,9 +914,7 @@ static void AdjustDepth(float delta) {
     // rotational handedness (needing += here); the raster flip does not, so
     // we use the same -= convention as the cube_handle apps.
     g_input.pitch -= (float)[event deltaY] * 0.005f;
-    float maxPitch = 1.5f;
-    if (g_input.pitch > maxPitch) g_input.pitch = maxPitch;
-    if (g_input.pitch < -maxPitch) g_input.pitch = -maxPitch;
+    g_input.pitch = OrbitPitch(1.5f).clamp(g_input.pitch);
 }
 
 - (void)scrollWheel:(NSEvent *)event {
@@ -1566,7 +1574,8 @@ static void RegisterAgentTools(AppXrSession& xr) {
     reg("set_camera",
         "Set camera pose components absolutely; give any subset of the arguments and "
         "the rest stay unchanged. position_x/y/z move the camera rig in world meters; "
-        "yaw_deg/pitch_deg aim it (pitch clamps to about +/-86 deg); zoom scales the "
+        "yaw_deg/pitch_deg aim it (pitch clamps to about +/-86 deg, and to 0 at most in a scene that "
+        "stands on a ground: no view from below); zoom scales the "
         "scene (1 = default, larger zooms in, minimum 0.1). Takes effect on the next "
         "frame and is visually verifiable via capture_frame. Returns the applied "
         "camera state.",
@@ -1581,7 +1590,8 @@ static void RegisterAgentTools(AppXrSession& xr) {
     reg("orbit",
         "Rotate the camera by a relative amount: azimuth_deg yaws around the vertical "
         "axis (positive matches the idle auto-orbit direction); elevation_deg tilts the "
-        "view up (positive) or down, clamped to about +/-86 deg. At least one argument "
+        "view up (positive) or down, clamped to about +/-86 deg, and to level at most in "
+        "a scene that stands on a ground. At least one argument "
         "is required. Returns the new absolute yaw/pitch in degrees.",
         "{\"type\":\"object\",\"properties\":{"
         "\"azimuth_deg\":{\"type\":\"number\",\"description\":\"Relative yaw in degrees.\"},"
@@ -1672,10 +1682,7 @@ static void HandleMcpToolCall(AppXrSession& xr, const XrEventDataMCPToolCallDXR*
         if (JsonGetNumber(a, "position_z", &v)) { g_input.cameraPosZ = (float)v; any = true; }
         if (JsonGetNumber(a, "yaw_deg", &v))    { g_input.yaw = (float)(v * kMcpDeg2Rad); any = true; }
         if (JsonGetNumber(a, "pitch_deg", &v)) {
-            float p = (float)(v * kMcpDeg2Rad);
-            if (p > kMcpMaxPitchRad) p = kMcpMaxPitchRad;
-            if (p < -kMcpMaxPitchRad) p = -kMcpMaxPitchRad;
-            g_input.pitch = p;
+            g_input.pitch = OrbitPitch(kMcpMaxPitchRad).clamp((float)(v * kMcpDeg2Rad));
             any = true;
         }
         if (JsonGetNumber(a, "zoom", &v)) {
@@ -1701,10 +1708,7 @@ static void HandleMcpToolCall(AppXrSession& xr, const XrEventDataMCPToolCallDXR*
             result = "{\"error\":\"need azimuth_deg and/or elevation_deg\"}";
         } else {
             g_input.yaw += (float)(az * kMcpDeg2Rad);
-            float p = g_input.pitch + (float)(el * kMcpDeg2Rad);
-            if (p > kMcpMaxPitchRad) p = kMcpMaxPitchRad;
-            if (p < -kMcpMaxPitchRad) p = -kMcpMaxPitchRad;
-            g_input.pitch = p;
+            g_input.pitch = OrbitPitch(kMcpMaxPitchRad).clamp(g_input.pitch + (float)(el * kMcpDeg2Rad));
             g_input.transitioning = false;
             MarkUserInput(g_input);
             snprintf(buf, sizeof(buf), "{\"yaw_deg\":%.2f,\"pitch_deg\":%.2f}",
@@ -2755,6 +2759,10 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
         g_fitVHeight, g_displayHeightM, g_nominalViewerZ, g_displayFileIpd, g_displayFileParallax);
     LOG_INFO("Display rig: visible background %.3f behind the display (%.2f deg at full depth), "
              "ipd %.2f parallax %.2f", calm.backgroundM, calm.separationDeg, g_displayFileIpd, g_displayFileParallax);
+    g_orbitGround = GsSceneHasGround(g_gsRenderer.sceneCamera(), g_gsRenderer.sceneMeasurements());
+    const gsorbit::PitchRange range = OrbitPitch(kMcpMaxPitchRad);
+    LOG_INFO("Orbit: %s, pitch %.0f..%.0f deg", g_orbitGround ? "stands on a ground" : "no ground",
+             range.min * 57.2957795f, range.max * 57.2957795f);
 }
 
 // The chrome's "View" menu (Object / Scene): a scene the waterfall framed with the
