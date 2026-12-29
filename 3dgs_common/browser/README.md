@@ -37,10 +37,11 @@ install them beside the binary.
   and **View: Object / Scene** when the loaded scene can take either rig. A right-edge
   rail in a landscape window, a bottom bar in a portrait one.
 - **More:** see-through (where the leg has it), the 3D depth stepper (on Android each rig keeps
-  its own value; a photo's 100 % is the photo as authored), render quality (a
+  its own value; a photo's 100 % is the photo as authored), Focus (`ViewerState::focus_available`:
+  Android, camera rig only; steps the zero-parallax plane, `gs_photo_focus.h`), render quality (a
   stepper, where the leg fills `ViewerState::quality`: Android), ghost hands
   (where the leg tracks hands), info, keyboard shortcuts (desktop).
-- **Chips:** a setting change (2D / 3D, auto-rotate, the rig, 3D depth, render quality, hands, leaving
+- **Chips:** a setting change (2D / 3D, auto-rotate, the rig, 3D depth, focus, render quality, hands, leaving
   see-through, a reset) shows a short chip, derived from the `ViewerState` diff.
 
 In 3D the chrome fades after 4 s without input and the pointer brings it back; in 2D it

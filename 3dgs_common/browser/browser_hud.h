@@ -160,7 +160,7 @@ void update_mode_borrow(uint32_t active, int32_t flat, int32_t mode3d,
 // ── The viewer chrome (displayxr::ui) ──────────────────────────────────────
 // While the browser page is not showing, render() draws the viewer's own chrome into the
 // same HUD: the top bar (Back to Library, the scene's file name, Open, Help, More), the
-// dock (2D | 3D, auto-rotate, reset, the Object | Scene rig), More (see-through, 3D depth,
+// dock (2D | 3D, auto-rotate, reset, the Object | Scene rig), More (see-through, 3D depth, focus,
 // hands, info, help) and the shortcuts sheet. In see-through nothing is drawn: the window
 // is the splats alone. The leg describes its state each frame and services the presses;
 // the chrome itself holds no viewer state.
@@ -188,6 +188,10 @@ struct ViewerState {
 	bool see_through = false;
 	// 3D depth (- / =): "100 %"; empty: no depth row
 	std::string depth;
+	// Focus, under 3D depth: the camera rig's convergence, in steps from the scene's own ("0",
+	// "+2", "-1"). False (a leg without it, or the display rig): no row.
+	bool focus_available = false;
+	std::string focus;
 	// Render quality: the choice in force ("Auto", "Full"); empty: no row. The detail is
 	// shown after it ("70%", the scale Auto picked) and changes without a chip.
 	std::string quality;
@@ -226,6 +230,8 @@ enum class ViewerAction {
 	SeeThrough,    // toggle the see-through background (Ctrl+T)
 	DepthDown,     // -
 	DepthUp,       // =
+	FocusNear,     // the zero-parallax plane a step towards the viewer
+	FocusFar,      // ... a step away
 	QualityNext,   // the next render quality
 	QualityPrev,   // the previous one
 	Hands,         // H
@@ -251,7 +257,7 @@ std::vector<std::array<float, 4>> chrome_rects();
 // Any thread: user input happened (in 3D the chrome fades after 4 s without any).
 void chrome_poke();
 // Any thread: the view was reset (Space, the dock's Reset, a long press): a "View reset"
-// chip. The other setting chips (2D / 3D, auto-rotate, the rig, 3D depth, hands, leaving
+// chip. The other setting chips (2D / 3D, auto-rotate, the rig, 3D depth, focus, hands, leaving
 // see-through) come from the ViewerState by themselves.
 void chrome_note_reset();
 // Any thread: the platform asks for reduced motion (the chip shows / hides without fades).

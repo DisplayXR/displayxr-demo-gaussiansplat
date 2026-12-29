@@ -423,6 +423,17 @@ if(NOT ANDROID)
         )
     endif()
 
+    # gs_photo_focus_test: the camera rig's Focus steps (gs_photo_focus.h): the content
+    # depth range, the step limits. CPU-only.
+    add_executable(gs_photo_focus_test gs_photo_focus_test.cpp)
+    target_link_libraries(gs_photo_focus_test PRIVATE gs_renderer ${SPZ_ZLIB_TARGET})
+    set_target_properties(gs_photo_focus_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    if(MSVC)
+        set_target_properties(gs_photo_focus_test PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        )
+    endif()
+
     # gs_roam_test: standing in a scene and walking through it (gs_roam.h) on a synthetic
     # square; with scene files as arguments, the ground and the starting spot of each.
     add_executable(gs_roam_test gs_roam_test.cpp)

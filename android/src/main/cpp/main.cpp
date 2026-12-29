@@ -85,6 +85,7 @@
 #include "sample_splats.h"
 #include "gs_orbit_motion.h"  // OrbitMotion — the glide back on a reset; the pitch range
 #include "gs_roam.h"          // GsSceneHasGround
+#include "gs_photo_focus.h"   // the camera rig's Focus steps
 #include "gs_capture_info.h"  // a photo-lifted scene's capture camera, for the Info panel
 #include "splat_safe_area.h"
 #include "render_quality_setting.h"  // Auto / Full / Balanced / Performance
@@ -328,6 +329,12 @@ float g_depth = 1.0f;
 // apart from the objects'. A share of the photo as authored (100 % = the capture
 // baseline and the full head movement), on the eye spread and the head parallax alike.
 float g_photo_depth = 1.0f;
+
+// ── Focus (the chrome's More > Focus stepper, camera rig only; gs_photo_focus.h) ──
+// Steps the zero-parallax plane away from (+) or towards (-) the viewer. The orbit
+// centre stays. 0 = the scene's own convergence, and every new scene starts there.
+int g_photo_focus = 0;
+GsPhotoFocusRange g_photo_focus_range;  //!< of the view in force, set when it is framed
 
 // ── The viewer chrome and the Library (3dgs_common/browser/browser_hud.h) ────
 // System-bar / cutout insets (window fractions l, t, r, b), from MainActivity.
@@ -1481,6 +1488,12 @@ apply_rig_for_camera(const GsSceneCamera &view_cam)
 			std::string why;
 			if (GsResolveCameraRig(cam, g_rig_flags, rig_in, g_cam_rig, &why)) {
 				g_camera_rig_active = true;
+				g_photo_focus_range =
+				    GsPhotoFocusRangeFor(g_cam_rig, g_gs.sceneMeasurements().depthSamples);
+				g_photo_focus = GsPhotoFocusClampStep(g_photo_focus_range, g_photo_focus);
+				LOGI("Focus range: %.3f .. %.3f m around %.3f m (%s)", g_photo_focus_range.nearM,
+				     g_photo_focus_range.farM, g_photo_focus_range.authoredM,
+				     g_photo_focus_range.measured ? "content depth" : "not measured");
 				g_cam_rig_rest_sampled = false;  // a new scene, a new camera
 				g_spin_angle = 0.0f;             // no turntable on a photo lift
 				update_pitch_range();
@@ -1799,6 +1812,7 @@ frame_loaded_scene(const std::string &path, const std::string &title, const std:
 	g_pivot_transitioning = false;
 	g_focus_pending.store(false, std::memory_order_relaxed);
 
+	g_photo_focus = 0;
 	g_rig_flags = GsRigFlags();  // the file decides the first framing
 	apply_rig_for_loaded_scene();
 	g_scene_rig_available = g_camera_rig_active;
@@ -2001,6 +2015,15 @@ adjust_depth(float delta)
 	LOGI("3D depth (%s): %d%%", &d == &g_photo_depth ? "photo" : "object", (int)(d * 100.0f + 0.5f));
 }
 
+// Focus (More > Focus): the camera rig's convergence, a step nearer or further.
+void
+adjust_focus(int delta)
+{
+	if (!g_camera_rig_active || !g_cam_rig.valid) return;
+	g_photo_focus = GsPhotoFocusClampStep(g_photo_focus_range, g_photo_focus + delta);
+	LOGI("Focus: step %d, %.3f m", g_photo_focus, GsPhotoFocusDistance(g_photo_focus_range, g_photo_focus));
+}
+
 gsbrowser::ViewerState
 build_viewer_state(float hud_w, float hud_h)
 {
@@ -2030,6 +2053,12 @@ build_viewer_state(float hud_w, float hud_h)
 		char depth[16];
 		std::snprintf(depth, sizeof(depth), "%d%%", (int)(rig_depth() * 100.0f + 0.5f));
 		v.depth = depth;
+	}
+	v.focus_available = cam_rig;
+	if (cam_rig) {
+		char focus[16];
+		std::snprintf(focus, sizeof(focus), g_photo_focus == 0 ? "%d" : "%+d", g_photo_focus);
+		v.focus = focus;
 	}
 	v.quality = g_quality.label();
 	v.quality_detail = g_quality.detail(g_gs);
@@ -2124,6 +2153,8 @@ handle_viewer_press(const gsbrowser::ViewerPress &p)
 	case gsbrowser::ViewerAction::SeeThrough: break;  // not offered here
 	case gsbrowser::ViewerAction::DepthDown: adjust_depth(-0.1f); break;
 	case gsbrowser::ViewerAction::DepthUp: adjust_depth(+0.1f); break;
+	case gsbrowser::ViewerAction::FocusNear: adjust_focus(-1); break;
+	case gsbrowser::ViewerAction::FocusFar: adjust_focus(+1); break;
 	case gsbrowser::ViewerAction::QualityNext: g_quality.step(g_gs, +1); break;
 	case gsbrowser::ViewerAction::QualityPrev: g_quality.step(g_gs, -1); break;
 	case gsbrowser::ViewerAction::Hands: break;       // no hand tracking on this leg
@@ -2334,6 +2365,8 @@ render_frame()
 			// to 0 on the way into 2D and back up after it, as on the display rig.
 			// Eye spread and head movement shrink together, so the scene keeps its
 			// proportions; the lens, the pose and the convergence do not change.
+			// The convergence is the scene's own, moved by the user's Focus steps
+			// (gs_photo_focus.h); a viewpoint move glides from and to it below.
 			//
 			// Canvas aspect the runtime derives the horizontal FOV from. Same
 			// priority the auto-fit uses and for the same reason: the live window
@@ -2354,7 +2387,9 @@ render_frame()
 			camera_rig.pose = rig_pose;
 			camera_rig.ipdFactor = g_cam_rig.IpdScale(g_cam_rig_measured_ipd_m) * g_ms_ipd;
 			camera_rig.parallaxFactor = 1.0f * g_ms_parallax;
-			camera_rig.convergenceDiopters = g_cam_rig.ConvergenceDiopters();
+			camera_rig.convergenceDiopters =
+			    g_photo_focus == 0 ? g_cam_rig.ConvergenceDiopters()
+			                       : 1.0f / GsPhotoFocusDistance(g_photo_focus_range, g_photo_focus);
 			camera_rig.verticalFov = g_cam_rig.VerticalFovRad(canvas_aspect);
 			camera_rig.metersToVirtual = 1.0f;
 			cam_parallax = camera_rig.parallaxFactor;
@@ -2636,11 +2671,12 @@ render_frame()
 			if (g_has_view_rig && g_thumb.wantsRig()) {
 				GsThumbnailRig tr;
 				if (cam_rig) {
-					// The photo as authored, whatever the 3D depth or a 2D ramp make of it now.
+					// The photo as authored, whatever the 3D depth, Focus or a 2D ramp make of it now.
 					XrCameraRigDXR c = camera_rig;
 					c.pose = thumb_pose;
 					c.ipdFactor = g_cam_rig.IpdScale(g_cam_rig_measured_ipd_m);
 					c.parallaxFactor = 1.0f;
+					c.convergenceDiopters = g_cam_rig.ConvergenceDiopters();
 					tr.rig = GsDxrRigFromCamera(c);
 				} else {
 					XrDisplayRigDXR d = display_rig;

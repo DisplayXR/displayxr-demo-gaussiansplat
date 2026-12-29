@@ -722,7 +722,7 @@ dxr::ui::ChromeFrame ViewerFrame(const ViewerState &v, float width, float height
 	}
 	s.dock = {mode, rotate, reset, rig, view};
 
-	// More: see-through, 3D depth, render quality, hands, info, help.
+	// More: see-through, 3D depth, focus, render quality, hands, info, help.
 	Control see = MakeControl("seethrough", Glyph::SeeThrough, "See-through", ctrl + "+T", 6,
 	                          ControlKind::Toggle);
 	see.on = v.see_through;
@@ -732,6 +732,11 @@ dxr::ui::ChromeFrame ViewerFrame(const ViewerState &v, float width, float height
 		Control depth = MakeControl("depth", Glyph::None, "3D depth", "-  =", 7, ControlKind::Stepper);
 		depth.value = v.depth;
 		f.more.push_back(depth);
+	}
+	if (v.focus_available) {
+		Control focus = MakeControl("focus", Glyph::None, "Focus", "", 7, ControlKind::Stepper);
+		focus.value = v.focus;
+		f.more.push_back(focus);
 	}
 	if (!v.quality.empty()) {
 		// A stepper too: it shows its value, and the sheet stays open while stepping.
@@ -785,7 +790,7 @@ struct ChipBaseline {
 	bool valid = false;
 	std::string title;
 	bool is3D = false, autoRotate = false, seeThrough = false, sceneRig = false, hands = false;
-	std::string depth, quality;
+	std::string depth, focus, quality;
 	int view = -1;
 	double quietUntil = 0.0;
 };
@@ -811,6 +816,7 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 		b.sceneRig = v.scene_rig;
 		b.hands = v.hands;
 		b.depth = v.depth;
+		b.focus = v.focus;
 		b.quality = v.quality;
 		b.view = v.view_current;
 		b.quietUntil = now + 1.0;
@@ -836,6 +842,7 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 	// Each rig has its own value: a switch between them shows another one, not a change.
 	const bool sameRig = v.scene_rig == b.sceneRig;
 	if (sameRig && v.depth != b.depth && !v.depth.empty()) chip(Glyph::None, "3D depth" + dot + v.depth);
+	if (sameRig && v.focus != b.focus && v.focus_available) chip(Glyph::None, "Focus" + dot + v.focus);
 	if (v.quality != b.quality && !v.quality.empty()) chip(Glyph::None, "Render quality" + dot + v.quality);
 	if (v.hands != b.hands && v.hands_available) chip(Glyph::None, v.hands ? "Hands shown" : "Hands hidden");
 	if (v.view_current != b.view && v.views.size() >= 2 && v.view_current >= 0 &&
@@ -849,6 +856,7 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 	b.sceneRig = v.scene_rig;
 	b.hands = v.hands;
 	b.depth = v.depth;
+	b.focus = v.focus;
 	b.quality = v.quality;
 	b.view = v.view_current;
 }
@@ -868,6 +876,7 @@ void MapPresses(const std::vector<dxr::ui::Press> &in, std::vector<ViewerPress> 
 		else if (id == "rig") out.push_back({ViewerAction::Rig, p.option});
 		else if (id == "seethrough") out.push_back({ViewerAction::SeeThrough});
 		else if (id == "depth") out.push_back({p.option < 0 ? ViewerAction::DepthDown : ViewerAction::DepthUp});
+		else if (id == "focus") out.push_back({p.option < 0 ? ViewerAction::FocusNear : ViewerAction::FocusFar});
 		else if (id == "quality") out.push_back({p.option < 0 ? ViewerAction::QualityPrev : ViewerAction::QualityNext});
 		else if (id == "hands") out.push_back({ViewerAction::Hands});
 		else if (id == "info") out.push_back({ViewerAction::Info});
