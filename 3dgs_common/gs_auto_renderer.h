@@ -100,6 +100,9 @@ struct GsAutoRenderer {
     //! which renders from a loaded scene file only.
     bool loadDebugScene(float x, float y, float z, float radius);
     bool hasScene() const;
+    //! Leave the loaded scene out of the picture: see GsRenderer. A no-op before init().
+    void setSceneHidden(bool hidden);
+    bool sceneHidden() const;
     const std::string& scenePath() const;
     const std::string& lastLoadError() const;
     const GsSceneCamera& sceneCamera() const;

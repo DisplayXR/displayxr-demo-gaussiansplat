@@ -43,6 +43,8 @@ install them beside the binary.
   (where the leg tracks hands), info, keyboard shortcuts (desktop).
 - **Chips:** a setting change (2D / 3D, auto-rotate, the rig, 3D depth, focus, render quality, hands, leaving
   see-through, a reset) shows a short chip, derived from the `ViewerState` diff.
+- **Wait animation:** while a scene loads, a ring of dots with "Loading" in the middle of the
+  canvas (`ViewerState::loading`, from `GsLoadQueue::UpdateWait`); the old scene is not drawn meanwhile.
 
 In 3D the chrome fades after 4 s without input and the pointer brings it back; in 2D it
 stays. In see-through mode there is no UI at all and no chip. A press on the chrome

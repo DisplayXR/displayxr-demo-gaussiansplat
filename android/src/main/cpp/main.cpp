@@ -205,7 +205,8 @@ std::atomic<bool> g_scene_loaded{false};
 // Scenes load in the background (gs_load_queue.h): read, parsed and prepared on a worker
 // (an APK sample is copied out there too), uploaded and swapped in between frames by
 // g_loads.Pump on android_main, so the looper is never held by a parse (Home during a
-// long load used to end in "not responding"). The scene on screen stays until then.
+// long load used to end in "not responding"). A wait animation takes the old scene's place
+// until then (gs_load_wait.h).
 GsLoadQueue g_loads;
 // Render quality (More > Render quality). android_main only.
 RenderQualitySetting g_quality;
@@ -1848,7 +1849,7 @@ frame_loaded_scene(const std::string &path, const std::string &title, const std:
 
 // Load a scene from a filesystem path (a staged sample, or a document the system
 // picker handed over), in the background (g_loads), and frame it once it is on screen.
-// A failure keeps the scene on screen and says so in the toast; when the load had freed
+// A failure shows the old scene again and says so in the toast; when the load had freed
 // it for room, there is nothing to look at and the Library comes back. `landed` runs on
 // android_main after either; `stage` runs on the worker first (an APK asset is copied
 // out there). False: nothing to load into yet.
@@ -2102,10 +2103,8 @@ build_viewer_state(float hud_w, float hud_h)
 			v.toast_alpha = left < 250 ? (float)left / 250.0f : 1.0f;
 		}
 	}
-	if (g_loads.ShowLoading()) {  // a load taking a while: say so where the toasts go
-		v.toast = "Loading...";
-		v.toast_alpha = 1.0f;
-	}
+	// A scene is loading: the wait animation in place of the old scene.
+	v.loading = g_loads.UpdateWait(g_gs, gsbrowser::available());
 	v.views = g_viewpoints.nav.Names();
 	v.view_rigs = g_viewpoints.rigLabels;
 	v.view_current = g_viewpoints.nav.Current();
@@ -2575,7 +2574,8 @@ render_frame()
 			{
 				int64_t now = now_ms();
 				int64_t last = g_last_input_ms.load(std::memory_order_relaxed);
-				if (last == 0) { last = now; g_last_input_ms.store(now, std::memory_order_relaxed); }
+				// Held while the scene is hidden for a load (gs_load_wait.h).
+				if (last == 0 || g_gs.sceneHidden()) { last = now; g_last_input_ms.store(now, std::memory_order_relaxed); }
 				if (!cam_rig && !g_photo_scene && g_auto_rotate && now - last > 10000) g_spin_angle += g_spin_speed;
 			}
 
@@ -2884,6 +2884,7 @@ render_frame()
 	// offscreen, opaque, with the backdrop on the display rig.
 	if (g_scene_loaded.load(std::memory_order_relaxed)) {
 		g_thumb.tick([](const GsThumbnailTarget &t) {
+			const GsShowSceneScope<GsAdrenoRenderer> show(g_gs);  // another scene may be loading
 			Mat4 model{};
 			std::memcpy(model.m, g_thumb_model, sizeof(model.m));
 			g_gs.setBackdrop(t.displayRig && g_viewpoints.wall);
@@ -3591,7 +3592,7 @@ android_main(struct android_app *app)
 				if (g_gs_ready) {
 					g_loads.Pump(g_gs);
 					// The memory rule freed the old scene for room: nothing to draw until
-					// the new one lands (the backdrop and "Loading..." show).
+					// the new one lands (the wait animation shows).
 					if (!g_gs.hasScene()) g_scene_loaded.store(false, std::memory_order_relaxed);
 				}
 				// The Library shows flat (or in 3D, its grid switch on): borrow that

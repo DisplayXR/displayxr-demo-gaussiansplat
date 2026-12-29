@@ -199,10 +199,14 @@ scene in (`beginAdopt` / `adoptStep` / `commitAdopt`). What depends on "loaded" 
 viewpoints, Recent, the thumbnail's arming, the title, the capture chip) runs in the
 load's `done`, on the render thread, after the swap. A newer `Load` drops an older one
 (the PLY, SOG and SPZ readers stop early through `GsLoadCancelled()`). The old scene stays
-on screen until the swap unless `GsKeepOldSceneWhileLoading` says the two do not fit
+loaded until the swap unless `GsKeepOldSceneWhileLoading` says the two do not fit
 (Android/unified: 40% of the device heap, desktop: 75%, and 512 MB of system memory left
-after the upload); then it is freed first and the leg shows the backdrop with
-"Loading..." (after 0.3 s, never in see-through). The MCP `load_splat` tool and capture /
+after the upload); then it is freed first. Either way it is not drawn from `Load` on
+(`setSceneHidden` on the renderers: the backdrop alone) and the HUD shows a wait
+animation in the middle of the canvas (`gs_load_wait.h`, pure; each leg calls
+`UpdateWait` once a frame). A load that fails or is cancelled shows the old scene again.
+Where no HUD is drawn (see-through) the old scene stays on screen; `LoadNow` hides
+nothing; the Library's picture is drawn under a `GsShowSceneScope`. The MCP `load_splat` tool and capture /
 probe runs (`DXR_GS_CAPTURE_FRAME`, `DXR_GS_VIEW_PROBE`, ...) load at once with `LoadNow`
 so frame-counted scripts still see the scene; `DXR_GS_BACKGROUND_LOAD=1` loads in the
 background anyway (macOS, a test aid for interaction during a load). `loadScene()` stays

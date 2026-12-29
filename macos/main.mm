@@ -643,7 +643,8 @@ static void UpdateCameraMovement(AppInputState& input, float dt, float displayHe
     // splat's projected screen AREA, which is the dominant cost term, so with it
     // on no two GS_TS samples measure the same workload.
     static const bool kNoOrbit = (getenv("DXR_GS_NOORBIT") != nullptr);
-    if (kNoOrbit || g_transparentBg) {
+    // Held too while the scene is hidden for a load (gs_load_wait.h).
+    if (kNoOrbit || g_transparentBg || g_gsRenderer.sceneHidden()) {
         input.animationActive = false;
         input.lastInputTimeSec = NowSec();
     } else {
@@ -680,8 +681,8 @@ static void ShowToast(const char *fmt, ...);   // below: the chrome draws it
 static gsbrowser::DesktopPlaces g_places;
 // The Library's picture of a user scene, made the first time it opens (gs_thumbnail.h).
 static GsThumbnailMaker g_thumb;
-// Scenes load in the background (gs_load_queue.h): the scene on screen stays, and
-// usable, until the new one is ready. Pumped between frames.
+// Scenes load in the background (gs_load_queue.h): a wait animation takes the
+// old scene's place until the new one is ready. Pumped between frames.
 static GsLoadQueue g_loads;
 static bool DeterministicLoadRequested();  // below
 // Load `path` (a user's file, or the bundled sample) without stopping the frame loop.
@@ -707,7 +708,7 @@ static void StartSceneLoad(const std::string &path, bool recent, void (*onFail)(
     }
     g_loads.Load(g_gsRenderer, path, [landed](const GsLoadOutcome &o) { landed(o.ok, o.error); });
 }
-// The failure message of a load the user asked for: the old scene stays, and a file
+// The failure message of a load the user asked for: the old scene is back, and a file
 // that cannot be opened does not stay in Recent.
 static void ToastCouldNotOpen(const std::string &path) {
     ShowToast("Could not open %s", GetPlyFilename(path).c_str());
@@ -3038,10 +3039,9 @@ static gsbrowser::ViewerState BuildViewerState(const AppXrSession& xr) {
     v.view_rig_now = GsRigLabel(camRig ? GsRigKind::Camera : GsRigKind::Display);
     v.toast = g_toastText;
     v.toast_alpha = ToastAlpha();
-    if (g_loads.ShowLoading() && !g_transparentBg) {  // a load taking a while: say so where the toasts go
-        v.toast = "Loading...";
-        v.toast_alpha = 1.0f;
-    }
+    // A scene is loading: the wait animation in place of the old scene. See-through draws no
+    // HUD, so there the old scene stays until the new one is in.
+    v.loading = g_loads.UpdateWait(g_gsRenderer, gsbrowser::available() && !g_transparentBg);
     return v;
 }
 
@@ -4018,7 +4018,7 @@ int main(int argc, char** argv) {
                         cursor.afterLocate(views, (uint32_t)eyeCount);
                         {
                             gsdemo::CursorSceneState& cs = cursorAdopt.state();
-                            cs.valid = true;
+                            cs.valid = !g_gsRenderer.sceneHidden();
                             float fx, fy, fz;
                             quat_rotate_vec3(cameraPose.orientation, 0.0f, 0.0f, -1.0f, &fx, &fy, &fz);
                             cs.forward[0] = fx; cs.forward[1] = fy; cs.forward[2] = fz;
@@ -4802,6 +4802,7 @@ int main(int argc, char** argv) {
             // two views offscreen, opaque, with the backdrop on the display rig.
             if (g_gsRenderer.hasScene()) {
                 g_thumb.tick([](const GsThumbnailTarget& t) {
+                    const GsShowSceneScope<GsActiveRenderer> show(g_gsRenderer);  // another scene may be loading
                     g_gsRenderer.setBackdrop(t.displayRig && g_views.wall);
                     g_gsRenderer.setBackdropStrength(t.displayRig && g_views.wall ? 1.0f : 0.0f);
                     g_gsRenderer.beginFrame();

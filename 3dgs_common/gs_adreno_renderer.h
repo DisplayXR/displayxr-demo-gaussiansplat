@@ -86,6 +86,12 @@ struct GsAdrenoRenderer {
     uint64_t sceneGpuBytes() const;
 
     bool hasScene() const { return sceneLoaded_; }
+    //! Leave the loaded scene out of the picture: renderEye() still draws the background
+    //! (and the backdrop wall when it is on) but no splat, and pickGaussian() hits
+    //! nothing. The scene stays loaded, so showing it again costs nothing. GsLoadQueue
+    //! sets it while another scene loads (gs_load_wait.h).
+    void setSceneHidden(bool hidden) { sceneHidden_ = hidden; }
+    bool sceneHidden() const { return sceneHidden_; }
     const std::string& scenePath() const { return loadedScenePath_; }
 
     //! One-line reason the last loadScene() returned false (empty after a
@@ -296,6 +302,7 @@ private:
 
     bool initialized_ = false;
     bool sceneLoaded_ = false;
+    bool sceneHidden_ = false;  // setSceneHidden()
     std::string loadedScenePath_;
     std::string lastLoadError_;
     GsSceneCamera sceneCamera_;

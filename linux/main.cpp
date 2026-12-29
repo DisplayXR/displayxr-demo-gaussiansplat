@@ -1712,8 +1712,8 @@ static std::string BaseName(const std::string& path) {
     return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
-// Scenes load in the background (gs_load_queue.h): the scene on screen stays, and
-// usable, until the new one is ready. Pumped between frames.
+// Scenes load in the background (gs_load_queue.h): a wait animation takes the
+// old scene's place until the new one is ready. Pumped between frames.
 static GsLoadQueue g_loads;
 
 //! Load a scene from disk and frame it — the one path every way of opening a
@@ -2482,10 +2482,9 @@ static gsbrowser::ViewerState BuildViewerState(const AppXrSession& xr, uint32_t 
     v.view_rig_now = GsRigLabel(camRig ? GsRigKind::Camera : GsRigKind::Display);
     v.toast = g_toastText;
     v.toast_alpha = ToastAlpha();
-    if (g_loads.ShowLoading() && !g_transparentBg) {  // a load taking a while: say so where the toasts go
-        v.toast = "Loading...";
-        v.toast_alpha = 1.0f;
-    }
+    // A scene is loading: the wait animation in place of the old scene. See-through draws no
+    // HUD, so there the old scene stays until the new one is in.
+    v.loading = g_loads.UpdateWait(g_gsRenderer, gsbrowser::available() && !g_transparentBg);
     return v;
 }
 
@@ -2950,9 +2949,10 @@ int main(int argc, char** argv) {
         // first input, and while the background is transparent — a floating
         // object that spins by itself reads as a glitch. Linux has no
         // workspace shell, so every session is standalone. The idle clock is
-        // held at "now" so the countdown restarts when the hold lifts.
+        // held at "now" so the countdown restarts when the hold lifts. And while the
+        // scene is hidden for a load (gs_load_wait.h).
         g_animationActive = false;
-        if (g_openingPoseHeld || g_transparentBg) {
+        if (g_openingPoseHeld || g_transparentBg || g_gsRenderer.sceneHidden()) {
             g_lastInputTimeSec = NowSec();
         } else if (!g_cameraRigActive && !g_photoScene && g_animateEnabled && g_lastInputTimeSec > 0.0) {
             const double idleFor = NowSec() - g_lastInputTimeSec;
@@ -3469,7 +3469,7 @@ int main(int argc, char** argv) {
                 g_cursor.afterLocate(views, (uint32_t)eyeCount);
                 {
                     gsdemo::CursorSceneState& cs = g_cursorAdopt.state();
-                    cs.valid = true;
+                    cs.valid = !g_gsRenderer.sceneHidden();
                     float fx, fy, fz;
                     quat_rotate_vec3(cameraPose.orientation, 0.0f, 0.0f, -1.0f, &fx, &fy, &fz);
                     cs.forward[0] = fx; cs.forward[1] = fy; cs.forward[2] = fz;
@@ -3775,6 +3775,7 @@ int main(int argc, char** argv) {
         // views offscreen, opaque, with the backdrop on the display rig.
         if (g_gsRenderer.hasScene()) {
             g_thumb.tick([](const GsThumbnailTarget& t) {
+                const GsShowSceneScope<GsActiveRenderer> show(g_gsRenderer);  // another scene may be loading
                 g_gsRenderer.setBackdrop(t.displayRig && g_views.wall);
                 g_gsRenderer.setBackdropStrength(t.displayRig && g_views.wall ? 1.0f : 0.0f);
                 g_gsRenderer.beginFrame();

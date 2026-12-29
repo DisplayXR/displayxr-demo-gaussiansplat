@@ -1623,8 +1623,13 @@ void GsRenderer::renderEye(VkImage swapchainImage,
     uint32_t N = numGaussians_;
     uint32_t groups256 = (N + 255) / 256;
 
+    // A hidden scene (setSceneHidden): the background alone. No instance is made or
+    // sorted; the tile boundaries are still cleared, so the render pass finds every
+    // tile empty and writes the background (the backdrop wall when it is on).
+    const bool splats = !sceneHidden_;
+
     // ── CMD 1: preprocess + prefix_sum + copy totalSum ───────────────────
-    {
+    if (splats) {
         VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         ai.commandPool = cmdPool_;
         ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -1730,7 +1735,7 @@ void GsRenderer::renderEye(VkImage swapchainImage,
 
     // ── CPU readback: read totalSum ──────────────────────────────────────
     uint32_t numInstances = 0;
-    {
+    if (splats) {
         void* mapped = nullptr;
         vkMapMemory(device_, totalSumHostBuffer_.memory, 0, sizeof(uint32_t), 0, &mapped);
         memcpy(&numInstances, mapped, sizeof(uint32_t));
@@ -1749,7 +1754,7 @@ void GsRenderer::renderEye(VkImage swapchainImage,
         if (numInstances > maxSortInstances_) numInstances = maxSortInstances_;
     }
 
-    if (numInstances == 0 && !transparentBg) {
+    if (splats && numInstances == 0 && !transparentBg) {
         // Opaque mode: skip sort + render. The runtime's opaque
         // composition hides the stale swapchain pixels, so this is a
         // pure perf optimization.
@@ -1774,7 +1779,7 @@ void GsRenderer::renderEye(VkImage swapchainImage,
         VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
 
         // GPU timestamps ts[3..7] (pool reset + ts[0..2] happened in CMD1).
-        const bool tsOn = (tsPool_ != VK_NULL_HANDLE);
+        const bool tsOn = splats && (tsPool_ != VK_NULL_HANDLE);
 
         // ─── preprocess_sort ─────────────────────────────────────────
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipePreprocessSort_);
@@ -1852,7 +1857,7 @@ void GsRenderer::renderEye(VkImage swapchainImage,
         }
         vkCmdPushConstants(cmd, layoutPreprocessSort_, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, sizeof(psPC), &psPC);
-        vkCmdDispatch(cmd, groups256, 1, 1);
+        if (splats) vkCmdDispatch(cmd, groups256, 1, 1);
 
         mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
         mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -1868,7 +1873,7 @@ void GsRenderer::renderEye(VkImage swapchainImage,
             uint32_t num_blocks_per_workgroup;
         };
 
-        for (uint32_t pass = 0; pass < 4; pass++) {
+        for (uint32_t pass = 0; splats && pass < 4; pass++) {
             bool even = (pass % 2 == 0);
 
             RadixSortPC pc;
@@ -1925,7 +1930,7 @@ void GsRenderer::renderEye(VkImage swapchainImage,
         vkCmdPushConstants(cmd, layoutTileBoundary_, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, sizeof(uint32_t), &numInstances);
         uint32_t tbGroups = (numInstances + 255) / 256;
-        vkCmdDispatch(cmd, tbGroups, 1, 1);
+        if (splats) vkCmdDispatch(cmd, tbGroups, 1, 1);
 
         mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
         mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -2132,7 +2137,7 @@ bool GsRenderer::pickGaussian(const float rayOrigin[3], const float rayDir[3],
                                const float viewMatrix[16],
                                float clipNear, float clipFar) const
 {
-    if (pickData_.empty()) return false;
+    if (pickData_.empty() || sceneHidden_) return false;  // a hidden scene cannot be picked
 
     // View-space forward axis (world) = R^T * (0,0,-1) = -(V[2], V[6], V[10]),
     // where V is the column-major world->view matrix. Forward depth of a splat
@@ -2547,6 +2552,7 @@ void GsRenderer::cleanupScene()
 void GsRenderer::cleanup()
 {
     if (!device_) return;
+    sceneHidden_ = false;
     vkDeviceWaitIdle(device_);
     abortAdopt();
 

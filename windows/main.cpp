@@ -295,12 +295,12 @@ static bool           g_toastReady = false;
 static std::vector<XrSwapchainImageVulkanKHR> g_toastSwapImages;
 static std::string g_loadedFileName;
 static std::mutex g_sceneMutex;
-// Scenes load in the background (gs_load_queue.h): the scene on screen stays, and
-// usable, until the new one is ready. Load() before the render thread starts (the
+// Scenes load in the background (gs_load_queue.h): a wait animation takes the
+// old scene's place until the new one is ready. Load() before the render thread starts (the
 // startup scene) or on it; Pump() on the render thread between frames, under
-// g_sceneMutex. g_loadingShown is what the chrome reads (no lock).
+// g_sceneMutex. g_loadingAlpha is what the chrome reads (no lock).
 static GsLoadQueue g_loads;
-static std::atomic<bool> g_loadingShown{false};
+static std::atomic<float> g_loadingAlpha{0.0f};
 static std::atomic<bool> g_loaderEnded{true};  // the render thread's Shutdown() result
 
 // Fallback vHeight when no scene is loaded or auto-fit hits a degenerate
@@ -2841,6 +2841,9 @@ static bool AutoOrbitSuppressed(const XrSessionManager* xr) {
     if (g_cameraRigActive.load(std::memory_order_relaxed)) return true;
     // Nor when the chrome's Object choice puts a photo scene on the display rig.
     if (g_photoScene.load(std::memory_order_relaxed)) return true;
+    // Nor while the scene is hidden for a load (gs_load_wait.h). Render thread, like the
+    // queue that hides it.
+    if (g_gsRenderer.sceneHidden()) return true;
     return g_transparentBg.load() && IsStandaloneSession(xr);
 }
 
@@ -3045,11 +3048,8 @@ static gsbrowser::ViewerState BuildViewerState(const XrSessionManager* xr, const
             v.toast = ChromeUtf8(text);
             v.toast_alpha = alpha;
         }
-        if (g_loadingShown.load()) {  // a load taking a while: say so where the toasts go
-            v.toast = "Loading...";
-            v.toast_alpha = 1.0f;
-        }
     }
+    v.loading = g_loadingAlpha.load();  // a scene is loading: the wait animation in its place
     return v;
 }
 
@@ -3290,7 +3290,7 @@ static void RenderThreadFunc(
                 LOG_INFO("Loading 3DGS scene: %s", path.c_str());
                 std::lock_guard<std::mutex> lock(g_sceneMutex);
                 const bool fromDownload = g_pendingLoadIsDownload.exchange(false);
-                // In the background: the scene on screen stays until this one lands.
+                // In the background: a wait animation until this one lands.
                 StartSceneLoad(hwnd, path, /*recent=*/!fromDownload, /*backFromLibrary=*/true, /*box=*/true);
             }
         }
@@ -3299,7 +3299,8 @@ static void RenderThreadFunc(
         {
             std::lock_guard<std::mutex> lock(g_sceneMutex);
             g_loads.Pump(g_gsRenderer);
-            g_loadingShown.store(g_loads.ShowLoading() && !g_transparentBg.load());
+            // See-through draws no HUD, so there the old scene stays until the new one is in.
+            g_loadingAlpha.store(g_loads.UpdateWait(g_gsRenderer, gsbrowser::available() && !g_transparentBg.load()));
         }
 
         // A WM_COPYDATA re-launch that changed only the pose/margin, with no
@@ -4132,7 +4133,7 @@ static void RenderThreadFunc(
                         cursor.afterLocate(rawViews, (uint32_t)eyeCount);
                         {
                             gsdemo::CursorSceneState& cs = cursorAdopt.state();
-                            cs.valid = true;
+                            cs.valid = !g_gsRenderer.sceneHidden();
                             float fx, fy, fz;
                             quat_rotate_vec3(cameraPose.orientation, 0.0f, 0.0f, -1.0f, &fx, &fy, &fz);
                             cs.forward[0] = fx; cs.forward[1] = fy; cs.forward[2] = fz;
@@ -5364,6 +5365,7 @@ static void RenderThreadFunc(
             }
             if (thumbScene) {
                 g_thumb.tick([](const GsThumbnailTarget& t) {
+                    const GsShowSceneScope<GsActiveRenderer> show(g_gsRenderer);  // another scene may be loading
                     g_gsRenderer.setBackdrop(t.displayRig && g_views.wall);
                     g_gsRenderer.setBackdropStrength(t.displayRig && g_views.wall ? 1.0f : 0.0f);
                     g_gsRenderer.beginFrame();

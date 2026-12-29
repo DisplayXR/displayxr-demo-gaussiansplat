@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "browser_hud.h"
 
+#include "../gs_load_wait.h"  // the wait animation's timing
+
 #include "desktop_places.h"
 #include "grid_3d_renderer.h"
 #include "splat_browser.h"
@@ -15,12 +17,16 @@
 #include "dxr_ui/icons.h"
 #include "dxr_ui/imgui_layer.h"
 #include "dxr_ui/mode_switch_control.h"
+#include "dxr_ui/style.h"
+#include "dxr_ui/theme.h"
 #include "dxr_ui/ui_scale.h"
 
 #include "imgui.h"
 
 #include <atomic>
+#include <cfloat>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -861,6 +867,41 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 	b.view = v.view_current;
 }
 
+// The wait animation while a scene loads: a ring of dots with a bright head running round
+// it and "Loading" under it, on the kit's glass so it reads over any backdrop. Drawn in the
+// HUD like the rest of the chrome, so it sits on the glass plane. Behind an open sheet.
+void DrawLoading(const Hud &hud, float alpha)
+{
+	using namespace dxr::ui;
+	const Theme &t = DefaultTheme();
+	auto col = [](const Color &c, float a) { return ImGui::GetColorU32(ImVec4(c.r, c.g, c.b, c.a * a)); };
+	const float dp = hud.pxPerDp > 0.0f ? hud.pxPerDp : 1.0f;
+	ImDrawList *dl = ImGui::GetBackgroundDrawList();
+	ImFont *font = KitFont(KitText::Label);
+	const float px = font != nullptr ? font->FontSize : ImGui::GetFontSize();
+	if (font == nullptr) font = ImGui::GetFont();
+	const char *text = "Loading";
+	const ImVec2 ts = font->CalcTextSizeA(px, FLT_MAX, 0.0f, text);
+
+	const float ring = 18.0f * dp, dot = 3.0f * dp, pad = 20.0f * dp, gap = 14.0f * dp;
+	const float w = std::fmax(2.0f * (ring + dot), ts.x) + 2.0f * pad;
+	const float h = 2.0f * (ring + dot) + gap + px + 2.0f * pad;
+	const float x0 = std::round(((float)hud.w - w) * 0.5f), y0 = std::round(((float)hud.h - h) * 0.5f);
+	const ImVec2 tl(x0, y0), br(x0 + w, y0 + h);
+	dl->AddRectFilled(tl, br, col(t.glass, alpha), t.radiusDock * dp);
+	dl->AddRect(tl, br, col(t.glassStroke, alpha), t.radiusDock * dp, 0, std::fmax(1.0f, std::round(dp)));
+
+	const bool still = g_reduced_motion.load(std::memory_order_relaxed);
+	const double now = now_s();
+	const float cx = x0 + w * 0.5f, cy = y0 + pad + ring + dot;
+	for (int i = 0; i < kGsLoadDots; ++i) {
+		const float a = 6.2831853f * (float)i / (float)kGsLoadDots;  // clockwise from the top
+		dl->AddCircleFilled(ImVec2(cx + ring * std::sin(a), cy - ring * std::cos(a)), dot,
+		                    col(t.text, alpha * GsLoadDotAlpha(i, kGsLoadDots, now, still)));
+	}
+	dl->AddText(font, px, ImVec2(std::round(cx - ts.x * 0.5f), std::round(y0 + h - pad - px)), col(t.text, alpha), text);
+}
+
 void MapPresses(const std::vector<dxr::ui::Press> &in, std::vector<ViewerPress> &out)
 {
 	for (const dxr::ui::Press &p : in) {
@@ -909,7 +950,7 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 	}
 	const bool show = g_show_request.exchange(false, std::memory_order_relaxed);
 	const bool page = g_showing.load(std::memory_order_relaxed) || show;
-	if (!page && (viewer == nullptr || !viewer->visible)) {
+	if (!page && (viewer == nullptr || (!viewer->visible && viewer->loading <= 0.0f))) {
 		// Nothing to draw: drop what arrived, so an old click cannot fire on the next show.
 		std::lock_guard<std::mutex> lock(g_mutex);
 		g_input.clear();
@@ -1019,6 +1060,10 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 		if (presses != nullptr) MapPresses(res.presses, *presses);
 		g_chrome_live.store(true, std::memory_order_relaxed);
 		drew = res.drew;
+		if (viewer->loading > 0.0f) {
+			DrawLoading(*hud, viewer->loading);
+			drew = true;
+		}
 	}
 
 	VkCommandBuffer cmd = hud->cmd[f];

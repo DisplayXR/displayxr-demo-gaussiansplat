@@ -81,7 +81,7 @@ bool GsParseSceneFile(const std::string& path, std::vector<GsVertex>& vertices, 
 
 // ── Keep the old scene while the new one uploads? ─────────────────────────────
 //
-// The scene on screen stays there, and usable, until the new one is swapped in. While
+// The old scene stays loaded (hidden, gs_load_wait.h) until the new one is swapped in. While
 // the new vertex buffer uploads, both live on the GPU (the new scene's other buffers
 // are made only after the old ones are freed). On a memory-poor device that is too much,
 // so the rule frees the old scene's GPU data first when
@@ -92,7 +92,7 @@ bool GsParseSceneFile(const std::string& path, std::vector<GsVertex>& vertices, 
 // budget = `fraction` of the largest device-local heap (Android 0.4, desktop 0.75;
 // GsOldSceneBudgetFraction), and, where the free system memory is known (Linux and
 // Android: MemAvailable), the new vertex bytes must also leave 512 MB of it free.
-// The leg then shows the backdrop with "Loading..." until the new scene is on screen.
+// A load that then fails has no old scene to go back to.
 // A vertex buffer that still cannot be had with the old scene alive frees it and
 // tries once more (the renderers do that themselves).
 struct GsSceneMemory {
