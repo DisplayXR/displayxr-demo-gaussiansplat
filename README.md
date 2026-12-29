@@ -40,7 +40,7 @@ A test scene, `butterfly.spz`, is bundled and auto-loads at startup.
 | One-finger drag (Android) | Orbit the splat |
 | Two-finger pinch (Android) | Zoom |
 | Double-tap (Android) | Focus: recenter the orbit on the tapped point |
-| Long-press (Android) | Reset orbit / zoom / focus |
+| Long-press (Android) | Reset orbit / zoom / focus (glides back; a new touch takes over) |
 | One-hand pinch + drag (Ultraleap, Windows) | Rotate, like a left-click drag |
 | Two-hand pinch, hands apart / together (Ultraleap, Windows) | Zoom |
 | Double pinch (Ultraleap, Windows) | Reset, like Space |
@@ -120,7 +120,8 @@ press or a two-hand pinch catches the spin. The camera rig never flings: its
 orbit eases back to neutral on release. The reset (Space, double pinch) glides
 home on a critically damped spring instead of snapping, and a new drag, pinch,
 wheel or move key takes over mid-glide; scene loads and the MCP camera tools stay
-instant. Both are the model viewer's (`3dgs_common/gs_orbit_motion.*`, unit test
+instant. On Android the reset (long-press, or the dock's) is the same glide, with no
+fling; it also undoes the turntable's turn. Both are the model viewer's (`3dgs_common/gs_orbit_motion.*`, unit test
 `gs_orbit_motion_test`; design in that repo's `docs/orbit-motion.md`). Knobs:
 `DXR_GS_FLING=0` (off), `DXR_GS_FLING_MOUSE=0` (pinch only), `DXR_GS_FLING_TAU`,
 `DXR_GS_FLING_FRICTION`, `DXR_GS_FLING_MAX`, `DXR_GS_FLING_MIN_SCALE`,
