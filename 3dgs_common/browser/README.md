@@ -33,7 +33,7 @@ install them beside the binary.
 `browser_hud.cpp` builds the kit's `ChromeFrame` from the leg's `ViewerState`:
 
 - **Top bar:** back to the Library (standalone only), the scene's file name, Open, More.
-- **Dock:** 2D | 3D, auto-rotate (disabled on the camera rig: no turntable), reset,
+- **Dock:** 2D | 3D, auto-rotate (disabled on a photo scene, on either rig: no turntable), reset,
   and **View: Object / Scene** when the loaded scene can take either rig. A right-edge
   rail in a landscape window, a bottom bar in a portrait one.
 - **More:** see-through (where the leg has it), the 3D depth stepper (on Android each rig keeps

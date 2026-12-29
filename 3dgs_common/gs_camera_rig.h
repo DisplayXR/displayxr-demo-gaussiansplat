@@ -556,6 +556,12 @@ GsRigKind GsSelectRigKind(const GsSceneCamera& cam, const GsRigFlags& flags,
                           std::string* source = nullptr,
                           const GsPhotoLiftSignature* sig = nullptr);
 
+//! Is this a photo scene: does the file itself (its own `camera` block, or the cloud's
+//! photo-lift signature) ask for the camera rig? Unlike the rig in force this does not
+//! change with `--rig=`, a viewpoint or the chrome's Object | Scene switch. Such a scene
+//! gets no idle turntable on either rig: a full turn shows the hollow back of the lift.
+bool GsIsPhotoScene(const GsSceneCamera& sceneCam, const GsPhotoLiftSignature& sig);
+
 //! The block's rest pose, righted from its OpenCV convention into app space
 //! (RUB), as `GsResolveCameraRig` does internally. Exposed because the DISPLAY
 //! rig needs the same conversion for a block that carries a rest pose and asks

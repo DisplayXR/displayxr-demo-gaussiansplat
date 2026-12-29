@@ -205,6 +205,7 @@ static float           g_displayFileParallax = 1.0f;
 // Stored viewpoints (extras.displayxr.views; 3dgs_common/gs_viewpoints.h).
 static GsViewpoints    g_views;
 static GsPhotoLiftSignature g_lastPhotoSig;  //!< the loaded scene's, for the views' rig labels
+static bool g_photoScene = false;  //!< a photo scene (GsIsPhotoScene): no turntable on either rig
 // The display's height and nominal viewing distance (XR_DXR_display_info): a
 // display-rig viewpoint's distance <-> size mapping.
 static float g_displayHeightM = 0.0f;
@@ -754,6 +755,7 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
              sig.failedTerm ? " (" : "",
              sig.failedTerm ? (std::string(sig.failedTerm) + ")").c_str() : "");
     g_lastPhotoSig = sig;
+    g_photoScene = GsIsPhotoScene(g_gsRenderer.sceneCamera(), sig);
 
     if (GsSelectRigKind(cam, g_rigFlags, nullptr, &sig) == GsRigKind::Camera) {
         // Coarse fallback pivot for a --rig=camera override on a scene that
@@ -2438,8 +2440,8 @@ static gsbrowser::ViewerState BuildViewerState(const AppXrSession& xr, uint32_t 
     v.is3D = cur < xr.renderingModeCount && xr.renderingModeDisplay3D[cur];
     v.mode_busy = g_modeSwitch.active();
     const bool camRig = g_cameraRigActive && g_camRig.valid;
-    v.auto_rotate = g_animateEnabled && !camRig;
-    v.auto_rotate_available = !camRig;  // no turntable on a photo-lifted scene
+    v.auto_rotate_available = !camRig && !g_photoScene;  // no turntable on a photo scene, on either rig
+    v.auto_rotate = g_animateEnabled && v.auto_rotate_available;
     v.rig_available = g_sceneRigAvailable && g_gsRenderer.hasScene();
     v.scene_rig = camRig;
     v.roam_rig = v.rig_available && g_gsRenderer.sceneMeasurements().walk != nullptr;
@@ -2952,7 +2954,7 @@ int main(int argc, char** argv) {
         g_animationActive = false;
         if (g_openingPoseHeld || g_transparentBg) {
             g_lastInputTimeSec = NowSec();
-        } else if (!g_cameraRigActive && g_animateEnabled && g_lastInputTimeSec > 0.0) {
+        } else if (!g_cameraRigActive && !g_photoScene && g_animateEnabled && g_lastInputTimeSec > 0.0) {
             const double idleFor = NowSec() - g_lastInputTimeSec;
             g_animationActive = (idleFor > 10.0);
             if (g_animationActive)

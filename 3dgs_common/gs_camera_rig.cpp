@@ -287,6 +287,10 @@ GsRigKind GsSelectRigKind(const GsSceneCamera& cam, const GsRigFlags& flags,
     return GsRigKind::Display;
 }
 
+bool GsIsPhotoScene(const GsSceneCamera& sceneCam, const GsPhotoLiftSignature& sig) {
+    return GsSelectRigKind(sceneCam, GsRigFlags(), nullptr, &sig) == GsRigKind::Camera;
+}
+
 bool GsEstimateIntrinsics(const std::vector<GsVertex>& vertices,
                           GsIntrinsicsEstimate& out) {
     out = GsIntrinsicsEstimate();

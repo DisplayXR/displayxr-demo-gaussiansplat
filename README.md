@@ -212,7 +212,9 @@ the DisplayXR Gallery). The splat's origin **is** the left capture camera
 were unprojected through a known focal, so the rest view conserves the
 recording camera's intrinsics — *the render IS the left photo*. No auto-fit, no
 turntable: a photo-lifted cloud has no support more than ~15° off the capture
-axis, so spinning it shows floaters rather than parallax.
+axis, so spinning it shows floaters rather than parallax. That holds too when
+**View: Object** puts such a scene on the display rig: it can be turned by hand, but
+auto-rotate stays unavailable.
 
 ### The backdrop behind an object
 

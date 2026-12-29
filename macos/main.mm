@@ -228,6 +228,7 @@ static dxr::LaunchArgs g_launch;        //!< shared flags (--src/--vh/--pose/...
 static GsRigFlags      g_rigFlags;      //!< rig flags (--rig/--fx/--size/...)
 static GsCameraRig     g_camRig;        //!< resolved camera rig, valid while active
 static bool            g_cameraRigActive = false;
+static bool            g_photoScene = false;  // a photo scene (GsIsPhotoScene): no turntable on either rig
 static bool            g_roamActive = false;  //!< ... and it is a walk (gs_roam.h)
 //! How far the orbit may tilt, for a leg limit of `limit` radians: a scene that stands on a
 //! ground is not seen from below on the display rig (gs_roam.h GsSceneHasGround). The
@@ -650,7 +651,7 @@ static void UpdateCameraMovement(AppInputState& input, float dt, float displayHe
         // Never on the camera rig: a photo-lifted cloud has no support more
         // than ~15 deg off the capture axis, so a turntable shows floaters.
         input.animationActive =
-            (input.animateEnabled && !g_cameraRigActive && idleFor > 10.0);
+            (input.animateEnabled && !g_cameraRigActive && !g_photoScene && idleFor > 10.0);
         if (input.animationActive) {
             float rate = 6.2831853f / 20.0f; // one revolution per 20 seconds
             input.yaw += rate * dt;
@@ -2620,6 +2621,7 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
              sig.failedTerm ? (std::string(sig.failedTerm) + ")").c_str() : "");
 
     g_lastPhotoSig = sig;
+    g_photoScene = GsIsPhotoScene(g_gsRenderer.sceneCamera(), sig);
     std::string rigSource;
     const GsRigKind kind = GsSelectRigKind(cam, g_rigFlags, &rigSource, &sig);
 
@@ -3017,8 +3019,8 @@ static gsbrowser::ViewerState BuildViewerState(const AppXrSession& xr) {
              xr.renderingModeDisplay3D[g_input.currentRenderingMode];
     v.mode_busy = g_modeSwitch.active();
     const bool camRig = g_cameraRigActive && g_camRig.valid;
-    v.auto_rotate = g_input.animateEnabled && !camRig;
-    v.auto_rotate_available = !camRig;  // no turntable on a photo-lifted scene
+    v.auto_rotate_available = !camRig && !g_photoScene;  // no turntable on a photo scene, on either rig
+    v.auto_rotate = g_input.animateEnabled && v.auto_rotate_available;
     v.rig_available = g_sceneRigAvailable && g_gsRenderer.hasScene();
     v.scene_rig = camRig;
     v.roam_rig = v.rig_available && g_gsRenderer.sceneMeasurements().walk != nullptr;

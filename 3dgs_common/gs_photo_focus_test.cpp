@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /*!
  * @file
- * @brief  Unit test for the camera rig's Focus steps (gs_photo_focus.h).
+ * @brief  Unit test for the camera rig's Focus steps (gs_photo_focus.h) and for
+ *         which scenes count as photo scenes (GsIsPhotoScene).
  *         No GPU, no OpenXR. Exit code 0 = all passed.
  */
 
@@ -97,9 +98,23 @@ void TestSteps() {
     CHECK(GsPhotoFocusClampStep(r, 1) == 0);
 }
 
+void TestPhotoScene() {
+    GsPhotoLiftSignature lift, scan;
+    lift.isPhotoLift = true;
+    GsSceneCamera none, block, object;
+    block.present = true;
+    object.present = object.hasRigHint = true;
+    object.rigHint = GsRigKind::Display;
+    CHECK(!GsIsPhotoScene(none, scan));
+    CHECK(GsIsPhotoScene(none, lift));
+    CHECK(GsIsPhotoScene(block, scan));
+    CHECK(!GsIsPhotoScene(object, lift));  // the file asks for the display rig
+}
+
 }  // namespace
 
 int main() {
+    TestPhotoScene();
     TestFallback();
     TestMeasured();
     TestSteps();
