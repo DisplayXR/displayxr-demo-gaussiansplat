@@ -380,7 +380,11 @@ static GsResetGlide g_resetGlide;   //!< render-thread only
 // DXR_GS_FLING_MOUSE=0 (pinch only), DXR_GS_FLING_TAU, DXR_GS_FLING_FRICTION,
 // DXR_GS_FLING_MAX, DXR_GS_FLING_MIN_SCALE.
 static gsorbit::OrbitMotion g_orbitMotion;
-static constexpr float kGsOrbitPitchLimit = 1.4f;   // the shared handler's and the pinch's clamp
+static constexpr float kGsOrbitPitchLimit = 1.4f;   // the shared handler's clamp, and OrbitMotion's until a scene is framed
+
+//! The framed display-rig scene stands on a ground, and its opening pitch (OrbitPitch).
+static std::atomic<bool>  g_orbitGround{false};
+static std::atomic<float> g_orbitOpenPitch{0.0f};
 
 static void LogFlingVerdict(const char* who) {
     const gsorbit::FlingVerdict& v = g_orbitMotion.lastVerdict();
@@ -832,6 +836,14 @@ static void ApplyAutoFitForLoadedScene_locked() {
     }
 }
 
+//! How far the orbit may tilt, for a leg limit of `limit` radians: a scene that stands on a
+//! ground is not seen from below on the display rig (gs_roam.h GsSceneHasGround). The
+//! camera rig, a walk's look included, keeps the limit both ways.
+static gsorbit::PitchRange OrbitPitch(float limit) {
+    if (g_cameraRigActive.load(std::memory_order_relaxed)) return gsorbit::OrbitPitchRange(limit, false, 0.0f);
+    return gsorbit::OrbitPitchRange(limit, g_orbitGround.load(), g_orbitOpenPitch.load());
+}
+
 // Frame the freshly-loaded scene with whichever rig it asked for.
 //
 // This is the ONE place the choice is made, so every load path (startup, the
@@ -982,6 +994,15 @@ static void ApplyRigForCamera_locked(const GsSceneCamera& cam, bool isDefaultVie
     g_displayFileParallax.store(parallax, std::memory_order_relaxed);
     LOG_INFO("Display rig: visible background %.3f behind the display (%.2f deg at full depth), "
              "ipd %.2f parallax %.2f", calm.backgroundM, calm.separationDeg, ipd, parallax);
+    g_orbitGround.store(GsSceneHasGround(g_gsRenderer.sceneCamera(), g_gsRenderer.sceneMeasurements()));
+    g_orbitOpenPitch.store(g_fitPitch);
+    const gsorbit::PitchRange range = OrbitPitch(kGsOrbitPitchLimit);
+    {
+        std::lock_guard<std::mutex> lock(g_inputMutex);
+        g_orbitMotion.setPitchRange(range);  // a fling eases into the same ends
+    }
+    LOG_INFO("Orbit: %s, pitch %.0f..%.0f deg", g_orbitGround.load() ? "stands on a ground" : "no ground",
+             range.min * 57.2957795f, range.max * 57.2957795f);
 }
 
 // The chrome's View switch (Object | Scene): a scene the waterfall framed with the
@@ -1292,7 +1313,7 @@ static void RefitForViewport(float dtSeconds) {
 
 static constexpr float kMcpRad2Deg   = 57.2957795f;
 static constexpr float kMcpDeg2Rad   = 0.0174532925f;
-static constexpr float kMcpMaxPitchRad = 1.5f;  // same clamp as mouse drag
+static constexpr float kMcpMaxPitchRad = 1.5f;  // OrbitPitch adds the ground
 
 // Find the value position of `"key" :` in a flat JSON object. Returns nullptr if
 // absent. Does not handle keys nested inside sub-objects or string values — the
@@ -1526,10 +1547,7 @@ std::string HandleAgentToolCall(XrSessionManager& xr, const std::string& toolNam
             if (JsonGetNumber(a, "position_z", &v)) { g_inputState.cameraPosZ = (float)v; any = true; }
             if (JsonGetNumber(a, "yaw_deg", &v))    { g_inputState.yaw = (float)(v * kMcpDeg2Rad); any = true; }
             if (JsonGetNumber(a, "pitch_deg", &v)) {
-                float p = (float)(v * kMcpDeg2Rad);
-                if (p > kMcpMaxPitchRad) p = kMcpMaxPitchRad;
-                if (p < -kMcpMaxPitchRad) p = -kMcpMaxPitchRad;
-                g_inputState.pitch = p;
+                g_inputState.pitch = OrbitPitch(kMcpMaxPitchRad).clamp((float)(v * kMcpDeg2Rad));
                 any = true;
             }
             if (JsonGetNumber(a, "zoom", &v)) {
@@ -1564,10 +1582,8 @@ std::string HandleAgentToolCall(XrSessionManager& xr, const std::string& toolNam
             {
                 std::lock_guard<std::mutex> lock(g_inputMutex);
                 g_inputState.yaw += (float)(az * kMcpDeg2Rad);
-                float p = g_inputState.pitch + (float)(el * kMcpDeg2Rad);
-                if (p > kMcpMaxPitchRad) p = kMcpMaxPitchRad;
-                if (p < -kMcpMaxPitchRad) p = -kMcpMaxPitchRad;
-                g_inputState.pitch = p;
+                g_inputState.pitch =
+                    OrbitPitch(kMcpMaxPitchRad).clamp(g_inputState.pitch + (float)(el * kMcpDeg2Rad));
                 g_inputState.transitioning = false;
                 g_resetGlideCancel.store(true);   // instant: a running reset glide must not undo it
                 g_orbitMotion.stop();             // ... nor a fling coast
@@ -2306,6 +2322,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             g_inputState.pitch = pitchBeforeInput + d.pitch;
             g_camRig.ClampOrbit(g_inputState.yaw, g_inputState.pitch);
         }
+        // The shared handler clamps the drag the same way up and down.
+        if (msg == WM_MOUSEMOVE && wasDragging && !g_cameraRigActive.load(std::memory_order_relaxed))
+            g_inputState.pitch = OrbitPitch(kGsOrbitPitchLimit).clamp(g_inputState.pitch);
         if (g_inputState.lastInputTimeSec != inputStampBefore) {
             g_openingPoseHeld.store(false, std::memory_order_relaxed);
         }
@@ -2898,8 +2917,7 @@ static void ApplyHandGestures(XrSessionManager& xr, XrTime displayTime) {
                 const float kMaxStep = 0.35f;   // rad per frame, ~20 deg
                 g_inputState.yaw += std::clamp(hg.yaw, -kMaxStep, kMaxStep);
                 g_inputState.pitch += std::clamp(hg.pitch, -kMaxStep, kMaxStep);
-                if (g_inputState.pitch > 1.4f) g_inputState.pitch = 1.4f;
-                if (g_inputState.pitch < -1.4f) g_inputState.pitch = -1.4f;
+                g_inputState.pitch = OrbitPitch(kGsOrbitPitchLimit).clamp(g_inputState.pitch);
                 float& z = g_inputState.cameraMode ? g_inputState.viewParams.zoomFactor
                                                    : g_inputState.viewParams.scaleFactor;
                 z *= hg.zoom;
@@ -5725,7 +5743,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         gsorbit::OrbitMotionConfig ocfg;
         ocfg.applyEnvironment();
         g_orbitMotion.setConfig(ocfg);
-        g_orbitMotion.setPitchLimit(kGsOrbitPitchLimit);
         LOG_INFO("orbit: fling %s (mouse %s, tau %.2f s, friction %.2f rad/s^2, display rig only)",
                  ocfg.flingEnabled ? "on" : "off", ocfg.flingMouse ? "on" : "off", ocfg.tauS,
                  ocfg.frictionRadS2);

@@ -38,6 +38,8 @@ constexpr float kGsRoamMetricSize = 15.0f;
 constexpr float kGsRoamEyeShare = 0.025f;
 //! A smaller scene is a home in metres when this much of it has a ceiling at the height of one.
 constexpr float kGsRoamIndoorShare = 0.35f;
+//! The main object stands on a ground when this much of the way around it has one.
+constexpr float kGsRoamGroundShare = 0.2f;
 //! Voxels per eye height: fine enough for a doorway where the memory allows, else coarser.
 constexpr float kGsRoamVoxelsPerEye = 8.0f;
 constexpr float kGsRoamFineVoxelsPerEye = 20.0f;
@@ -77,6 +79,10 @@ public:
     //! Share of the main object's columns with a free height between two surfaces of a room
     //! in metres: 2 to 4.5 units.
     float CeilingShare() const;
+    //! Share of the way around the main object, just outside it, with a surface in the
+    //! lower half of its height. 0 for a scan that ends at the object, also a closed one
+    //! whose inside passes for a room, and where the grid does not reach around it.
+    float GroundAround() const;
     //! The place of a camera that stands in the scene: free, with ground a few steps below it.
     //! `forward`: where it looks. Not valid when it hangs above the scene or outside it.
     Spot  SpotAt(const float eye[3], const float forward[3]) const;
@@ -92,6 +98,7 @@ private:
     float min_[3] = {0, 0, 0};
     float object_[2] = {0, 0};  //!< the main object, x and z
     float objectHalf_[2] = {0, 0};
+    float objectY_[2] = {0, 0};  //!< its bottom and its middle
     bool  indoor_ = false;
     int   n_[3] = {0, 0, 0};
     float res_ = 0.0f, eye_ = 0.0f;
@@ -108,6 +115,12 @@ struct GsWalkScene {
 std::shared_ptr<const GsWalkScene> GsMeasureWalk(const std::vector<GsVertex>& vertices,
                                                  const GsSceneCamera& camera,
                                                  const GsSceneMeasurements& measurements);
+
+//! A place, not an object: its file says so (a camera block of `kind: "authored"`), or the
+//! main object stands on a ground that goes on around it. The display rig's orbit then
+//! stops level with the pivot (gsorbit::OrbitPitchRange). `camera`: the scene's own block,
+//! not a stored view's.
+bool GsSceneHasGround(const GsSceneCamera& camera, const GsSceneMeasurements& measurements);
 
 struct GsRoamInput {
     float forward = 0.0f, right = 0.0f, up = 0.0f;  //!< -1..1

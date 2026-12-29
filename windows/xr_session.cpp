@@ -702,7 +702,8 @@ void RegisterAgentTools(XrSessionManager& xr) {
     reg("set_camera",
         "Set camera pose components absolutely; give any subset of the arguments and "
         "the rest stay unchanged. position_x/y/z move the camera rig in world meters; "
-        "yaw_deg/pitch_deg aim it (pitch clamps to about +/-86 deg); zoom scales the "
+        "yaw_deg/pitch_deg aim it (pitch clamps to about +/-86 deg, and to 0 at most in a scene that "
+        "stands on a ground: no view from below); zoom scales the "
         "scene (1 = default, larger zooms in, minimum 0.1). Takes effect on the next "
         "frame and is visually verifiable via capture_frame. Returns the applied "
         "camera state.",
@@ -717,7 +718,8 @@ void RegisterAgentTools(XrSessionManager& xr) {
     reg("orbit",
         "Rotate the camera by a relative amount: azimuth_deg yaws around the vertical "
         "axis (positive matches the idle auto-orbit direction); elevation_deg tilts the "
-        "view up (positive) or down, clamped to about +/-86 deg. At least one argument "
+        "view up (positive) or down, clamped to about +/-86 deg, and to level at most in "
+        "a scene that stands on a ground. At least one argument "
         "is required. Returns the new absolute yaw/pitch in degrees.",
         "{\"type\":\"object\",\"properties\":{"
         "\"azimuth_deg\":{\"type\":\"number\",\"description\":\"Relative yaw in degrees.\"},"

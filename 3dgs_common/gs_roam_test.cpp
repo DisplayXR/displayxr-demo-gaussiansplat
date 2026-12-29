@@ -342,6 +342,38 @@ int SelfTest() {
         CHECK(!t || t->grid.EyeHeight() < 0.5f);
     }
 
+    // A place or an object: whether the ground goes on around it.
+    {
+        const auto ground = [](const std::vector<GsVertex>& v, const GsSceneCamera& c) {
+            GsSceneMeasurements m;
+            m.walk = GsMeasureWalk(v, c, m);
+            return GsSceneHasGround(c, m);
+        };
+        const auto block = [](std::vector<GsVertex>& v, float r, float h) {
+            Plate(v, 1, 0.0f, -r, r, -r, r, 0.05f);
+            Plate(v, 1, h, -r, r, -r, r, 0.05f);
+            for (const float s : {-r, r}) {
+                Plate(v, 0, s, 0, h, -r, r, 0.05f);
+                Plate(v, 2, s, -r, r, 0, h, 0.05f);
+            }
+        };
+        std::vector<GsVertex> box;
+        block(box, 1.0f, 2.0f);
+        CHECK(!ground(box, GsSceneCamera()));  // closed, with room to stand inside: still an object
+        CHECK(!ground({}, GsSceneCamera()));
+        std::vector<GsVertex> statue = box;
+        Plate(statue, 1, 0.0f, -2.5f, 2.5f, -2.5f, 2.5f);
+        const GsFitBounds sb = Box(0, 1, 0, 2, 2, 2);  // the statue, not its floor
+        CHECK(GsWalkGrid::Build(statue, sb).GroundAround() > 0.9f);
+        CHECK(GsWalkGrid::Build(box, sb).GroundAround() == 0.0f && GsWalkGrid().GroundAround() == 0.0f);
+        // The file's word is enough; a photo's camera block says nothing about a ground.
+        GsSceneCamera cam;
+        cam.present = cam.authored = true;
+        CHECK(GsSceneHasGround(cam, GsSceneMeasurements()));
+        cam.authored = false;
+        CHECK(!GsSceneHasGround(cam, GsSceneMeasurements()));
+    }
+
     std::printf(g_failed ? "gs_roam_test: %d failed\n" : "gs_roam_test: all passed\n", g_failed);
     return g_failed ? 1 : 0;
 }

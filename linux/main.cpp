@@ -123,6 +123,7 @@
 #include "gs_load_queue.h"        // GsLoadQueue — scenes load on a worker; the upload is spread over frames
 #include "gs_camera_rig.h"        // GsCameraRig / GsRigFlags — the photo-lifted rig
 #include "gs_viewpoints.h"        // extras.displayxr.views: stepping + the move between views
+#include "gs_orbit_motion.h"      // OrbitPitchRange: how far the orbit may tilt
 #include "gs_rest_anchor.h"       // the rig's rest anchor, relative to the canvas (#162)
 #include "gs_scene_fit.h"         // the shared, depth-aware display-rig fit
 #include "launch_args.h"          // dxr::ParseLaunchArgs — the shared --key=value grammar
@@ -603,6 +604,15 @@ static GsFitFrameResult RunFit(float viewportW, float viewportH, float yaw, floa
 //! The framed pose Space returns to: the rest pose, or the launch --pose.
 static float g_fitYaw = 0.0f, g_fitPitch = 0.0f, g_fitZoom = 1.0f;
 
+//! How far the orbit may tilt, for a leg limit of `limit` radians: a scene that stands on a
+//! ground is not seen from below on the display rig (gs_roam.h GsSceneHasGround). The
+//! camera rig, a walk's look included, keeps the limit both ways.
+static bool g_orbitGround = false;  //!< the framed display-rig scene stands on a ground
+static gsorbit::PitchRange OrbitPitch(float limit) {
+    if (g_cameraRigActive) return gsorbit::OrbitPitchRange(limit, false, 0.0f);
+    return gsorbit::OrbitPitchRange(limit, g_orbitGround, g_fitPitch);
+}
+
 //! Fold a --pose launch hint into the framed pose and land the live display
 //! rig on it. No-op when no --pose was supplied (the orbit is left alone, as
 //! before). SIGN CONVENTION — identical to the Windows leg's
@@ -820,6 +830,10 @@ static void ApplyRigForCamera(const GsSceneCamera& cam, bool isDefaultView) {
         g_fitVHeight, g_displayHeightM, g_nominalViewerZ, g_displayFileIpd, g_displayFileParallax);
     LOG_INFO("Display rig: visible background %.3f behind the display (%.2f deg at full depth), "
              "ipd %.2f parallax %.2f", calm.backgroundM, calm.separationDeg, g_displayFileIpd, g_displayFileParallax);
+    g_orbitGround = GsSceneHasGround(g_gsRenderer.sceneCamera(), g_gsRenderer.sceneMeasurements());
+    const gsorbit::PitchRange range = OrbitPitch(1.4f);
+    LOG_INFO("Orbit: %s, pitch %.0f..%.0f deg", g_orbitGround ? "stands on a ground" : "no ground",
+             range.min * 57.2957795f, range.max * 57.2957795f);
 }
 
 // The chrome's Object | Scene switch: a scene the waterfall framed with the
@@ -2350,8 +2364,9 @@ static void HandleWindowEvent(AppXrSession& xr, const DxrWindowEvent& ev) {
                 //     appears to move opposite the finger. Note this is the
                 //     opposite sense from the camera rig's turntable above, which
                 //     is deliberate on Windows too.
-                //   * pitch clamped to +-1.4 rad (80.21 deg), yaw unclamped and
-                //     never wrapped.
+                //   * pitch clamped to +-1.4 rad (80.21 deg), or level with the ground
+                //     of a scene that has one (OrbitPitch); yaw unclamped and never
+                //     wrapped.
                 // Incremental, with the anchor rewritten every motion event.
                 const int dx = ev.x - g_dispDragLastX;
                 const int dy = ev.y - g_dispDragLastY;
@@ -2359,8 +2374,7 @@ static void HandleWindowEvent(AppXrSession& xr, const DxrWindowEvent& ev) {
                 g_dispDragLastY = ev.y;
                 g_dispOrbitYaw -= (float)dx * 0.005f;
                 g_dispOrbitPitch -= (float)dy * 0.005f;
-                if (g_dispOrbitPitch > 1.4f) g_dispOrbitPitch = 1.4f;
-                if (g_dispOrbitPitch < -1.4f) g_dispOrbitPitch = -1.4f;
+                g_dispOrbitPitch = OrbitPitch(1.4f).clamp(g_dispOrbitPitch);
             }
             break;
 

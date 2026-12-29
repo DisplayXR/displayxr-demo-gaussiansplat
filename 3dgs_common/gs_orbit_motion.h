@@ -65,6 +65,24 @@ struct OrbitMotionConfig {
     void applyLookup(bool (*get)(const char* key, float* value));
 };
 
+//! The pitch an orbit may take, radians. Negative looks down on the pivot from above,
+//! positive looks up at it from below, 0 is level with it.
+struct PitchRange {
+    float min = -1.4f, max = 1.4f;
+    float clamp(float pitch) const { return pitch < min ? min : (pitch > max ? max : pitch); }
+};
+
+//! `limitRad`: how far up and down the leg goes. A scene that stands on a ground is not
+//! seen from below: it stops level with the pivot. The opening view wins: when it lies
+//! outside, the range reaches as far as that view and no further.
+inline PitchRange OrbitPitchRange(float limitRad, bool ground, float openPitch) {
+    PitchRange r;
+    r.min = openPitch < -limitRad ? openPitch : -limitRad;
+    r.max = ground ? 0.f : limitRad;
+    if (openPitch > r.max) r.max = openPitch;
+    return r;
+}
+
 //! The orbit channels a reset glides. Coasting moves only yaw and pitch.
 struct OrbitPose {
     float yaw = 0.f;
@@ -94,7 +112,15 @@ public:
     //! Symmetric pitch clamp the leg applies (coast eases into it). 0 = no
     //! clamp: a fling tumbles through the poles and a reset takes the short
     //! way back.
-    void setPitchLimit(float limitRad) { pitchLimit_ = limitRad; }
+    void setPitchLimit(float limitRad) {
+        pitchLimited_ = limitRad > 0.f;
+        pitch_ = {-limitRad, limitRad};
+    }
+    //! The same with its own end each way (OrbitPitchRange).
+    void setPitchRange(const PitchRange& r) {
+        pitchLimited_ = true;
+        pitch_ = r;
+    }
 
     void beginDrag(OrbitSource src, double t, float yaw, float pitch);
     void dragSample(double t, float yaw, float pitch);
@@ -136,7 +162,8 @@ private:
     FlingVerdict evaluate(double tRelease, float vel[2]) const;
 
     OrbitMotionConfig cfg_;
-    float pitchLimit_ = 1.4f;
+    bool pitchLimited_ = true;
+    PitchRange pitch_;
 
     // Drag history (ring buffer, oldest first via head_).
     Sample samples_[kMaxSamples];
