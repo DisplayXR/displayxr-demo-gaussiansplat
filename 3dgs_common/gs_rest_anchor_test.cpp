@@ -170,8 +170,21 @@ void TestNominalFallback()
 
 } // namespace
 
+//! A one-shot sample taken at one parallax / convergence, followed to another.
+void TestRestTanFollowsDepthAndConvergence()
+{
+    const float rest = 0.04f;
+    const auto shear = [&](float p, float invd) { return -rest * p * invd; };
+    CHECK_NEAR(GsRestTanAt(shear(1.0f, 0.5f), rest, 1.0f, 0.5f, 1.0f, 0.5f), shear(1.0f, 0.5f), 1e-7);
+    CHECK_NEAR(GsRestTanAt(shear(1.0f, 0.5f), rest, 1.0f, 0.5f, 0.3f, 0.5f), shear(0.3f, 0.5f), 1e-7);
+    CHECK_NEAR(GsRestTanAt(shear(1.0f, 0.5f), rest, 1.0f, 0.5f, 0.3f, 0.8f), shear(0.3f, 0.8f), 1e-7);
+    // Sampled while flat (2D, parallax 0): the shear was zero, and full depth is found.
+    CHECK_NEAR(GsRestTanAt(0.0f, rest, 0.0f, 0.5f, 1.0f, 0.5f), shear(1.0f, 0.5f), 1e-7);
+}
+
 int main()
 {
+    TestRestTanFollowsDepthAndConvergence();
     TestCornerWindowMatchesWindowsLog();
     TestCentredFullscreenIsTheOldAnchor();
     TestMoveTracksTheWindow();

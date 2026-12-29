@@ -833,7 +833,9 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 	if (v.auto_rotate != b.autoRotate && v.auto_rotate_available)
 		chip(Glyph::AutoRotate, v.auto_rotate ? "Auto-rotate on" : "Auto-rotate off");
 	if (v.scene_rig != b.sceneRig) chip(Glyph::Rig, std::string("View") + dot + (v.scene_rig ? "Scene" : "Object"));
-	if (v.depth != b.depth && !v.depth.empty()) chip(Glyph::None, "3D depth" + dot + v.depth);
+	// Each rig has its own value: a switch between them shows another one, not a change.
+	const bool sameRig = v.scene_rig == b.sceneRig;
+	if (sameRig && v.depth != b.depth && !v.depth.empty()) chip(Glyph::None, "3D depth" + dot + v.depth);
 	if (v.quality != b.quality && !v.quality.empty()) chip(Glyph::None, "Render quality" + dot + v.quality);
 	if (v.hands != b.hands && v.hands_available) chip(Glyph::None, v.hands ? "Hands shown" : "Hands hidden");
 	if (v.view_current != b.view && v.views.size() >= 2 && v.view_current >= 0 &&
