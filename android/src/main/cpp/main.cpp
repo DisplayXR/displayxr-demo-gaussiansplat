@@ -53,6 +53,7 @@
 #include "gs_adreno_renderer.h"
 #include "gs_load_queue.h"   // GsLoadQueue — scenes load on a worker; the upload is spread over frames
 #include "gs_vulkan_utils.h"  // gsChooseSwapchainFormat — _SRGB first (INV-4.6)
+#include "gs_rest_anchor.h"  // GsRestTanAt — the rest anchor at another depth / convergence
 #include "gs_camera_rig.h"   // GsCameraRig — the photo-lifted rig, FILE-driven here
 
 // XR_DXR_view_rig (#396 W7): vendored DisplayXR extension header.
@@ -285,6 +286,10 @@ float       g_cam_rig_measured_ipd_m = 0.0f;
 bool        g_cam_rig_rest_sampled = false;
 float       g_cam_rig_rest_eye_xy[2] = {0.0f, 0.0f};
 float       g_cam_rig_rest_tan[2] = {0.0f, 0.0f};
+//! The parallax factor and convergence (1/m) the anchor was sampled under: the cancelled
+//! frustum shear follows both (GsRestTanAt), and the 3D depth stepper changes the first.
+float       g_cam_rig_rest_parallax = 1.0f;
+float       g_cam_rig_rest_invd = 0.0f;
 
 //! The loaded scene can take either rig: the camera rig won on its OWN (the
 //! file declared a capture camera, or the cloud reads as a photo lift), so the
@@ -312,14 +317,17 @@ char g_rmode_names[kMaxModes][64] = {};
 std::atomic<uint32_t> g_rmode_current{0};   //!< follows the runtime's events
 int32_t g_ms_want = -1;                     //!< this frame's request (-1 = none)
 dxr::ModeSwitch g_mode_switch;
-float g_ms_ipd = 1.0f;                      //!< what the display rig gets this frame
+float g_ms_ipd = 1.0f;                      //!< the rig's share of depth this frame (both rigs)
 float g_ms_parallax = 1.0f;
 
 // ── 3D depth (the chrome's More > 3D depth stepper) ─────────────────────────
 // The display rig's steady ipdFactor AND parallaxFactor, 10 % .. 100 %, the
-// macOS leg's - / = keys. dxr::ModeSwitch ramps from / to it. The camera rig's
-// ipdFactor is an absolute capture-baseline scale, so the stepper is hidden there.
+// macOS leg's - / = keys. dxr::ModeSwitch ramps from / to it.
 float g_depth = 1.0f;
+// The same stepper on the camera rig, with its own value: a photo keeps its setting
+// apart from the objects'. A share of the photo as authored (100 % = the capture
+// baseline and the full head movement), on the eye spread and the head parallax alike.
+float g_photo_depth = 1.0f;
 
 // ── The viewer chrome and the Library (3dgs_common/browser/browser_hud.h) ────
 // System-bar / cutout insets (window fractions l, t, r, b), from MainActivity.
@@ -1977,12 +1985,20 @@ poll_xr_events()
 
 void reset_view(void);
 
-// 3D depth (More > 3D depth, - / =): the display rig's steady ipd and parallax.
+// 3D depth (More > 3D depth, - / =) of the rig in force: its steady ipd and parallax,
+// what dxr::ModeSwitch holds while idle in 3D and ramps from / to around 2D.
+float &
+rig_depth()
+{
+	return g_camera_rig_active && g_cam_rig.valid ? g_photo_depth : g_depth;
+}
+
 void
 adjust_depth(float delta)
 {
-	g_depth = std::min(1.0f, std::max(0.1f, g_depth + delta));
-	LOGI("3D depth: %d%%", (int)(g_depth * 100.0f + 0.5f));
+	float &d = rig_depth();
+	d = std::min(1.0f, std::max(0.1f, d + delta));
+	LOGI("3D depth (%s): %d%%", &d == &g_photo_depth ? "photo" : "object", (int)(d * 100.0f + 0.5f));
 }
 
 gsbrowser::ViewerState
@@ -2010,10 +2026,9 @@ build_viewer_state(float hud_w, float hud_h)
 	v.rig_available = g_scene_rig_available && scene;
 	v.scene_rig = cam_rig;
 	v.see_through_available = false;     // the Android window has no see-through mode
-	if (!cam_rig) {
-		// The camera rig's ipdFactor is the capture baseline, not a comfort factor.
+	{
 		char depth[16];
-		std::snprintf(depth, sizeof(depth), "%d%%", (int)(g_depth * 100.0f + 0.5f));
+		std::snprintf(depth, sizeof(depth), "%d%%", (int)(rig_depth() * 100.0f + 0.5f));
 		v.depth = depth;
 	}
 	v.quality = g_quality.label();
@@ -2253,8 +2268,10 @@ render_frame()
 			if (g_cam_rig_rest_sampled) {
 				// q * (vx, vy, 0) — the anchor is a shift in the image plane,
 				// so vz is identically zero and drops out of the cross products.
-				const float vx = -g_cam_rig_rest_eye_xy[0];
-				const float vy = -g_cam_rig_rest_eye_xy[1];
+				// The runtime moves the camera by parallaxFactor times the eye's
+				// offset, so the rest eye's share shrinks with it.
+				const float vx = -g_cam_rig_rest_eye_xy[0] * g_ms_parallax;
+				const float vy = -g_cam_rig_rest_eye_xy[1] * g_ms_parallax;
 				const float qx = rig_rot[0], qy = rig_rot[1];
 				const float qz = rig_rot[2], qw = rig_rot[3];
 				const float tX = 2.0f * (-qz * vy);
@@ -2300,6 +2317,7 @@ render_frame()
 		XrDisplayRigDXR display_rig = {XR_TYPE_DISPLAY_RIG_DXR};
 		XrCameraRigDXR camera_rig = {XR_TYPE_CAMERA_RIG_DXR};
 		XrViewDisplayRawDXR view_raw = {XR_TYPE_VIEW_DISPLAY_RAW_DXR};
+		float cam_parallax = 1.0f, cam_invd = 0.0f;  // the camera rig's own, before a move's filter
 		if (g_has_view_rig && cam_rig) {
 			// DECLARE, never compute. The photo's intrinsics become an
 			// XR_DXR_view_rig CAMERA descriptor and the runtime returns
@@ -2311,6 +2329,11 @@ render_frame()
 			// normalised against the convergence distance. IpdScale() divides
 			// by the MEASURED eye spread because the runtime scales the tracked
 			// eyes; metersToVirtual is 1 because a lifted scene is metric.
+			// On top of both, by the SAME factor, comes dxr::ModeSwitch's share of
+			// this frame: the user's 3D depth (g_photo_depth) while idle in 3D, eased
+			// to 0 on the way into 2D and back up after it, as on the display rig.
+			// Eye spread and head movement shrink together, so the scene keeps its
+			// proportions; the lens, the pose and the convergence do not change.
 			//
 			// Canvas aspect the runtime derives the horizontal FOV from. Same
 			// priority the auto-fit uses and for the same reason: the live window
@@ -2329,11 +2352,13 @@ render_frame()
 				canvas_aspect = (float)g_views[0].width / (float)g_views[0].height;
 			}
 			camera_rig.pose = rig_pose;
-			camera_rig.ipdFactor = g_cam_rig.IpdScale(g_cam_rig_measured_ipd_m);
-			camera_rig.parallaxFactor = 1.0f;
+			camera_rig.ipdFactor = g_cam_rig.IpdScale(g_cam_rig_measured_ipd_m) * g_ms_ipd;
+			camera_rig.parallaxFactor = 1.0f * g_ms_parallax;
 			camera_rig.convergenceDiopters = g_cam_rig.ConvergenceDiopters();
 			camera_rig.verticalFov = g_cam_rig.VerticalFovRad(canvas_aspect);
 			camera_rig.metersToVirtual = 1.0f;
+			cam_parallax = camera_rig.parallaxFactor;
+			cam_invd = camera_rig.convergenceDiopters;
 			locate_info.next = &camera_rig;
 			view_state.next = &view_raw;
 		} else if (g_has_view_rig) {
@@ -2474,6 +2499,8 @@ render_frame()
 					    0.5f * (std::tan(f0.angleRight) + std::tan(f0.angleLeft));
 					g_cam_rig_rest_tan[1] =
 					    0.5f * (std::tan(f0.angleUp) + std::tan(f0.angleDown));
+					g_cam_rig_rest_parallax = cam_parallax;
+					g_cam_rig_rest_invd = cam_invd;
 					g_cam_rig_rest_sampled = true;
 					LOGI("Camera rig rest anchor: eye=(%.4f,%.4f) m frustum-tan=(%.5f,%.5f)",
 					     g_cam_rig_rest_eye_xy[0], g_cam_rig_rest_eye_xy[1],
@@ -2487,8 +2514,17 @@ render_frame()
 				// is exactly zero for the centred principal point assets have
 				// today. The rest frustum centre is cancelled in the same term.
 				g_cam_rig.PrincipalShiftTan(cam_shift_u, cam_shift_v);
-				cam_shift_u -= g_cam_rig_rest_tan[0];
-				cam_shift_v -= g_cam_rig_rest_tan[1];
+				// The shear was sampled under one parallax factor and convergence;
+				// follow the ones in force, else a depth step would shift the picture.
+				float rest_tan[2] = {g_cam_rig_rest_tan[0], g_cam_rig_rest_tan[1]};
+				if (g_cam_rig_rest_sampled) {
+					for (int a = 0; a < 2; a++)
+						rest_tan[a] = GsRestTanAt(g_cam_rig_rest_tan[a], g_cam_rig_rest_eye_xy[a],
+						                          g_cam_rig_rest_parallax, g_cam_rig_rest_invd,
+						                          cam_parallax, cam_invd);
+				}
+				cam_shift_u -= rest_tan[0];
+				cam_shift_v -= rest_tan[1];
 			}
 
 			// Auto-spin idle gate: only advance the turntable after 10 s of no touch
@@ -2600,8 +2636,11 @@ render_frame()
 			if (g_has_view_rig && g_thumb.wantsRig()) {
 				GsThumbnailRig tr;
 				if (cam_rig) {
+					// The photo as authored, whatever the 3D depth or a 2D ramp make of it now.
 					XrCameraRigDXR c = camera_rig;
 					c.pose = thumb_pose;
+					c.ipdFactor = g_cam_rig.IpdScale(g_cam_rig_measured_ipd_m);
+					c.parallaxFactor = 1.0f;
 					tr.rig = GsDxrRigFromCamera(c);
 				} else {
 					XrDisplayRigDXR d = display_rig;
@@ -3508,7 +3547,7 @@ android_main(struct android_app *app)
 				}
 			}
 			// The smooth mode switch: one step per frame, before the rig is built.
-			// Idle in 3D it hands the display rig the 3D depth (g_depth).
+			// Idle in 3D it hands the rig in force its 3D depth (g_depth / g_photo_depth).
 			{
 				static int64_t s_ms_prev_ns = 0;
 				struct timespec ts;
@@ -3518,15 +3557,16 @@ android_main(struct android_app *app)
 				if (ms_dt > 0.1f) ms_dt = 0.1f;
 				s_ms_prev_ns = now_ns;
 				const bool can_request = g_pfn_request_mode != nullptr && g_session != XR_NULL_HANDLE;
+				const float steady = rig_depth();
 				if (g_rmode_count == 0) {
 					// No mode table (an older runtime, or no display_info): the
 					// sequencer would read every mode as 2D; render the steady depth.
-					g_ms_ipd = g_depth;
-					g_ms_parallax = g_depth;
+					g_ms_ipd = steady;
+					g_ms_parallax = steady;
 				} else {
 					const dxr::ModeSwitchFrame f = g_mode_switch.step(
 					    ms_dt, can_request ? g_ms_want : -1, g_rmode_count, g_rmode_vc,
-					    g_rmode_current.load(std::memory_order_relaxed), g_depth, g_depth);
+					    g_rmode_current.load(std::memory_order_relaxed), steady, steady);
 					g_ms_ipd = f.ipd;
 					g_ms_parallax = f.parallax;
 					if (f.fire && can_request) g_pfn_request_mode(g_session, f.mode);

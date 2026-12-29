@@ -75,6 +75,17 @@ inline bool GsRestGainsFromLocate(float offX, float offY,
     return true;
 }
 
+//! One axis of the rest frustum-centre tangent under another parallax factor and
+//! convergence than it was sampled with (`sampledTan`, at `parallax0` / `invd0`), for a
+//! leg that samples once. The rig moves the eye by parallax * restEye and shears the
+//! frustum by minus that over the convergence distance (invd = 1 / distance), so the
+//! tangent changes by the difference of the two shears; unchanged inputs give the sample.
+inline float GsRestTanAt(float sampledTan, float restEye, float parallax0, float invd0,
+                         float parallax, float invd)
+{
+    return sampledTan - restEye * (parallax * invd - parallax0 * invd0);
+}
+
 //! The cancellation to apply this frame.
 //!
 //! `poseDelta` is added to the declared camera position IN THE CAMERA'S FRAME
