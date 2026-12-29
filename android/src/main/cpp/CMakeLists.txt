@@ -159,8 +159,10 @@ find_package(OpenXR REQUIRED CONFIG)
 FetchContent_Declare(displayxr_common_rules
     GIT_REPOSITORY https://github.com/DisplayXR/displayxr-common.git
     # v2.43.0 (displayxr-common#106): displayxr::ui.
-    GIT_TAG v2.43.0
-    GIT_SHALLOW TRUE)
+    # displayxr-common#109: dxr::AutoRenderScale. A commit of its branch: move to the tag
+    # that ships it before a release.
+    GIT_TAG 0174fb674a6743ee9cb1589f59063ca11437a9d8
+    GIT_SHALLOW FALSE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)
     FetchContent_Populate(displayxr_common_rules)
@@ -194,7 +196,7 @@ add_library(gausssplat_vk_android SHARED
     ${GS_COMMON}/gs_adreno_renderer.cpp
     ${GS_COMMON}/gs_perf_knobs.cpp
     ${GS_COMMON}/gs_render_quality.cpp
-    ${GS_COMMON}/gs_adaptive_scale.cpp
+    ${displayxr_common_rules_SOURCE_DIR}/common/auto_render_scale.cpp  # gs_adaptive_scale.h
     ${GS_COMMON}/gs_sort_share.cpp
     ${GS_COMMON}/gs_scene_loader.cpp
     ${GS_COMMON}/gs_scene_prepare.cpp
