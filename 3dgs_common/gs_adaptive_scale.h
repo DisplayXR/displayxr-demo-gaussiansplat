@@ -5,9 +5,11 @@
  * @brief  Automatic render scale for splats: displayxr-common's dxr::AutoRenderScale with
  *         this viewer's settings, the splat cap as its extra step.
  *
- * The rules (measuring, lowering, "lowering must pay", raising, what to remember, the time
- * after a load) are in displayxr-common's common/auto_render_scale.h. Fed once per rendered
- * frame; scale() is a multiple of 0.05 in [0.5, 1].
+ * The rules (measuring, lowering, raising, what to remember, the time after a load) are in
+ * displayxr-common's common/auto_render_scale.h. Fed once per rendered frame; scale() is a
+ * multiple of 0.05 in [0.5, 1]. It runs in the shared class's default mode, which lowers and
+ * raises exactly as this viewer's own controller did up to v1.34.0; the experimental judging
+ * of whether lowering pays (Config::judgeLowering) stays off.
  *
  * The cap. Where a few very large splats are the cost, fewer pixels are not enough. Two
  * more missing windows AT the floor turn on capped(): the caller then limits how large one
@@ -26,8 +28,17 @@ public:
     //! The cap that goes with capped(): a splat's radius, as a fraction of the view height.
     static constexpr float kSplatCap = 0.10f;
 
-    //! Once per rendered frame. True when scale() or capped() changed; lastChange() says why.
-    bool frame(const Frame& f) { return ctl_.frame(f); }
+    //! Once per rendered frame. True when it changed scale() or capped(); lastChange() says why.
+    //! `apply`, if given: the caller has to put scale() and capped() in force. That is every
+    //! change, and also the first frame after the start or a restore(), which changes nothing.
+    bool frame(const Frame& f, bool* apply = nullptr)
+    {
+        const float scaleBefore = scale();
+        const bool capBefore = capped();
+        const bool report = ctl_.frame(f);
+        if (apply) *apply = report;
+        return scale() != scaleBefore || capped() != capBefore;
+    }
 
     //! Ignore everything until `nowS + forS`. Call it every frame while something
     //! other than the splats decides the frame rate (a load, a covered scene), and
@@ -56,7 +67,8 @@ public:
         storedCap_ = ctl_.extraStep();
     }
     //! True when there is a new state to remember, once for each: one that has held, never
-    //! a passing one (dxr::AutoRenderScale::stateToSave()).
+    //! a passing one (dxr::AutoRenderScale::stateToSave()). When a stored state no longer
+    //! holds there is nothing to save, and what is stored stays.
     bool takeStateToSave(float& scale, bool& capped)
     {
         const dxr::AutoRenderScale::SavedState s = ctl_.stateToSave();

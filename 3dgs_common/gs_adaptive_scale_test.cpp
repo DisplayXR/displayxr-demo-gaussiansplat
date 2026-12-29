@@ -343,17 +343,50 @@ int main()
               Str("nothing from the 30 s after it is remembered: %.2f after %.0f s", scale, s.t - from));
     }
 
+    std::printf("the starting state is reported once\n");
+    {
+        Sim s(Device{});
+        s.ctl.restore(0.5f, true);
+        const auto frame = [&s](bool& apply) {
+            GsAdaptiveScale::Frame f;
+            f.nowS = s.t += s.dev.periodMs / 1000.0;
+            f.periodMs = s.dev.periodMs;
+            return s.ctl.frame(f, &apply);
+        };
+        bool apply = false;
+        Check(!frame(apply) && apply, "the first frame: to be applied, and no change");
+        Check(s.ctl.lastChange().reason == dxr::AutoRenderScale::Reason::Restored, "it is the remembered one");
+        Check(!frame(apply) && !apply, "the second frame: neither");
+    }
+
     std::printf("the pixels are not the limit\n");
     {
+        // As in v1.34.0: down to the last step, and it stays there.
         Sim s(Device{});
         s.dev.fixed = 2.0;
         s.dev.pixels = 0.02;
         s.Run(60.0);
-        Check(Near(s.ctl.scale(), 1.0f) && !s.ctl.capped(), "the scale goes back to where it began");
-        Check(s.ctl.lastChange().reason == dxr::AutoRenderScale::Reason::NotPixelBound, "and the change says why");
+        Check(Near(s.ctl.scale(), 0.5f) && s.ctl.capped(), "at the floor with the cap");
+        Check(s.ctl.lastChange().reason == dxr::AutoRenderScale::Reason::Missed, "because frames were missed");
         const double from = s.t;
         s.Run(600.0);
-        Check(s.ChangesSince(from) == 0, "and it is not tried again while nothing changes");
+        Check(s.ChangesSince(from) == 0, "and it stays there");
+    }
+
+    std::printf("a remembered state that no longer holds\n");
+    {
+        Sim s(Device::FitsAt(0.8, false));
+        float scale = 1.0f;
+        bool cap = false;
+        while (s.t < 400.0 && !s.ctl.takeStateToSave(scale, cap)) s.Frame();
+        s.dev = Device::FitsAt(0.6, false);
+        int saves = 0;  // loads so often that nothing else is remembered
+        for (int i = 0; i < 20; i++) {
+            s.ctl.sceneLanded();
+            s.ctl.sceneShown(s.t);
+            for (const double end = s.t + 20.0; s.t < end; s.Frame()) saves += s.ctl.takeStateToSave(scale, cap);
+        }
+        Check(s.ctl.scale() < scale && saves == 0, "nothing is written: what is stored stays");
     }
 
     std::printf("the same scene gets lighter (no reset)\n");

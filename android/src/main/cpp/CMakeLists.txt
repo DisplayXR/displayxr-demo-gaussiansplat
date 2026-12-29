@@ -161,7 +161,7 @@ FetchContent_Declare(displayxr_common_rules
     # v2.43.0 (displayxr-common#106): displayxr::ui.
     # displayxr-common#109: dxr::AutoRenderScale. A commit of its branch: move to the tag
     # that ships it before a release.
-    GIT_TAG 0174fb674a6743ee9cb1589f59063ca11437a9d8
+    GIT_TAG 3284620e2ac4b17e7a9208583f86cb568a51ba3d
     GIT_SHALLOW FALSE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)

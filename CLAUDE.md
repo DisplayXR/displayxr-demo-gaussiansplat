@@ -135,7 +135,8 @@ when set; Full keeps the historical path exactly. Remembered in
 `DXR_GS_QUALITY_CYCLE_S=N` steps the levels on a timer and logs the fps of each
 (unattended A/B). Android adds **Auto**, its default
 (`gs_adaptive_scale.h`, a wrapper over displayxr-common's `dxr::AutoRenderScale`, whose
-header has the rules; `android/src/main/cpp/render_quality_setting.h`): the
+header has the rules; its default mode, which lowers and raises exactly as v1.34.0 did:
+leave the experimental `Config::judgeLowering` off; `android/src/main/cpp/render_quality_setting.h`): the
 measured frame interval drives `GsAdrenoRenderer::setRenderScaleOverride`, which sits
 between `DXR_GS_SCALE` and the level, and, when the floor scale is not enough,
 `setMaxRadiusFracOverride` (a splat size cap; Android's Performance has it too; an explicit

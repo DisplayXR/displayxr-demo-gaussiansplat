@@ -81,8 +81,9 @@ public:
 	//! a second after the last call.
 	void hold() { ctl_.pause(nowS()); }
 
-	//! After each frame that drew the scene whole (no hold() for it). True when Auto changed something; `line` then
-	//! says what it measured.
+	//! After each frame that drew the scene whole (no hold() for it). True when Auto changed
+	//! something; `line` then says what it measured. The state Auto starts from is put in
+	//! force without a line: init() has logged it.
 	bool frame(GsAdrenoRenderer &gs, double periodMs, std::string &line)
 	{
 		GsAdaptiveScale::Frame f;
@@ -93,10 +94,11 @@ public:
 		// No frames for a while: the app was in the background.
 		if (lastS_ >= 0.0 && f.nowS - lastS_ > 2.0) ctl_.pause(f.nowS);
 		lastS_ = f.nowS;
-		const bool changed = ctl_.frame(f);
+		bool apply = false;
+		const bool changed = ctl_.frame(f, &apply);
 		remember();
+		if (apply) push(gs);
 		if (!changed) return false;
-		push(gs);
 		char gpu[48] = "unknown";
 		if (gs.lastGpuViewMs() > 0.0)  // for the reader only: see auto_render_scale.h
 			std::snprintf(gpu, sizeof(gpu), "%.1f ms/view at %.2f", gs.lastGpuViewMs(), gs.lastGpuViewScale());

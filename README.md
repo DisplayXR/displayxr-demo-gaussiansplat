@@ -781,15 +781,15 @@ frames are still missed at 0.5, Auto also caps how large a single splat is drawn
 (a radius of 0.10 of the view height, the `DXR_GS_MAX_RADIUS_FRAC` lever), which
 helps scenes with very large splats; the cap is the first thing it takes off
 again. **Performance** always has this cap on Android; Full and Balanced never
-do. If fewer pixels do not shorten the frame time, the scale goes back to where it
-was instead of staying low for nothing. A new scene keeps the scale and starts the
+do. Where neither helps, because something else makes the frames late, Auto still ends
+at 0.5 with the cap; pick Full there. A new scene keeps the scale and starts the
 wait over, with shorter waits for the first half minute. It does not measure while a scene
 loads or assembles, while the Library covers it, or in the first second after the app comes
 back. The sheet shows the scale while it is below full size (`Auto · 70%`), and
-logcat has one `AUTOSCALE scale=... (was ...) cap=... reason=...` line per change
-(`reason=NotPixelBound`: lowering did not pay). The choice is
+logcat has one `AUTOSCALE scale=... (was ...) cap=... reason=...` line per change.
+The choice is
 remembered in the app's own `viewer.txt`, together with the last state that held
-for half a minute (`auto_scale`, `auto_cap`), where the next launch starts. `adb shell setprop debug.dxr.gs.quality
+for half a minute, or the last step after half a minute there (`auto_scale`, `auto_cap`), where the next launch starts. `adb shell setprop debug.dxr.gs.quality
 auto|full|balanced|performance` overrides it at launch while the property is set,
 and `debug.dxr.gs.scale` still wins over everything (and then nothing is capped
 unless `debug.dxr.gs.maxradiusfrac` says so, which always wins for the cap, 0
