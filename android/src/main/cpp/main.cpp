@@ -374,6 +374,8 @@ std::atomic<float> g_zoom{1.0f};        // pinch: >1 zooms in (rig_vh = base/g_z
 std::mutex g_orbit_mutex;
 gsorbit::OrbitMotion g_orbit_motion;
 constexpr float kOrbitPitchLimit = 1.5f;  // rad
+constexpr float kPhotoRelaxS = 0.6f;      // time constant of a photo scene's ease back
+std::atomic<bool> g_touch_down{false};    // a finger is on the scene
 gsorbit::PitchRange g_pitch_range{-kOrbitPitchLimit, kOrbitPitchLimit};  // under g_orbit_mutex
 
 // ── Load-time fit extents, cached so a viewport change can re-derive the base
@@ -1379,7 +1381,26 @@ step_reset_glide(float dt)
 		g_pivot_transitioning = false;
 		g_orbit_motion.startReset(pose, home);
 	}
-	if (!g_orbit_motion.step(dt, pose)) return;
+	if (!g_orbit_motion.step(dt, pose)) {
+		// A photo scene is looked at from where it was taken: once the fingers are off,
+		// the tilt and the zoom ease back to that view. A new touch takes over at once.
+		if (!g_camera_rig_active || g_touch_down.load(std::memory_order_relaxed) ||
+		    g_viewpoints.trans.Moving())
+			return;
+		g_cam_rig.ClampOrbit(pose.yaw, pose.pitch);  // from the edge of the cone, not past it
+		const float k = 1.0f - expf(-dt / kPhotoRelaxS);
+		const float lz = logf(pose.zoom > 1e-3f ? pose.zoom : 1e-3f);
+		pose.yaw -= pose.yaw * k;
+		pose.pitch -= pose.pitch * k;
+		pose.zoom = expf(lz - lz * k);
+		if (fabsf(pose.yaw) < 1e-4f) pose.yaw = 0.0f;
+		if (fabsf(pose.pitch) < 1e-4f) pose.pitch = 0.0f;
+		if (fabsf(pose.zoom - 1.0f) < 1e-4f) pose.zoom = 1.0f;
+		g_orbit_yaw.store(pose.yaw, std::memory_order_relaxed);
+		g_orbit_pitch.store(pose.pitch, std::memory_order_relaxed);
+		g_zoom.store(pose.zoom, std::memory_order_relaxed);
+		return;
+	}
 	g_orbit_yaw.store(pose.yaw, std::memory_order_relaxed);
 	g_orbit_pitch.store(pose.pitch, std::memory_order_relaxed);
 	g_zoom.store(pose.zoom, std::memory_order_relaxed);
@@ -2980,6 +3001,8 @@ process_touch_event(int32_t action, int32_t count, float x0, float y0, float x1,
 	static bool drag_valid = false;                        // a clean 1-finger drag
 
 	std::lock_guard<std::mutex> lk(g_orbit_mutex);  // against the reset glide
+	g_touch_down.store(action != AMOTION_EVENT_ACTION_UP && action != AMOTION_EVENT_ACTION_CANCEL,
+	                   std::memory_order_relaxed);
 	if (count >= 2) {
 		// ── two fingers: pinch-to-zoom ── (suppresses orbit). Two-finger pan was
 		// intentionally dropped — it competed with the pinch; lateral navigation is
