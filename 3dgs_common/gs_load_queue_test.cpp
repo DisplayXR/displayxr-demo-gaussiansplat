@@ -41,6 +41,9 @@ struct FakeRenderer {
     int steps = 0;
     std::string error;
     bool dropOld = false;   // the memory rule frees the old scene at beginAdopt
+    bool hidden = false;    // the scene is not drawn
+    void setSceneHidden(bool h) { hidden = h; }
+    bool sceneHidden() const { return hidden; }
 
     GsPrepareConfig prepareConfig() const { return GsPrepareConfig(); }
     static std::unique_ptr<GsPreparedScene> prepareScene(const char* path, const GsPrepareConfig&, std::string* err)
@@ -111,7 +114,7 @@ void TestQueue()
     std::vector<std::string> done;
     auto note = [&](const GsLoadOutcome& o) { done.push_back((o.ok ? "ok:" : "fail:") + o.requested); };
 
-    // The old scene stays on screen until the new one is swapped in.
+    // The old scene stays loaded until the new one is swapped in.
     queue.Load(r, "a", note);
     Check(queue.Busy(), "busy after Load");
     Check(r.scene == "old", "old scene stays while loading");
@@ -192,6 +195,54 @@ void TestQueue()
     Check(PumpUntilIdle(queue, r, 2000) && r.scene == "k", "a load after Shutdown works");
 }
 
+// The old scene is hidden from Load() until the load is over, however it ends.
+void TestWait()
+{
+    FakeRenderer r;
+    r.scene = "old";
+    GsLoadQueue queue;
+    bool hiddenInDone = true;
+    auto note = [&](const GsLoadOutcome&) { hiddenInDone = r.hidden; };
+
+    queue.Load(r, "slow-a", note);
+    Check(!r.hidden, "no HUD known yet: the old scene stays on screen");
+    queue.Cancel(r);
+
+    Check(queue.UpdateWait(r, true) == 0.0f && !r.hidden, "idle: nothing hidden, no animation");
+    queue.Load(r, "b", note);
+    Check(r.hidden && r.scene == "old", "hidden, and still loaded, from the moment the load begins");
+    Check(PumpUntilIdle(queue, r, 2000), "b lands");
+    Check(!r.hidden && !hiddenInDone, "the new scene shows, already in done");
+    Check(queue.UpdateWait(r, true) == 0.0f, "no animation once it landed");
+
+    hiddenInDone = true;
+    queue.Load(r, "bad-c", note);
+    Check(r.hidden, "hidden while bad-c loads");
+    Check(PumpUntilIdle(queue, r, 2000), "bad-c finishes");
+    Check(!r.hidden && !hiddenInDone && r.scene == "b", "a failed parse shows the old scene again");
+    hiddenInDone = true;
+    queue.Load(r, "nogpu-d", note);
+    Check(PumpUntilIdle(queue, r, 2000), "nogpu-d finishes");
+    Check(!r.hidden && !hiddenInDone && r.scene == "b", "a failed upload shows the old scene again");
+
+    queue.Load(r, "slow-e", note);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    Check(queue.UpdateWait(r, true) == 1.0f && r.hidden, "the animation is in");
+    queue.Load(r, "slow-f", note);
+    Check(queue.UpdateWait(r, true) == 1.0f && r.hidden, "a load that replaces another goes on with the same wait");
+    Check(queue.UpdateWait(r, false) == 0.0f && !r.hidden, "see-through turned on: the old scene is back");
+    Check(queue.UpdateWait(r, true) == 1.0f && r.hidden, "... and off again");
+    queue.Cancel(r);
+    Check(!r.hidden, "a cancelled load shows the old scene again");
+
+    queue.Load(r, "slow-g", note);
+    Check(queue.LoadNow(r, "h") && !r.hidden && r.scene == "h", "LoadNow hides nothing");
+
+    queue.Load(r, "slow-i", note);
+    queue.Shutdown(0);
+    Check(queue.UpdateWait(r, true) == 0.0f && !r.hidden, "no wait left after Shutdown");
+}
+
 void TestMemoryRule()
 {
     const uint64_t MB = 1ull << 20, GB = 1ull << 30;
@@ -269,6 +320,7 @@ void TestPlyCancel()
 int main()
 {
     TestQueue();
+    TestWait();
     TestMemoryRule();
     TestPlyCancel();
     std::printf("gs_load_queue_test: %d/%d checks passed\n", g_checks - g_failures, g_checks);

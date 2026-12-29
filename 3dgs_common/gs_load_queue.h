@@ -15,12 +15,14 @@
  *   2. on the render thread, in Pump(): the vertex upload into a new buffer, at most a
  *      budget of bytes a frame, then the swap.
  *
- * The scene on screen stays there, and usable, until the new one is swapped in, unless
- * the memory rule frees it first (GsKeepOldSceneWhileLoading; then OldSceneDropped()
- * is true and the leg shows its backdrop with "Loading..."). A newer Load() replaces
- * an older one: the older is cancelled where its parser lets it stop, its result is
- * dropped, and its `done` never runs. A failure leaves the old scene (if it was not
- * dropped) and runs `done` with ok = false, where the leg shows its message.
+ * The old scene stays loaded until the new one is swapped in, unless the memory rule
+ * frees it first (GsKeepOldSceneWhileLoading; then OldSceneDropped() is true), but it is
+ * not drawn: from Load() on, the HUD shows a wait animation in its place (gs_load_wait.h,
+ * UpdateWait()). Where the HUD cannot draw one, the old scene stays on screen instead.
+ * A newer Load() replaces an older one: the older is cancelled where its parser lets it
+ * stop, its result is dropped, and its `done` never runs. A failure shows the old scene
+ * again (if it was not dropped) and runs `done` with ok = false, where the leg shows its
+ * message.
  * Everything that depends on "loaded" (framing, viewpoints, the backdrop, the
  * thumbnail, Recent, the title, the MCP state) goes in `done`, which runs on the
  * render thread right after the swap, in the order it always ran.
@@ -37,6 +39,7 @@
  */
 #pragma once
 
+#include "gs_load_wait.h"
 #include "gs_scene_prepare.h"
 
 #include <atomic>
@@ -75,8 +78,11 @@ public:
     template <class R>
     void Load(R& renderer, const std::string& path, Done done, Stage stage = Stage())
     {
-        Cancel(renderer);
+        if (adopting_) renderer.abortAdopt();
+        Drop();  // not Cancel(): a wait already on goes on
         Submit(path, renderer.prepareConfig(), &R::prepareScene, std::move(done), std::move(stage));
+        wait_.Begin(NowSeconds());
+        renderer.setSceneHidden(wait_.HidesScene());
     }
     // Load now, on this thread, waiting for it (the MCP tool, deterministic capture
     // runs). Drops any background request first. Returns loadScene()'s result; nothing
@@ -91,18 +97,29 @@ public:
     // adopts a finished scene over a few frames and runs its `done`.
     template <class R>
     void Pump(R& renderer);
-    // Drop the request in flight (no `done` runs), e.g. before the device goes.
+    // Drop the request in flight (no `done` runs), e.g. before the device goes. The scene
+    // on screen before it is drawn again.
     template <class R>
     void Cancel(R& renderer)
     {
         if (adopting_) renderer.abortAdopt();
         Drop();
+        EndWait(renderer);
     }
 
     // A load is in flight (on the worker or uploading).
     bool Busy() const { return active_ != nullptr; }
-    // Busy for longer than `afterSeconds`: time to say "Loading...".
-    bool ShowLoading(double afterSeconds = 0.3) const;
+    // Once a frame on the render thread, before the HUD and the views are drawn: the wait
+    // animation's opacity now (gsbrowser::ViewerState::loading), 0 = none. `canShow`: the
+    // HUD can draw it this frame; false (see-through, no HUD) keeps the old scene on
+    // screen. LoadNow() hides nothing.
+    template <class R>
+    float UpdateWait(R& renderer, bool canShow)
+    {
+        wait_.SetCanShow(canShow);
+        renderer.setSceneHidden(wait_.HidesScene());
+        return wait_.Alpha(NowSeconds());
+    }
     // The memory rule freed the old scene for the load in flight: nothing is on screen
     // until it lands.
     bool OldSceneDropped() const { return active_ != nullptr && oldDropped_; }
@@ -123,10 +140,22 @@ private:
     // it, -1 = it failed (`error`).
     int Take(std::unique_ptr<GsPreparedScene>& out, std::string& error);
     void Finish(bool ok, const std::string& error);
+    // The scene on screen (the new one, or the old one again) is drawn. Before `done`.
+    template <class R>
+    void EndWait(R& renderer)
+    {
+        wait_.End();
+        renderer.setSceneHidden(false);
+    }
+    static double NowSeconds()
+    {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
     std::shared_ptr<Shared> shared_;
     std::shared_ptr<Job> active_;  // the request in flight (render thread's view)
     bool adopting_ = false;        // active_'s scene is uploading into the renderer
     bool oldDropped_ = false;
+    GsLoadWait wait_;
     uint64_t uploadBudget_ = 48ull << 20;
     std::chrono::steady_clock::time_point activeSince_;
 };
@@ -141,12 +170,14 @@ void GsLoadQueue::Pump(R& renderer)
         const int t = Take(prepared, error);
         if (t == 0) return;
         if (t < 0) {
+            EndWait(renderer);
             Finish(false, error);
             return;
         }
         const bool had = renderer.hasScene();
         if (!renderer.beginAdopt(std::move(prepared))) {
             if (had && !renderer.hasScene()) oldDropped_ = true;
+            EndWait(renderer);
             Finish(false, renderer.lastLoadError());
             return;
         }
@@ -156,6 +187,7 @@ void GsLoadQueue::Pump(R& renderer)
     const int r = renderer.adoptStep(uploadBudget_);
     if (r == 0) return;
     adopting_ = false;
+    EndWait(renderer);
     Finish(r == 1, r == 1 ? std::string() : renderer.lastLoadError());
 }
 

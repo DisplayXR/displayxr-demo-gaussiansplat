@@ -213,6 +213,10 @@ struct ViewerState {
 	// own pass empty). Setting changes need none: the kit's chip names them by itself.
 	std::string toast;
 	float toast_alpha = 0.0f;
+	// The wait animation in the middle of the canvas, 0..1 (0 = none): what
+	// GsLoadQueue::UpdateWait() returned this frame. Drawn while the rest of the chrome is
+	// faded out or hidden too, since the scene is not drawn meanwhile.
+	float loading = 0.0f;
 	// Safe-area insets, HUD pixels (left, top, right, bottom): status / navigation bars and
 	// cutouts on Android, 0 on desktop.
 	float insets[4] = {0, 0, 0, 0};

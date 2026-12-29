@@ -137,6 +137,8 @@ bool GsAutoRenderer::loadDebugScene(float x, float y, float z, float radius)
 }
 
 bool GsAutoRenderer::hasScene() const { GS_AUTO_FWD(hasScene(), false); }
+void GsAutoRenderer::setSceneHidden(bool hidden) { GS_AUTO_FWD_VOID(setSceneHidden(hidden)); }
+bool GsAutoRenderer::sceneHidden() const { GS_AUTO_FWD(sceneHidden(), false); }
 
 const std::string& GsAutoRenderer::scenePath() const
 {

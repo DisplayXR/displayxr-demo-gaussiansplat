@@ -164,16 +164,11 @@ void GsLoadQueue::Finish(bool ok, const std::string& error)
     // load that dropped the old scene leaves nothing on screen.
 }
 
-bool GsLoadQueue::ShowLoading(double afterSeconds) const
-{
-    if (!active_) return false;
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - activeSince_).count() >= afterSeconds;
-}
-
 std::string GsLoadQueue::Requested() const { return active_ ? active_->requested : std::string(); }
 
 bool GsLoadQueue::Shutdown(int waitMs)
 {
+    wait_.End();  // no renderer here: its cleanup(), or the next UpdateWait(), shows the scene
     if (active_) active_->cancel.store(true);
     active_.reset();
     adopting_ = false;

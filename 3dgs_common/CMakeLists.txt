@@ -423,6 +423,17 @@ if(NOT ANDROID)
         )
     endif()
 
+    # gs_load_wait_test: the wait while a scene loads (gs_load_wait.h): the animation's
+    # fade and phase, and when the old scene is hidden. CPU-only.
+    add_executable(gs_load_wait_test gs_load_wait_test.cpp)
+    target_link_libraries(gs_load_wait_test PRIVATE gs_renderer ${SPZ_ZLIB_TARGET})
+    set_target_properties(gs_load_wait_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    if(MSVC)
+        set_target_properties(gs_load_wait_test PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        )
+    endif()
+
     # gs_photo_focus_test: the camera rig's Focus steps (gs_photo_focus.h): the content
     # depth range, the step limits. CPU-only.
     add_executable(gs_photo_focus_test gs_photo_focus_test.cpp)

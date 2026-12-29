@@ -1483,6 +1483,9 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
                                  float clipFarViewSpace, float clipFadeFrac) {
     if (!sceneLoaded_) return;
     const uint32_t N = numGaussians_;
+    // A hidden scene (setSceneHidden): the background alone. No compute stage and no
+    // splat draw; the target, the backdrop wall and the transfer are as always.
+    const bool splats = !sceneHidden_;
 
     // Scaled internal render dims (the quality level's scale for this view
     // size, or DXR_GS_SCALE when set).
@@ -1529,7 +1532,7 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
 
     // GPU timestamps for view 0 (one GS_TS line describes one eye), and in a line
     // of its own for view 1 where the two can differ (one sort per frame).
-    const bool tsOn = ((view == 0 || (view == 1 && tsView1On_)) && timestampPeriod_ > 0.0f && tsPool_[slot] != VK_NULL_HANDLE);
+    const bool tsOn = splats && ((view == 0 || (view == 1 && tsView1On_)) && timestampPeriod_ > 0.0f && tsPool_[slot] != VK_NULL_HANDLE);
     VkQueryPool tsq = tsOn ? tsPool_[slot] : VK_NULL_HANDLE;
     const uint32_t tsBase = view * kNumTimestamps;
     if (tsOn && view == 1) tsView1Written_[slot] = true;
@@ -1557,14 +1560,15 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
     // One sort per frame: draw with the order an earlier view of this frame
     // sorted when that order holds for this view too (gs_sort_share.h).
     const GsSortView sortView = gsSortViewOf(viewMatrix, depthQMin, depthQMax);
-    const bool shareSort = sortOnce_ && sortLeadValid_ && gsCanShareSort(sortLead_, sortView);
-    if (sortOnce_ && sortLeadValid_ && !(shareSort ? loggedSortShared_ : loggedSortOwn_)) {
+    const bool shareSort = splats && sortOnce_ && sortLeadValid_ && gsCanShareSort(sortLead_, sortView);
+    if (splats && sortOnce_ && sortLeadValid_ && !(shareSort ? loggedSortShared_ : loggedSortOwn_)) {
         (shareSort ? loggedSortShared_ : loggedSortOwn_) = true;
         GS_LOGI("GsAdreno: view %u %s", view,
                 shareSort ? "draws with an earlier view's depth order (no sort of its own)"
                           : "is not parallel to the view sorted before it, or needs other depths: sorts itself");
     }
-    if (!shareSort) {
+    const bool ownSort = splats && !shareSort;
+    if (ownSort) {
         sortLeadValid_ = true;
         sortLeadSet_ = set;
         sortLead_ = sortView;
@@ -1591,22 +1595,24 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
     };
 
     // ── 1. preprocess: project + conic + SH + depth → attr[] ──
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipePreprocess_);
-    VkDescriptorSet pp[] = {dsPreprocessSet0_, dsPreprocessSet1_[set]};
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layoutPreprocess_, 0, 2, pp, 1, &uboOffset);
-    // #112: arm/disarm the pre-cull silhouette scatter. Session-level, not
-    // clip-level — a coverage source that changed shape when the far clip
-    // engaged would jitter on its own.
-    GsPreprocPush ppPush = {};
-    ppPush.coverage_on = silhouetteOn_ ? 1u : 0u;
-    ppPush.flags = gsperf::preprocFlags(knobs_);
-    // DXR_GS_MAX_RADIUS_FRAC is a fraction of the RENDER height, so the cap
-    // means the same thing on screen at any render scale.
-    ppPush.max_radius_px = maxRadiusFrac() * (float)rh;  // 0 = uncapped
-    vkCmdPushConstants(cmd, layoutPreprocess_, VK_SHADER_STAGE_COMPUTE_BIT,
-                       0, sizeof(ppPush), &ppPush);
-    vkCmdDispatch(cmd, (N + 255) / 256, 1, 1);
-    computeBarrier();
+    if (splats) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipePreprocess_);
+        VkDescriptorSet pp[] = {dsPreprocessSet0_, dsPreprocessSet1_[set]};
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layoutPreprocess_, 0, 2, pp, 1, &uboOffset);
+        // #112: arm/disarm the pre-cull silhouette scatter. Session-level, not
+        // clip-level — a coverage source that changed shape when the far clip
+        // engaged would jitter on its own.
+        GsPreprocPush ppPush = {};
+        ppPush.coverage_on = silhouetteOn_ ? 1u : 0u;
+        ppPush.flags = gsperf::preprocFlags(knobs_);
+        // DXR_GS_MAX_RADIUS_FRAC is a fraction of the RENDER height, so the cap
+        // means the same thing on screen at any render scale.
+        ppPush.max_radius_px = maxRadiusFrac() * (float)rh;  // 0 = uncapped
+        vkCmdPushConstants(cmd, layoutPreprocess_, VK_SHADER_STAGE_COMPUTE_BIT,
+                           0, sizeof(ppPush), &ppPush);
+        vkCmdDispatch(cmd, (N + 255) / 256, 1, 1);
+        computeBarrier();
+    }
     if (tsOn) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsq, tsBase + 1);
 
     // ── 2. keygen: far-first depth key + index payload ──
@@ -1614,7 +1620,7 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
     // instanceCount = 0 for splat_keys.comp's atomicAdd to count survivors into.
     // vkCmdUpdateBuffer is a transfer, so it needs its own barrier before the
     // compute stage reads/writes the same memory.
-    const bool compactDraw = knobs_.compactDraw;  // never together with sortOnce_
+    const bool compactDraw = splats && knobs_.compactDraw;  // never together with sortOnce_
     if (compactDraw) {
         const uint32_t seed[4] = {4u, 0u, 0u, 0u};
         vkCmdUpdateBuffer(cmd, drawCmdBuffer_[set].buffer, 0, sizeof(seed), seed);
@@ -1624,7 +1630,7 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &tb, 0, nullptr, 0, nullptr);
     }
-    if (!shareSort) {
+    if (ownSort) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeKeys_);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layoutKeys_, 0, 1, &dsKeys_[set], 0, nullptr);
         struct { uint32_t count; float depthMin; float invRange; uint32_t mode; }
@@ -1644,7 +1650,7 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
     //    draw as degenerate quads anyway. 2 passes → result back in EVEN. ──
     constexpr uint32_t kRadixPasses = 2;  // 16-bit depth key
     struct RadixPC { uint32_t num_elements, shift, num_workgroups, num_blocks_per_workgroup; };
-    for (uint32_t pass = 0; !shareSort && pass < kRadixPasses; pass++) {
+    for (uint32_t pass = 0; ownSort && pass < kRadixPasses; pass++) {
         bool even = (pass % 2 == 0);
         RadixPC pc = {N, pass * 8, numSortWorkgroups_, numRadixBlocksPerWG_};
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeHist_);
@@ -1699,16 +1705,18 @@ void GsAdrenoRenderer::renderEye(VkImage swapchainImage, VkFormat swapchainForma
             vkCmdDraw(cmd, 3, 1, 0, 0);
         }
     }
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeSplat_);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layoutSplat_, 0, 1, &dsSplat_[set][sortLeadSet_ % kViewSets], 0, nullptr);
-    uint32_t splatPC[2] = {rw, rh};
-    vkCmdPushConstants(cmd, layoutSplat_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(splatPC), splatPC);
+    if (splats) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeSplat_);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layoutSplat_, 0, 1, &dsSplat_[set][sortLeadSet_ % kViewSets], 0, nullptr);
+        uint32_t splatPC[2] = {rw, rh};
+        vkCmdPushConstants(cmd, layoutSplat_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(splatPC), splatPC);
+    }
     if (compactDraw) {
         // Survivors are the prefix [0, instanceCount) of the sorted payload —
         // see the key-reservation argument in splat_keys.comp. A culled
         // gaussian now costs no vertex invocation at all.
         vkCmdDrawIndirect(cmd, drawCmdBuffer_[set].buffer, 0, 1, 0);
-    } else {
+    } else if (splats) {
         vkCmdDraw(cmd, 4, N, 0, 0);
     }
     vkCmdEndRenderPass(cmd);  // renderImage_ now in TRANSFER_SRC_OPTIMAL
@@ -1903,7 +1911,7 @@ bool GsAdrenoRenderer::pickGaussian(const float rayOrigin[3], const float rayDir
                                     float hitPos[3], float maxDistance,
                                     const float viewMatrix[16],
                                     float clipNear, float clipFar) const {
-    if (numGaussians_ == 0) return false;
+    if (numGaussians_ == 0 || sceneHidden_) return false;  // a hidden scene cannot be tapped
     float dl = std::sqrt(rayDir[0]*rayDir[0] + rayDir[1]*rayDir[1] + rayDir[2]*rayDir[2]);
     if (dl < 1e-8f) return false;
     const float dx = rayDir[0]/dl, dy = rayDir[1]/dl, dz = rayDir[2]/dl;
@@ -2006,6 +2014,7 @@ void GsAdrenoRenderer::cleanupScene() {
 
 void GsAdrenoRenderer::cleanup() {
     if (device_ == VK_NULL_HANDLE) return;
+    sceneHidden_ = false;
     abortAdopt();
     cleanupScene();          // ends + waits the ring
     ring_.destroy();         // waitAll + frees cmd buffers, fences, UBO
