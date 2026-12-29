@@ -124,6 +124,7 @@ static XrSessionManager* g_xr = nullptr;
 // it to step, tick and filter).
 static GsViewpoints g_views;
 static GsPhotoLiftSignature g_lastPhotoSig;  //!< the loaded scene's, for the views' rig labels
+static std::atomic<bool> g_photoScene{false};  //!< a photo scene (GsIsPhotoScene): no turntable on either rig
 // A display rig placed on a stored viewpoint (GsDisplayRigPlacement): its size is
 // the pose's, so a refit (resize, the chrome) leaves it alone.
 static std::atomic<bool> g_viewPlaced{false};
@@ -873,6 +874,7 @@ static void ApplyRigForCamera_locked(const GsSceneCamera& cam, bool isDefaultVie
              sig.failedTerm ? " (" : "",
              sig.failedTerm ? (std::string(sig.failedTerm) + ")").c_str() : "");
     g_lastPhotoSig = sig;
+    g_photoScene.store(GsIsPhotoScene(g_gsRenderer.sceneCamera(), sig), std::memory_order_relaxed);
 
     if (GsSelectRigKind(cam, g_rigFlags, nullptr, &sig) == GsRigKind::Camera) {
         // Coarse fallback pivot for a --rig=camera override on a scene that
@@ -2837,6 +2839,8 @@ static bool AutoOrbitSuppressed(const XrSessionManager* xr) {
     // parallax. Gated here rather than by clearing animateEnabled, because the
     // Space-reset path re-asserts that flag every time.
     if (g_cameraRigActive.load(std::memory_order_relaxed)) return true;
+    // Nor when the chrome's Object choice puts a photo scene on the display rig.
+    if (g_photoScene.load(std::memory_order_relaxed)) return true;
     return g_transparentBg.load() && IsStandaloneSession(xr);
 }
 
@@ -3008,8 +3012,9 @@ static gsbrowser::ViewerState BuildViewerState(const XrSessionManager* xr, const
     v.is3D = xr->renderingModeCount > 0 && xr->currentModeIndex < xr->renderingModeCount &&
              xr->renderingModeDisplay3D[xr->currentModeIndex];
     v.mode_busy = xr->modeSwitch.active();
-    v.auto_rotate = autoRotate && !camRig;
-    v.auto_rotate_available = !camRig;  // no turntable on a photo-lifted scene
+    // No turntable on a photo scene, on either rig.
+    v.auto_rotate_available = !camRig && !g_photoScene.load(std::memory_order_relaxed);
+    v.auto_rotate = autoRotate && v.auto_rotate_available;
     v.rig_available = g_sceneRigAvailable.load(std::memory_order_relaxed) && haveScene;
     v.scene_rig = camRig;
     // Ctrl+T works in every session (standalone: borderless + region punch-through).

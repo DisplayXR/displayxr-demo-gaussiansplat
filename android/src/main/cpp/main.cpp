@@ -298,6 +298,9 @@ float       g_cam_rig_rest_invd = 0.0f;
 //! offered the other way: forcing a camera rig onto an object scan would invent
 //! intrinsics for it.
 bool        g_scene_rig_available = false;
+//! The loaded scene is a photo scene (GsIsPhotoScene), whichever rig shows it now: no
+//! turntable, which would turn the hollow back of the lift to the viewer.
+bool        g_photo_scene = false;
 
 // ── Display rendering modes (XR_DXR_display_info) ─────────────────────────────
 // The chrome's 2D | 3D switch and the Library's mode borrow request modes; every
@@ -1470,6 +1473,7 @@ apply_rig_for_camera(const GsSceneCamera &view_cam)
 		     sig.failedTerm ? " (" : "",
 		     sig.failedTerm ? (std::string(sig.failedTerm) + ")").c_str() : "");
 		g_last_photo_sig = sig;
+		g_photo_scene = GsIsPhotoScene(g_gs.sceneCamera(), sig);
 		if (GsSelectRigKind(cam, g_rig_flags, nullptr, &sig) == GsRigKind::Camera) {
 			float bounds_depth = 0.0f;
 			float bc[3], be[3];
@@ -2044,8 +2048,8 @@ build_viewer_state(float hud_w, float hud_h)
 	v.mode_busy = g_mode_switch.active();
 	const bool scene = g_scene_loaded.load(std::memory_order_relaxed);
 	const bool cam_rig = g_camera_rig_active && g_cam_rig.valid;
-	v.auto_rotate = g_auto_rotate && !cam_rig;
-	v.auto_rotate_available = !cam_rig;  // no turntable on a photo-lifted scene
+	v.auto_rotate_available = !cam_rig && !g_photo_scene;  // no turntable on a photo scene, on either rig
+	v.auto_rotate = g_auto_rotate && v.auto_rotate_available;
 	v.rig_available = g_scene_rig_available && scene;
 	v.scene_rig = cam_rig;
 	v.see_through_available = false;     // the Android window has no see-through mode
@@ -2566,12 +2570,13 @@ render_frame()
 			// (including from startup), so the scene is still until the user has been
 			// idle. Seed the timer on the first frame so startup counts as "fresh".
 			// Never on the camera rig: a photo-lifted cloud has no support more
-			// than ~15 deg off the capture axis, so a turntable shows floaters.
+			// than ~15 deg off the capture axis, so a turntable shows floaters. Nor on
+			// a photo scene the display rig shows (the Object choice), for the same reason.
 			{
 				int64_t now = now_ms();
 				int64_t last = g_last_input_ms.load(std::memory_order_relaxed);
 				if (last == 0) { last = now; g_last_input_ms.store(now, std::memory_order_relaxed); }
-				if (!cam_rig && g_auto_rotate && now - last > 10000) g_spin_angle += g_spin_speed;
+				if (!cam_rig && !g_photo_scene && g_auto_rotate && now - last > 10000) g_spin_angle += g_spin_speed;
 			}
 
 			// Double-tap focus: raycast the tapped point against the splat; the hit

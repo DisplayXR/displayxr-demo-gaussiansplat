@@ -177,7 +177,7 @@ struct ViewerState {
 	bool mode_busy = false;         // the app's dxr::ModeSwitch is gliding
 	// View
 	bool auto_rotate = false;
-	bool auto_rotate_available = true;  // false on the camera (photo) rig: no turntable
+	bool auto_rotate_available = true;  // false on a photo scene (either rig): no turntable
 	// The rig: Object (the display rig, turn the object) or Scene (the camera rig, look
 	// into a photo-lifted scene). rig_available: the leg can switch it for this scene.
 	bool rig_available = false;
