@@ -562,6 +562,12 @@ GsRigKind GsSelectRigKind(const GsSceneCamera& cam, const GsRigFlags& flags,
 //! gets no idle turntable on either rig: a full turn shows the hollow back of the lift.
 bool GsIsPhotoScene(const GsSceneCamera& sceneCam, const GsPhotoLiftSignature& sig);
 
+//! Does the file name the camera that captured it: a `camera` block with intrinsics that
+//! asks for the camera rig? Such a scene has one right framing, so the chrome offers no
+//! Object | Scene switch for it. The switch stays where the rig is a guess (no block, or a
+//! block without intrinsics) and for an authored viewpoint, which is not a photo.
+bool GsHasCaptureCamera(const GsSceneCamera& sceneCam);
+
 //! The block's rest pose, righted from its OpenCV convention into app space
 //! (RUB), as `GsResolveCameraRig` does internally. Exposed because the DISPLAY
 //! rig needs the same conversion for a block that carries a rest pose and asks

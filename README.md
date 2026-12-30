@@ -51,7 +51,7 @@ A test scene, `butterfly.spz`, is bundled and auto-loads at startup.
 **Viewer chrome.** The controls are the shared DisplayXR UI kit (`displayxr::ui`,
 drawn by `3dgs_common/browser/browser_hud.cpp`) on one HUD layer at the screen
 plane: a top bar (Library, the file name, Open, More), a dock (the 2D | 3D switch,
-auto-rotate, reset, and **View: Object / Scene** when a photo-lifted scene can take
+auto-rotate, reset, and **View: Object / Scene** when a scene can take
 either rig) that is a right-edge rail in a landscape window and a bottom bar in a
 portrait one, and **More** for the rest (see-through, 3D depth, info, shortcuts).
 On Android, **3D depth** also works on a photo scene, with its own value (100 % is the
@@ -212,9 +212,10 @@ the DisplayXR Gallery). The splat's origin **is** the left capture camera
 were unprojected through a known focal, so the rest view conserves the
 recording camera's intrinsics — *the render IS the left photo*. No auto-fit, no
 turntable: a photo-lifted cloud has no support more than ~15° off the capture
-axis, so spinning it shows floaters rather than parallax. That holds too when
-**View: Object** puts such a scene on the display rig: it can be turned by hand, but
-auto-rotate stays unavailable.
+axis, so spinning it shows floaters rather than parallax. A photo whose `camera` block carries intrinsics
+therefore has no **View: Object / Scene** switch. The switch stays when the viewer had to
+guess that the file is a photo (see [the waterfall](#the-waterfall)), so a wrong guess can
+be corrected; auto-rotate is unavailable on either rig.
 
 ### The backdrop behind an object
 

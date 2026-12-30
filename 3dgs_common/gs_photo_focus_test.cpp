@@ -109,6 +109,16 @@ void TestPhotoScene() {
     CHECK(GsIsPhotoScene(none, lift));
     CHECK(GsIsPhotoScene(block, scan));
     CHECK(!GsIsPhotoScene(object, lift));  // the file asks for the display rig
+
+    // The Object | Scene switch is offered only where this is false.
+    CHECK(!GsHasCaptureCamera(none));
+    CHECK(!GsHasCaptureCamera(block));  // no intrinsics: the framing is still a guess
+    block.fx = block.fy = 1000.0f;
+    CHECK(GsHasCaptureCamera(block));
+    object.fx = object.fy = 1000.0f;
+    CHECK(!GsHasCaptureCamera(object));
+    block.authored = true;
+    CHECK(!GsHasCaptureCamera(block));
 }
 
 }  // namespace
