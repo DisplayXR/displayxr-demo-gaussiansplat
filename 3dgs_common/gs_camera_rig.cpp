@@ -705,9 +705,7 @@ void GsCameraRig::SceneOrbitMatrix(float yawRad, float pitchRad, float out[16]) 
 }
 
 void GsCameraRig::ClampOrbit(float& yawRad, float& pitchRad) const {
-    const float cap = kGsRigMaxAngleDeg * 3.14159265358979323846f / 180.0f;
-    yawRad   = Clampf(yawRad, -cap, cap);
-    pitchRad = Clampf(pitchRad, -cap, cap);
+    GsPhotoCone().Clamp(yawRad, pitchRad);
 }
 
 GsOrbit GsOrbitFromDrag(float dxFrac, float dyFrac) {

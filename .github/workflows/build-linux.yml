@@ -255,7 +255,7 @@ jobs:
       - name: Adaptive scale unit test
         if: needs.DetectChanges.outputs.docs_only != 'true'
         run: ./build/3dgs_common/gs_adaptive_scale_test
-      # The camera rig's Focus steps (3dgs_common/gs_photo_focus.h). CPU-only.
+      # A photo scene's Focus steps and orbit cone (3dgs_common/gs_photo_focus.h). CPU-only.
       - name: Photo focus unit test
         if: needs.DetectChanges.outputs.docs_only != 'true'
         run: ./build/3dgs_common/gs_photo_focus_test

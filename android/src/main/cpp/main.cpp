@@ -334,11 +334,15 @@ float g_depth = 1.0f;
 // baseline and the full head movement), on the eye spread and the head parallax alike.
 float g_photo_depth = 1.0f;
 
-// ── Focus (the chrome's More > Focus stepper, camera rig only; gs_photo_focus.h) ──
+// ── Focus (the chrome's More > Focus stepper, photo scenes; gs_photo_focus.h) ──
 // Steps the zero-parallax plane away from (+) or towards (-) the viewer. The orbit
 // centre stays. 0 = the scene's own convergence, and every new scene starts there.
 int g_photo_focus = 0;
 GsPhotoFocusRange g_photo_focus_range;  //!< of the view in force, set when it is framed
+// The same stepper while the display rig shows the photo scene (Object), with its own
+// value: 0 = the orbit centre on the glass.
+int g_object_focus = 0;
+GsPhotoFocusRange g_object_focus_range;
 
 // ── The viewer chrome and the Library (3dgs_common/browser/browser_hud.h) ────
 // System-bar / cutout insets (window fractions l, t, r, b), from MainActivity.
@@ -386,6 +390,7 @@ float g_thumb_model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 //                    together; a new touch takes over from wherever they are
 std::atomic<float> g_orbit_yaw{0.0f};   // 1-finger drag, 0.005 rad/px, -= convention
 std::atomic<float> g_open_yaw{0.0f};    // the loaded scene's opening yaw (sample_splats.h); reset returns here
+std::atomic<float> g_open_pitch{0.0f};  // the view's pitch; reset returns here
 std::atomic<float> g_orbit_pitch{0.0f}; // clamped to g_pitch_range
 std::atomic<float> g_zoom{1.0f};        // pinch: >1 zooms in (rig_vh = base/g_zoom)
 // The reset glide. Touch changes the pose on the UI thread and the glide on the render
@@ -393,9 +398,28 @@ std::atomic<float> g_zoom{1.0f};        // pinch: >1 zooms in (rig_vh = base/g_z
 std::mutex g_orbit_mutex;
 gsorbit::OrbitMotion g_orbit_motion;
 constexpr float kOrbitPitchLimit = 1.5f;  // rad
-constexpr float kPhotoRelaxS = 0.6f;      // time constant of a photo scene's ease back
 std::atomic<bool> g_touch_down{false};    // a finger is on the scene
 gsorbit::PitchRange g_pitch_range{-kOrbitPitchLimit, kOrbitPitchLimit};  // under g_orbit_mutex
+
+//! The scene in force only turns inside the photo cone: the camera rig's always, and a
+//! photo scene the display rig shows (Object), whose back is hollow.
+bool
+orbit_in_cone()
+{
+	return g_camera_rig_active || g_photo_scene;
+}
+
+//! That cone, in the orbit's own angles: about the opening view.
+GsPhotoCone
+photo_cone()
+{
+	GsPhotoCone cone;  // the camera rig's scene orbit rests at 0, 0
+	if (!g_camera_rig_active) {
+		cone.yaw = g_open_yaw.load(std::memory_order_relaxed);
+		cone.pitch = g_open_pitch.load(std::memory_order_relaxed);
+	}
+	return cone;
+}
 
 // ── Load-time fit extents, cached so a viewport change can re-derive the base
 // without re-measuring the scene (they are properties of the CONTENT, not of
@@ -591,7 +615,6 @@ GsViewpoints g_viewpoints;
 GsPhotoLiftSignature g_last_photo_sig;  //!< the loaded scene's, for the views' rig labels
 float g_display_h_m = 0.0f;             //!< XR_DXR_display_info: panel height, metres
 float g_nominal_z = 0.0f;               //!< ... and the nominal viewing distance
-std::atomic<float> g_open_pitch{0.0f};  //!< the view's pitch; reset returns here
 // The load-time display fit, so stepping back to an opening view that names no
 // viewpoint restores it.
 float g_load_center[3] = {0.0f, 0.0f, 0.0f};
@@ -1386,10 +1409,9 @@ step_reset_glide(float dt)
 	// A move between viewpoints ends first: it writes the orbit itself.
 	if (!g_viewpoints.trans.Moving() && g_reset_pending.exchange(false, std::memory_order_acquire)) {
 		gsorbit::OrbitPose home;  // the camera rig's scene orbit rests at 0, 0
-		if (g_camera_rig_active) {
-			// A drag may have gone on past the cone the scene turns in: start at its edge.
-			g_cam_rig.ClampOrbit(pose.yaw, pose.pitch);
-		} else {
+		// A photo scene's glide starts inside the cone it turns in.
+		if (orbit_in_cone()) photo_cone().Clamp(pose.yaw, pose.pitch);
+		if (!g_camera_rig_active) {
 			// The turntable's turn is undone as well: it becomes part of the yaw.
 			pose.yaw -= g_spin_angle;
 			g_spin_angle = 0.0f;
@@ -1402,19 +1424,19 @@ step_reset_glide(float dt)
 	}
 	if (!g_orbit_motion.step(dt, pose)) {
 		// A photo scene is looked at from where it was taken: once the fingers are off,
-		// the tilt and the zoom ease back to that view. A new touch takes over at once.
-		if (!g_camera_rig_active || g_touch_down.load(std::memory_order_relaxed) ||
+		// the turn eases back to that view. A new touch takes over at once.
+		if (!orbit_in_cone() || g_touch_down.load(std::memory_order_relaxed) ||
 		    g_viewpoints.trans.Moving())
 			return;
-		g_cam_rig.ClampOrbit(pose.yaw, pose.pitch);  // from the edge of the cone, not past it
-		const float k = 1.0f - expf(-dt / kPhotoRelaxS);
-		const float lz = logf(pose.zoom > 1e-3f ? pose.zoom : 1e-3f);
-		pose.yaw -= pose.yaw * k;
-		pose.pitch -= pose.pitch * k;
-		pose.zoom = expf(lz - lz * k);
-		if (fabsf(pose.yaw) < 1e-4f) pose.yaw = 0.0f;
-		if (fabsf(pose.pitch) < 1e-4f) pose.pitch = 0.0f;
-		if (fabsf(pose.zoom - 1.0f) < 1e-4f) pose.zoom = 1.0f;
+		photo_cone().Relax(dt, pose.yaw, pose.pitch);
+		// The zoom too on the camera rig, which does not show it. On the display rig the
+		// pinch is the user's: it stays until a reset.
+		if (g_camera_rig_active) {
+			const float k = 1.0f - expf(-dt / kGsPhotoRelaxS);
+			const float lz = logf(pose.zoom > 1e-3f ? pose.zoom : 1e-3f);
+			pose.zoom = expf(lz - lz * k);
+			if (fabsf(pose.zoom - 1.0f) < 1e-4f) pose.zoom = 1.0f;
+		}
 		g_orbit_yaw.store(pose.yaw, std::memory_order_relaxed);
 		g_orbit_pitch.store(pose.pitch, std::memory_order_relaxed);
 		g_zoom.store(pose.zoom, std::memory_order_relaxed);
@@ -1427,11 +1449,11 @@ step_reset_glide(float dt)
 }
 
 // How far a drag may tilt, for the rig and the view just framed: a scene that stands on a
-// ground is not seen from below (gs_roam.h). The camera rig has its own cone.
+// ground is not seen from below (gs_roam.h). A photo scene has its own cone, on either rig.
 void
 update_pitch_range()
 {
-	const bool ground = !g_camera_rig_active &&
+	const bool ground = !orbit_in_cone() &&
 	                    GsSceneHasGround(g_gs.sceneCamera(), g_gs.sceneMeasurements());
 	const float open = g_camera_rig_active ? 0.0f : g_open_pitch.load(std::memory_order_relaxed);
 	std::lock_guard<std::mutex> lk(g_orbit_mutex);
@@ -1706,6 +1728,23 @@ fit_loaded_scene()
 
 void apply_rig_for_loaded_scene() { apply_rig_for_camera(g_gs.sceneCamera()); }
 
+// How far Focus may step while the display rig shows a photo scene: the depths the photo
+// framed by `cam` holds, step 0 at the orbit centre.
+void
+update_object_focus_range(const GsSceneCamera &cam)
+{
+	if (g_camera_rig_active || !g_photo_scene) return;
+	GsRigResolveInput in;
+	in.measurements = &g_gs.sceneMeasurements();
+	GsCameraRig photo;
+	if (!GsResolveCameraRig(cam, GsRigFlags(), in, photo)) return;
+	g_object_focus_range = GsObjectFocusRangeFor(photo, g_scene_center_orig, in.measurements->depthSamples);
+	g_object_focus = GsPhotoFocusClampStep(g_object_focus_range, g_object_focus);
+	LOGI("Focus range (Object): %.3f .. %.3f m around %.3f m (%s)", g_object_focus_range.nearM,
+	     g_object_focus_range.farM, g_object_focus_range.authoredM,
+	     g_object_focus_range.measured ? "content depth" : "not measured");
+}
+
 // The display rig's framing for a view: the load-time fit, then (when the view
 // names its viewpoint) the shared placement (gs_viewpoints.h), the same on every leg.
 void
@@ -1729,6 +1768,13 @@ place_display_view(const GsSceneCamera &cam, bool is_default)
 		LOGI("Display rig: placed on the %s: centre (%.3f, %.3f, %.3f) yaw %.1fdeg pitch %.1fdeg "
 		     "vHeight %.3f", is_default ? "opening viewpoint" : "viewpoint", dv.center[0],
 		     dv.center[1], dv.center[2], dv.yaw * 57.2957795f, dv.pitch * 57.2957795f, dv.vHeight);
+	} else if (g_photo_scene && cam.present && cam.hasRest) {
+		// A photo is faced the way it was taken: the cone it turns in is about this heading.
+		float pos[3], rot[4], yaw = 0.0f, pitch = 0.0f;
+		GsCameraRestPoseRub(cam, pos, rot);
+		GsYawPitchFromQuat(rot, yaw, pitch);
+		g_open_yaw.store(yaw, std::memory_order_relaxed);
+		g_open_pitch.store(pitch, std::memory_order_relaxed);
 	}
 	// Calm it when its visible background lies far behind the display (gs_comfort.h).
 	const GsComfortResult calm = GsCalmDisplayRig(
@@ -1743,6 +1789,7 @@ place_display_view(const GsSceneCamera &cam, bool is_default)
 	g_spin_angle = 0.0f;
 	g_pivot_transitioning = false;
 	update_pitch_range();
+	update_object_focus_range(cam);
 }
 
 dxr_rig_display_info
@@ -1818,6 +1865,7 @@ frame_loaded_scene(const std::string &path, const std::string &title, const std:
 	g_focus_pending.store(false, std::memory_order_relaxed);
 
 	g_photo_focus = 0;
+	g_object_focus = 0;
 	g_rig_flags = GsRigFlags();  // the file decides the first framing
 	apply_rig_for_loaded_scene();
 	g_scene_rig_available = g_camera_rig_active;
@@ -2020,13 +2068,17 @@ adjust_depth(float delta)
 	LOGI("3D depth (%s): %d%%", &d == &g_photo_depth ? "photo" : "object", (int)(d * 100.0f + 0.5f));
 }
 
-// Focus (More > Focus): the camera rig's convergence, a step nearer or further.
+// Focus (More > Focus) of the rig in force: the depth on the glass, a step nearer or further.
 void
 adjust_focus(int delta)
 {
-	if (!g_camera_rig_active || !g_cam_rig.valid) return;
-	g_photo_focus = GsPhotoFocusClampStep(g_photo_focus_range, g_photo_focus + delta);
-	LOGI("Focus: step %d, %.3f m", g_photo_focus, GsPhotoFocusDistance(g_photo_focus_range, g_photo_focus));
+	const bool cam_rig = g_camera_rig_active && g_cam_rig.valid;
+	if (!cam_rig && !g_photo_scene) return;
+	int &step = cam_rig ? g_photo_focus : g_object_focus;
+	const GsPhotoFocusRange &range = cam_rig ? g_photo_focus_range : g_object_focus_range;
+	step = GsPhotoFocusClampStep(range, step + delta);
+	LOGI("Focus (%s): step %d, %.3f m from the photo's camera", cam_rig ? "photo" : "object", step,
+	     GsPhotoFocusDistance(range, step));
 }
 
 gsbrowser::ViewerState
@@ -2059,10 +2111,11 @@ build_viewer_state(float hud_w, float hud_h)
 		std::snprintf(depth, sizeof(depth), "%d%%", (int)(rig_depth() * 100.0f + 0.5f));
 		v.depth = depth;
 	}
-	v.focus_available = cam_rig;
-	if (cam_rig) {
+	v.focus_available = cam_rig || (scene && g_photo_scene);
+	if (v.focus_available) {
+		const int step = cam_rig ? g_photo_focus : g_object_focus;
 		char focus[16];
-		std::snprintf(focus, sizeof(focus), g_photo_focus == 0 ? "%d" : "%+d", g_photo_focus);
+		std::snprintf(focus, sizeof(focus), step == 0 ? "%d" : "%+d", step);
 		v.focus = focus;
 	}
 	v.quality = g_quality.label();
@@ -2279,6 +2332,7 @@ render_frame()
 		const float rig_vh = g_rig_vh.load(std::memory_order_relaxed) /
 		                     g_zoom.load(std::memory_order_relaxed);
 		const bool cam_rig = g_camera_rig_active && g_cam_rig.valid;
+		GsObjectFocus object_focus;  // the display rig's Focus on a photo scene; neutral otherwise
 		XrPosef rig_pose = {};
 		// The opening rig's pose for the Library's picture (gs_thumbnail.h): no chrome
 		// shift, and on the camera rig the pair's head centre with no rest anchor.
@@ -2347,6 +2401,19 @@ render_frame()
 					rig_pose.position.z = vz + q.w * tZ + (q.x * tY - q.y * tX);
 				}
 			}
+			// Focus (gs_photo_focus.h): the display moves along its own normal and grows
+			// with the eye's distance, so the eye stays where it is in the scene.
+			if (g_photo_scene && g_object_focus != 0) {
+				const dxr_rig_display_info info = view_rig_info();
+				object_focus = GsObjectFocusFor(
+				    g_object_focus_range, g_object_focus, g_rig_vh.load(std::memory_order_relaxed),
+				    g_zoom.load(std::memory_order_relaxed), info.physical_height_m, info.nominal_distance_m);
+				// q * (0, 0, -backM)
+				const XrQuaternionf &q = rig_pose.orientation;
+				rig_pose.position.x -= object_focus.backM * 2.0f * (q.x * q.z + q.w * q.y);
+				rig_pose.position.y -= object_focus.backM * 2.0f * (q.y * q.z - q.w * q.x);
+				rig_pose.position.z -= object_focus.backM * (1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+			}
 		}
 		XrDisplayRigDXR display_rig = {XR_TYPE_DISPLAY_RIG_DXR};
 		XrCameraRigDXR camera_rig = {XR_TYPE_CAMERA_RIG_DXR};
@@ -2401,7 +2468,7 @@ render_frame()
 			view_state.next = &view_raw;
 		} else if (g_has_view_rig) {
 			display_rig.pose = rig_pose;
-			display_rig.virtualDisplayHeight = rig_vh;
+			display_rig.virtualDisplayHeight = rig_vh * object_focus.heightScale;
 			display_rig.ipdFactor = g_ms_ipd * g_display_file_ipd; // dxr::ModeSwitch this frame
 			                                                       // (g_depth when idle in 3D),
 			                                                       // times the view's file factor
@@ -2420,7 +2487,7 @@ render_frame()
 		// with whatever centre and spin are current: a step that moves the pivot or
 		// stops the turntable then glides instead of jumping, and a display <-> camera
 		// move compares like with like.
-		float clip_vh = rig_vh;
+		float clip_vh = rig_vh * object_focus.heightScale;
 		if (g_has_view_rig) {
 			const float c0 = g_scene_center[0], c1 = g_scene_center[1], c2 = g_scene_center[2];
 			const float ha = 0.5f * g_spin_angle;
@@ -2810,7 +2877,8 @@ render_frame()
 							far_z = kGsCameraRigFarM;
 						} else {
 							const float ez = rig_local_eye_z(rig_pose, views[i].pose.position);
-							near_z = (ez - clip_vh > 1.0e-4f) ? (ez - clip_vh) : 1.0e-4f;
+							const float near_off = clip_vh * object_focus.nearShare;
+							near_z = (ez - near_off > 1.0e-4f) ? (ez - near_off) : 1.0e-4f;
 							far_z = ez + 1000.0f * clip_vh;
 						}
 						if (far_z < near_z + 1.0e-4f) {
@@ -3196,23 +3264,19 @@ process_touch_event(int32_t action, int32_t count, float x0, float y0, float x1,
 			// the window: half its width (or height) takes the scene to the edge,
 			// and the angle stops at the edge so the way back starts at once.
 			float gx = 0.005f, gy = 0.005f;
-			const bool photo = g_camera_rig_active;
-			const float cone = kGsRigMaxAngleDeg * 3.14159265f / 180.0f;
+			const bool photo = orbit_in_cone();
 			if (photo) {
 				const uint32_t ww = g_win_px_w.load(std::memory_order_relaxed);
 				const uint32_t wh = g_win_px_h.load(std::memory_order_relaxed);
 				if (ww > 0 && wh > 0) {
-					gx = 2.0f * cone / (float)ww;
-					gy = 2.0f * cone / (float)wh;
+					gx = GsPhotoCone::DragRadPerPx((float)ww);
+					gy = GsPhotoCone::DragRadPerPx((float)wh);
 				}
 			}
 			float yaw = g_orbit_yaw.load(std::memory_order_relaxed) - dx * gx;
 			float pitch =
 			    g_pitch_range.clamp(g_orbit_pitch.load(std::memory_order_relaxed) - dy * gy);
-			if (photo) {
-				yaw = std::min(cone, std::max(-cone, yaw));
-				pitch = std::min(cone, std::max(-cone, pitch));
-			}
+			if (photo) photo_cone().Clamp(yaw, pitch);
 			g_orbit_yaw.store(yaw, std::memory_order_relaxed);
 			g_orbit_pitch.store(pitch, std::memory_order_relaxed);
 		}

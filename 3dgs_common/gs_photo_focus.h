@@ -2,13 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 /*!
  * @file
- * @brief  The user's Focus steps on the camera rig: where the zero-parallax plane
- *         stands, relative to the convergence distance the scene was authored with.
+ * @brief  The user's Focus steps on a photo scene: which depth of it sits on the glass.
  *
- * Step n puts the plane at d0 * 1.15^n (n > 0: further away, so more of the scene
+ * On the CAMERA rig step n puts the zero-parallax plane at d0 * 1.15^n (n > 0: further away, so more of the scene
  * comes forward of the display and the background moves less with the head). It is an
  * offset on the DECLARED convergence only: GsCameraRig::focusLocal, the orbit centre,
  * stays where the file put it.
+ *
+ * On the DISPLAY rig (the same photo shown as an object) step 0 has the orbit centre on
+ * the glass, and step n the depth 1.15^n times as far from the PHOTO's camera: the same
+ * depths and the same range as on the camera rig, whatever distance the display rig's eye
+ * stands at. The rig's factors stay 1. The virtual display moves along its own normal and
+ * its height grows with the eye's distance (GsObjectFocusFor), so the eye keeps its place
+ * in the scene: the picture stays the same size, only the depth on the glass changes.
  *
  * The plane stays within the depths the scene has content at (GsPhotoFocusRangeFor).
  *
@@ -17,6 +23,7 @@
 #pragma once
 
 #include "gs_camera_rig.h"  // GsCameraRig, GsDepthSample
+#include "gs_viewpoints.h"  // GsDisplayEyeDistance
 
 #include <algorithm>
 #include <cmath>
@@ -97,4 +104,42 @@ inline int GsPhotoFocusClampStep(const GsPhotoFocusRange& r, int n) {
     while (n > 0 && GsPhotoFocusDistance(r, n - 1) >= r.farM) n--;
     while (n < 0 && GsPhotoFocusDistance(r, n + 1) <= r.nearM) n++;
     return n;
+}
+
+//! The range while the display rig shows the photo scene: `photo` is the camera rig the same
+//! view resolves to, `center` the display rig's orbit centre. Distances are from the photo's
+//! camera, as on that rig; authoredM is the centre's.
+inline GsPhotoFocusRange GsObjectFocusRangeFor(GsCameraRig photo, const float center[3],
+                                               const std::vector<GsDepthSample>& samples) {
+    const float* q = photo.restRotation;
+    const float back[3] = {2 * (q[0] * q[2] + q[3] * q[1]), 2 * (q[1] * q[2] - q[3] * q[0]),
+                           1 - 2 * (q[0] * q[0] + q[1] * q[1])};
+    float z = 0.0f;
+    for (int i = 0; i < 3; i++) z += (center[i] - photo.restPosition[i]) * back[i];
+    photo.SetFocusLocal(0.0f, 0.0f, z);
+    return GsPhotoFocusRangeFor(photo, samples);
+}
+
+//! What a Focus step makes of the display rig.
+struct GsObjectFocus {
+    float heightScale = 1.0f;  //!< multiplies the virtual display height
+    float backM = 0.0f;        //!< how far the display moves away from the viewer, along its normal
+    //! The near plane's distance in front of the display, as a share of the scaled height: the
+    //! plane stays where step 0 has it in the scene, so no content is cut away or let in.
+    float nearShare = 1.0f;
+};
+
+//! Step `n` for a display rig `fitVHeight` high that the user zoomed by `zoom`. Zoomed in,
+//! the eye is closer and the display moves by as much less: the depth on the panel is that
+//! of the unzoomed picture.
+inline GsObjectFocus GsObjectFocusFor(const GsPhotoFocusRange& r, int n, float fitVHeight, float zoom,
+                                      float displayHeightM, float nominalDistanceM) {
+    GsObjectFocus f;
+    const float d = GsDisplayEyeDistance(fitVHeight, displayHeightM, nominalDistanceM);
+    if (n == 0 || !(r.authoredM > 0.0f) || !(d > 0.0f) || !(zoom > 0.0f)) return f;
+    const float back = std::max(GsPhotoFocusDistance(r, n) - r.authoredM, -0.75f * d);  // never at the eye
+    f.heightScale = 1.0f + back / d;
+    f.backM = back / zoom;
+    f.nearShare = (fitVHeight + back) / (fitVHeight * f.heightScale);
+    return f;
 }

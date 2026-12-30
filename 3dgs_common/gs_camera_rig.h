@@ -78,6 +78,7 @@
 
 #pragma once
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -102,6 +103,34 @@ constexpr float kGsCameraRigFarM  = 5000.0f;
 //! real captures show heavy floaters, so the extra 5 deg buys grain rather
 //! than parallax. Measured on the shipping gallery assets.
 constexpr float kGsRigMaxAngleDeg = 15.0f;
+
+//! Time constant of a photo scene's ease back to the photo's own view, seconds.
+constexpr float kGsPhotoRelaxS = 0.6f;
+
+//! The cone a photo scene turns in, about the heading (yaw, pitch) it opens at: 0, 0 for
+//! the camera rig's scene orbit, the photo's own heading for the display rig's orbit.
+struct GsPhotoCone {
+    float yaw = 0.0f, pitch = 0.0f;  //!< the centre, radians
+
+    static constexpr float HalfAngleRad() { return kGsRigMaxAngleDeg * 3.14159265358979323846f / 180.0f; }
+
+    void Clamp(float& yawRad, float& pitchRad) const {
+        const float cap = HalfAngleRad();
+        yawRad = std::fmin(yaw + cap, std::fmax(yaw - cap, yawRad));
+        pitchRad = std::fmin(pitch + cap, std::fmax(pitch - cap, pitchRad));
+    }
+    //! One frame of the ease back to the centre, from the edge of the cone at most.
+    void Relax(float dt, float& yawRad, float& pitchRad) const {
+        Clamp(yawRad, pitchRad);
+        const float k = 1.0f - std::exp(-dt / kGsPhotoRelaxS);
+        yawRad += (yaw - yawRad) * k;
+        pitchRad += (pitch - pitchRad) * k;
+        if (std::fabs(yawRad - yaw) < 1e-4f) yawRad = yaw;
+        if (std::fabs(pitchRad - pitch) < 1e-4f) pitchRad = pitch;
+    }
+    //! Radians of turn per pixel of drag: half the window takes the scene to the edge.
+    static float DragRadPerPx(float windowPx) { return 2.0f * HalfAngleRad() / windowPx; }
+};
 
 //! Sanity clamp on the pivot depth, metres. Only bites on missing or
 //! degenerate calibration. Photo lifts land in 0.5-5 m; an authored viewpoint

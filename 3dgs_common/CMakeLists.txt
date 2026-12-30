@@ -444,8 +444,8 @@ if(NOT ANDROID)
         )
     endif()
 
-    # gs_photo_focus_test: the camera rig's Focus steps (gs_photo_focus.h): the content
-    # depth range, the step limits. CPU-only.
+    # gs_photo_focus_test: a photo scene's Focus steps (gs_photo_focus.h) on both rigs,
+    # and the cone it turns in. CPU-only; with scene files as arguments, the steps of each.
     add_executable(gs_photo_focus_test gs_photo_focus_test.cpp)
     target_link_libraries(gs_photo_focus_test PRIVATE gs_renderer ${SPZ_ZLIB_TARGET})
     set_target_properties(gs_photo_focus_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

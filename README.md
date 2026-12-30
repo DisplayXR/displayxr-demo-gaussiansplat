@@ -57,7 +57,9 @@ portrait one, and **More** for the rest (see-through, 3D depth, info, shortcuts)
 On Android, **3D depth** also works on a photo scene, with its own value (100 % is the
 photo as authored; eye spread and head movement shrink together), and **Focus** below it
 moves the plane that sits on the display nearer (-) or further (+) without moving the
-orbit centre; it returns to 0 with each new scene.
+orbit centre. Focus is offered in both Scene and Object, each with its own value; both
+return to 0 with each new scene. A photo scene turns at most 15° away from the photo's
+own view, in Object too, and eases back when the finger lifts.
 A setting change shows a short chip; in 3D the chrome fades after 4 s idle and the
 pointer brings it back; in see-through mode there is no UI at all. The display rig
 frames the scene in the part of the window the chrome leaves free (moved and scaled

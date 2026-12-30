@@ -188,7 +188,7 @@ struct ViewerState {
 	bool see_through = false;
 	// 3D depth (- / =): "100 %"; empty: no depth row
 	std::string depth;
-	// Focus, under 3D depth: the camera rig's convergence, in steps from the scene's own ("0",
+	// Focus, under 3D depth: the depth a photo scene has on the glass, in steps from the scene's own ("0",
 	// "+2", "-1"). False (a leg without it, or the display rig): no row.
 	bool focus_available = false;
 	std::string focus;
