@@ -291,6 +291,11 @@ bool GsIsPhotoScene(const GsSceneCamera& sceneCam, const GsPhotoLiftSignature& s
     return GsSelectRigKind(sceneCam, GsRigFlags(), nullptr, &sig) == GsRigKind::Camera;
 }
 
+bool GsHasCaptureCamera(const GsSceneCamera& sceneCam) {
+    return sceneCam.present && !sceneCam.authored && sceneCam.fx > 0.0f &&
+           !(sceneCam.hasRigHint && sceneCam.rigHint == GsRigKind::Display);
+}
+
 bool GsEstimateIntrinsics(const std::vector<GsVertex>& vertices,
                           GsIntrinsicsEstimate& out) {
     out = GsIntrinsicsEstimate();

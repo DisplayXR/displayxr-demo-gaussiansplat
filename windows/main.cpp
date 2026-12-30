@@ -1031,7 +1031,9 @@ static std::atomic<float> g_roamClickX{0.0f}, g_roamClickY{0.0f};  //!< -1..1, y
 static void RoamEnter_locked();
 static void RoamStep_locked(InputState& in, bool reset, float dt);
 static bool SceneRigAvailable_locked() {
-    return (g_cameraRigActive.load(std::memory_order_relaxed) && !g_roamActive.load()) ||
+    // Not for a photo that names its camera: it has one right framing (GsHasCaptureCamera).
+    return (g_cameraRigActive.load(std::memory_order_relaxed) && !g_roamActive.load() &&
+            !GsHasCaptureCamera(g_gsRenderer.sceneCamera())) ||
            g_gsRenderer.sceneMeasurements().walk != nullptr;
 }
 

@@ -859,7 +859,9 @@ static bool g_roamReset = false;     //!< Space, consumed by the next frame
 static struct { bool w = false, a = false, s = false, d = false, e = false, q = false, shift = false; } g_walkKeys;
 
 static bool SceneRigAvailable() {
-    return (g_cameraRigActive && !g_roamActive) || g_gsRenderer.sceneMeasurements().walk != nullptr;
+    // Not for a photo that names its camera: it has one right framing (GsHasCaptureCamera).
+    return (g_cameraRigActive && !g_roamActive && !GsHasCaptureCamera(g_gsRenderer.sceneCamera())) ||
+           g_gsRenderer.sceneMeasurements().walk != nullptr;
 }
 
 static void RoamPlace() {

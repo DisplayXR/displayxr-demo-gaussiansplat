@@ -1770,7 +1770,8 @@ apply_view(int i)
 		g_orbit_yaw.store(0.0f, std::memory_order_relaxed);  // the scene orbit's rest
 		g_orbit_pitch.store(0.0f, std::memory_order_relaxed);
 	}
-	g_scene_rig_available = g_camera_rig_active;
+	// Not for a photo that names its camera: it has one right framing.
+	g_scene_rig_available = g_camera_rig_active && !GsHasCaptureCamera(g_gs.sceneCamera());
 	g_viewpoints.nav.SetCurrent(i);
 }
 
@@ -1820,7 +1821,8 @@ frame_loaded_scene(const std::string &path, const std::string &title, const std:
 	g_photo_focus = 0;
 	g_rig_flags = GsRigFlags();  // the file decides the first framing
 	apply_rig_for_loaded_scene();
-	g_scene_rig_available = g_camera_rig_active;
+	// Not for a photo that names its camera: it has one right framing.
+	g_scene_rig_available = g_camera_rig_active && !GsHasCaptureCamera(g_gs.sceneCamera());
 	{
 		std::lock_guard<std::mutex> lk(g_capture_mutex);
 		g_capture_lines = GsCaptureInfoLines(g_gs.sceneCamera());

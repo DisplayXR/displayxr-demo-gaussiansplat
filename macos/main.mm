@@ -2785,7 +2785,9 @@ static std::shared_ptr<const GsWalkScene> g_roamScene;
 static float g_roamEyeScale = 1.0f;
 
 static bool SceneRigAvailable() {
-    return (g_cameraRigActive && !g_roamActive) || g_gsRenderer.sceneMeasurements().walk != nullptr;
+    // Not for a photo that names its camera: it has one right framing (GsHasCaptureCamera).
+    return (g_cameraRigActive && !g_roamActive && !GsHasCaptureCamera(g_gsRenderer.sceneCamera())) ||
+           g_gsRenderer.sceneMeasurements().walk != nullptr;
 }
 
 //! The camera rig's scene orbit: none while roaming, where yaw and pitch are the look.
