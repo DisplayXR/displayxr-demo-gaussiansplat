@@ -75,7 +75,8 @@ FetchContent_Declare(
     #   key in the Windows input handler.
     # v2.45.0 (displayxr-common#109): dxr::AutoRenderScale (common/auto_render_scale.h),
     #   the automatic render quality's controller.
-    GIT_TAG v2.45.0
+    # v2.46.0 (displayxr-common#111): a stepper dims the button at the end of its range.
+    GIT_TAG v2.46.0
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(displayxr_common)

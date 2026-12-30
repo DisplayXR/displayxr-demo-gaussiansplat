@@ -2452,6 +2452,8 @@ static gsbrowser::ViewerState BuildViewerState(const AppXrSession& xr, uint32_t 
     char depth[16];
     snprintf(depth, sizeof(depth), "%d%%", (int)(g_steadyIpd * 100.0f + 0.5f));
     v.depth = depth;
+    v.depth_down = g_steadyIpd > 0.105f;  // AdjustDepth's range
+    v.depth_up = g_steadyIpd < 0.995f;
     v.info = g_infoVisible;
     if (g_infoVisible) {
         char line[320];

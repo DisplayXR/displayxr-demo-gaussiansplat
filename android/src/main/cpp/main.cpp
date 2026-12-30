@@ -2060,12 +2060,16 @@ build_viewer_state(float hud_w, float hud_h)
 		char depth[16];
 		std::snprintf(depth, sizeof(depth), "%d%%", (int)(rig_depth() * 100.0f + 0.5f));
 		v.depth = depth;
+		v.depth_down = rig_depth() > 0.105f;  // adjust_depth's range
+		v.depth_up = rig_depth() < 0.995f;
 	}
 	v.focus_available = cam_rig;
 	if (cam_rig) {
 		char focus[16];
 		std::snprintf(focus, sizeof(focus), g_photo_focus == 0 ? "%d" : "%+d", g_photo_focus);
 		v.focus = focus;
+		v.focus_near = GsPhotoFocusClampStep(g_photo_focus_range, g_photo_focus - 1) != g_photo_focus;
+		v.focus_far = GsPhotoFocusClampStep(g_photo_focus_range, g_photo_focus + 1) != g_photo_focus;
 	}
 	v.quality = g_quality.label();
 	v.quality_detail = g_quality.detail(g_gs);

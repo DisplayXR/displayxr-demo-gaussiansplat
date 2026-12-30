@@ -160,7 +160,8 @@ FetchContent_Declare(displayxr_common_rules
     GIT_REPOSITORY https://github.com/DisplayXR/displayxr-common.git
     # v2.43.0 (displayxr-common#106): displayxr::ui.
     # v2.45.0 (displayxr-common#109): dxr::AutoRenderScale.
-    GIT_TAG v2.45.0
+    # v2.46.0 (displayxr-common#111): a stepper dims the button at the end of its range.
+    GIT_TAG v2.46.0
     GIT_SHALLOW TRUE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)

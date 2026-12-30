@@ -737,11 +737,15 @@ dxr::ui::ChromeFrame ViewerFrame(const ViewerState &v, float width, float height
 	if (!v.depth.empty()) {
 		Control depth = MakeControl("depth", Glyph::None, "3D depth", "-  =", 7, ControlKind::Stepper);
 		depth.value = v.depth;
+		depth.canDecrease = v.depth_down;
+		depth.canIncrease = v.depth_up;
 		f.more.push_back(depth);
 	}
 	if (v.focus_available) {
 		Control focus = MakeControl("focus", Glyph::None, "Focus", "", 7, ControlKind::Stepper);
 		focus.value = v.focus;
+		focus.canDecrease = v.focus_near;
+		focus.canIncrease = v.focus_far;
 		f.more.push_back(focus);
 	}
 	if (!v.quality.empty()) {
