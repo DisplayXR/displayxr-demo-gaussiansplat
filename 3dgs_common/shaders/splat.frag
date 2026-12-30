@@ -15,6 +15,7 @@ layout (location = 0) in vec3 v_conic;
 layout (location = 1) in vec3 v_color;
 layout (location = 2) in float v_opacity;
 layout (location = 3) in vec2 v_offset;  // pixel offset from gaussian center
+layout (location = 4) flat in vec2 v_cap;  // 1 / radius^2, and how much to fade (0 = not capped)
 
 layout (location = 0) out vec4 o_color;
 
@@ -29,6 +30,10 @@ void main() {
     }
 
     float alpha = min(0.99, v_opacity * exp(power));
+    // A splat cut to the size cap fades to nothing at the cap's circle.
+    if (v_cap.y > 0.0) {
+        alpha *= 1.0 - v_cap.y * smoothstep(0.36, 1.0, dot(v_offset, v_offset) * v_cap.x);
+    }
     if (alpha < 1.0 / 255.0) {
         discard;
     }

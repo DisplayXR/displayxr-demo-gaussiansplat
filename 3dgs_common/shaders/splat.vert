@@ -42,6 +42,7 @@ layout (location = 0) out vec3 v_conic;
 layout (location = 1) out vec3 v_color;
 layout (location = 2) out float v_opacity;
 layout (location = 3) out vec2 v_offset;  // pixel offset from the gaussian center
+layout (location = 4) flat out vec2 v_cap;  // 1 / radius^2, and how much to fade (0 = not capped)
 
 void main() {
     uint gi = sorted[gl_InstanceIndex];
@@ -52,7 +53,7 @@ void main() {
     // degenerate point so they cover no fragments — cheaper than compacting.
     if (radii <= 0.0 || a.magic != MAGIC) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);  // off-clip, discarded
-        v_conic = vec3(0.0); v_color = vec3(0.0); v_opacity = 0.0; v_offset = vec2(0.0);
+        v_conic = vec3(0.0); v_color = vec3(0.0); v_opacity = 0.0; v_offset = vec2(0.0); v_cap = vec2(0.0);
         return;
     }
 
@@ -71,4 +72,5 @@ void main() {
     v_color = a.color_radii.xyz;
     v_opacity = a.conic_opacity.w;
     v_offset = offset;
+    v_cap = vec2(1.0 / (radii * radii), uintBitsToFloat(a.aabb.x));
 }

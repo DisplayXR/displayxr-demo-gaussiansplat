@@ -320,8 +320,13 @@ void main() {
     // Lossy, opt-in: clamp the on-screen footprint of the sky-sized mega-splats
     // that dominate overdraw. Unlike the two levers above this DOES remove
     // fragments the FS would have kept, so it is off by default.
-    if (max_radius_px > 0.0) {
-        extent = min(extent, max_radius_px);
+    // The quad ends well inside such a gaussian, so splat.frag fades it out toward the
+    // cap: cut off, it shows as a hard-edged square. `soften` is how much, 0 for a splat
+    // that fits, growing with the size over the cap so that nothing pops as it crosses it.
+    float soften = 0.0;
+    if (max_radius_px > 0.0 && extent > max_radius_px) {
+        soften = clamp(2.0 * (extent / max_radius_px - 1.0), 0.0, 1.0);
+        extent = max_radius_px;
     }
     float radii = ceil(extent);
 
@@ -354,6 +359,7 @@ void main() {
     }
     attr[index].color_radii.xyz = color;
     attr[index].color_radii.w = radii;
+    attr[index].aabb.x = floatBitsToUint(soften);  // read by splat.vert; no tiles here
     attr[index].uv = uv;
     attr[index].magic = MAGIC;
 }
