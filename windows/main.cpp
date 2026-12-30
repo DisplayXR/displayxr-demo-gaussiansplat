@@ -3031,6 +3031,8 @@ static gsbrowser::ViewerState BuildViewerState(const XrSessionManager* xr, const
     char depth[16];
     snprintf(depth, sizeof(depth), "%d%%", (int)(in.viewParams.steadyIpdFactor * 100.0f + 0.5f));
     v.depth = depth;
+    v.depth_down = in.viewParams.steadyIpdFactor > 0.105f;  // AdjustDepth_locked's range
+    v.depth_up = in.cameraMode || in.viewParams.steadyIpdFactor < 0.995f;
     v.hands_available = g_handOverlay.ready();
     v.hands = v.hands_available && g_handsDraw.load(std::memory_order_relaxed);
     v.info = in.hudVisible;

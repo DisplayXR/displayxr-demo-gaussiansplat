@@ -188,10 +188,13 @@ struct ViewerState {
 	bool see_through = false;
 	// 3D depth (- / =): "100 %"; empty: no depth row
 	std::string depth;
+	// False at the end of the range: that button of the row is dimmed.
+	bool depth_down = true, depth_up = true;
 	// Focus, under 3D depth: the camera rig's convergence, in steps from the scene's own ("0",
 	// "+2", "-1"). False (a leg without it, or the display rig): no row.
 	bool focus_available = false;
 	std::string focus;
+	bool focus_near = true, focus_far = true;
 	// Render quality: the choice in force ("Auto", "Full"); empty: no row. The detail is
 	// shown after it ("70%", the scale Auto picked) and changes without a chip.
 	std::string quality;
