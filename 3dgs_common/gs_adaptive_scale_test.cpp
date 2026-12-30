@@ -251,6 +251,144 @@ int main()
         Check(Near(s.ctl.scale(), 1.0f), Str("a lighter scene is back at 1 within 30 s (%.2f)", s.ctl.scale()));
     }
 
+    std::printf("what is remembered\n");
+    {
+        // Steady at 0.8, then a passing load (hot, or a heavy view) takes it to the floor.
+        Sim s(Device::FitsAt(0.8, false));
+        float scale = -1.0f;
+        bool cap = false;
+        s.Run(20.0);
+        Check(s.ctl.scale() < 1.0f && !s.ctl.takeStateToSave(scale, cap), "nothing before a state has held");
+        while (s.t < 400.0 && !s.ctl.takeStateToSave(scale, cap)) s.Frame();
+        Check(scale >= 0.75f && scale <= 0.8001f && !cap, Str("then the one that held: %.2f", scale));
+        const float held = scale;
+        Check(!s.ctl.takeStateToSave(scale, cap), "once");
+        s.dev.pixels = 12.0;
+        s.Run(10.0);
+        Check(Near(s.ctl.scale(), 0.5f), "a slow stretch goes to the floor");
+        Check(!s.ctl.takeStateToSave(scale, cap), "which is not remembered");
+        s.dev = Device::FitsAt(0.8, false);
+        int saves = 0, passing = 0;  // on the way back up: only what stood still for 30 s
+        for (const double end = s.t + 300.0; s.t < end; s.Frame()) {
+            if (!s.ctl.takeStateToSave(scale, cap)) continue;
+            ++saves;
+            passing += s.t - s.changes.back().t < 29.0 || !Near(scale, s.ctl.scale());
+        }
+        Check(saves > 0 && passing == 0, Str("afterwards only states that held: %.0f of them", saves));
+        Check(Near(scale, held), Str("and in the end the same as before: %.2f", scale));
+    }
+    {
+        Sim s(Device{});
+        s.dev.pixels = 8.0;
+        s.dev.capSaves = 0.6;
+        float scale = 1.0f;
+        bool cap = false;
+        while (s.t < 400.0 && !s.ctl.takeStateToSave(scale, cap)) s.Frame();
+        Check(Near(scale, 0.5f) && cap, "the cap is remembered with its scale");
+        Sim again(s.dev);
+        again.ctl.restore(scale, cap);
+        bool wrote = false;
+        for (int i = 0; i < 60; i++) {
+            again.Run(1.0);
+            wrote = wrote || again.ctl.takeStateToSave(scale, cap);
+        }
+        Check(!wrote, "a restored state that still holds is not written again");
+        again.ctl.restore(0.5f, true);
+        again.ctl.allowCap(false);
+        Check(!again.ctl.takeStateToSave(scale, cap), "nor one that has not held since, with the cap off");
+    }
+
+    std::printf("a scene has loaded\n");
+    {
+        // From the floor, on a device that can do more: the time to the first raise, counted
+        // from the end of the reveal.
+        const auto firstRaise = [](bool landed) {
+            Sim s(Device::FitsAt(1.5, true));
+            s.ctl.restore(0.5f, false);
+            if (landed) s.ctl.sceneLanded();
+            for (int i = 0; i < 160; i++) {  // it assembles: slow frames that do not count
+                s.ctl.pause(s.t);
+                s.Step(40.0);
+            }
+            Check(s.changes.empty(), "nothing changes until the scene is whole");
+            const double from = s.t;
+            while (s.changes.empty() && s.t < from + 20.0) {
+                s.ctl.sceneShown(s.t);
+                s.Frame();
+            }
+            return s.t - from;
+        };
+        const double after = firstRaise(true), without = firstRaise(false);
+        Check(after > 2.9 && after < 4.0, Str("the first raise comes 2 s after the pause: %.1f s", after));
+        Check(without > 4.9 && without < 6.0, Str("without a load, 4 s after it: %.1f s", without));
+    }
+    {
+        // The time after a load starts when the scene is whole, not when it lands.
+        Sim s(Device::FitsAt(0.8, false));
+        s.ctl.restore(0.8f, false);
+        s.ctl.sceneLanded();
+        for (int i = 0; i < 1000; i++) {  // covered for 40 s
+            s.ctl.pause(s.t);
+            s.Step(40.0);
+        }
+        s.dev = Device::FitsAt(0.6, false);
+        const double from = s.t;
+        float scale = 1.0f;
+        bool cap = false;
+        while (s.t < from + 300.0 && !s.ctl.takeStateToSave(scale, cap)) {
+            s.ctl.sceneShown(s.t);
+            s.Frame();
+        }
+        Check(s.t - from >= 60.0 && scale <= 0.6001f,
+              Str("nothing from the 30 s after it is remembered: %.2f after %.0f s", scale, s.t - from));
+    }
+
+    std::printf("the starting state is reported once\n");
+    {
+        Sim s(Device{});
+        s.ctl.restore(0.5f, true);
+        const auto frame = [&s](bool& apply) {
+            GsAdaptiveScale::Frame f;
+            f.nowS = s.t += s.dev.periodMs / 1000.0;
+            f.periodMs = s.dev.periodMs;
+            return s.ctl.frame(f, &apply);
+        };
+        bool apply = false;
+        Check(!frame(apply) && apply, "the first frame: to be applied, and no change");
+        Check(s.ctl.lastChange().reason == dxr::AutoRenderScale::Reason::Restored, "it is the remembered one");
+        Check(!frame(apply) && !apply, "the second frame: neither");
+    }
+
+    std::printf("the pixels are not the limit\n");
+    {
+        // As in v1.34.0: down to the last step, and it stays there.
+        Sim s(Device{});
+        s.dev.fixed = 2.0;
+        s.dev.pixels = 0.02;
+        s.Run(60.0);
+        Check(Near(s.ctl.scale(), 0.5f) && s.ctl.capped(), "at the floor with the cap");
+        Check(s.ctl.lastChange().reason == dxr::AutoRenderScale::Reason::Missed, "because frames were missed");
+        const double from = s.t;
+        s.Run(600.0);
+        Check(s.ChangesSince(from) == 0, "and it stays there");
+    }
+
+    std::printf("a remembered state that no longer holds\n");
+    {
+        Sim s(Device::FitsAt(0.8, false));
+        float scale = 1.0f;
+        bool cap = false;
+        while (s.t < 400.0 && !s.ctl.takeStateToSave(scale, cap)) s.Frame();
+        s.dev = Device::FitsAt(0.6, false);
+        int saves = 0;  // loads so often that nothing else is remembered
+        for (int i = 0; i < 20; i++) {
+            s.ctl.sceneLanded();
+            s.ctl.sceneShown(s.t);
+            for (const double end = s.t + 20.0; s.t < end; s.Frame()) saves += s.ctl.takeStateToSave(scale, cap);
+        }
+        Check(s.ctl.scale() < scale && saves == 0, "nothing is written: what is stored stays");
+    }
+
     std::printf("the same scene gets lighter (no reset)\n");
     {
         Sim s(Device::FitsAt(0.6, true));

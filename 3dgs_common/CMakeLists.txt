@@ -253,8 +253,6 @@ add_library(gs_renderer STATIC
     gs_perf_knobs.cpp
     gs_render_quality.h
     gs_render_quality.cpp
-    gs_adaptive_scale.h
-    gs_adaptive_scale.cpp
     gs_sort_share.h
     gs_sort_share.cpp
     gs_renderer_choice.h
@@ -541,8 +539,9 @@ if(NOT ANDROID)
     target_include_directories(gs_renderer_choice_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     add_executable(gs_render_quality_test gs_render_quality_test.cpp gs_render_quality.cpp)
     target_include_directories(gs_render_quality_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    add_executable(gs_adaptive_scale_test gs_adaptive_scale_test.cpp gs_adaptive_scale.cpp)
+    add_executable(gs_adaptive_scale_test gs_adaptive_scale_test.cpp)
     target_include_directories(gs_adaptive_scale_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(gs_adaptive_scale_test PRIVATE displayxr::auto_render_scale)
     add_executable(gs_sort_share_test gs_sort_share_test.cpp gs_sort_share.cpp)
     target_include_directories(gs_sort_share_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     foreach(_t gs_renderer_choice_test gs_render_quality_test gs_adaptive_scale_test gs_sort_share_test)

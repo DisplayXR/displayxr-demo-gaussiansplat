@@ -6,7 +6,7 @@
 // other three are the levels every leg has (gs_render_quality.h). Auto, on its last
 // step, and Performance also cap the size of a splat (GsAdaptiveScale::kSplatCap).
 // Remembered in <app files>/viewer.txt (`render_quality=auto`), with the state Auto
-// settled in (`auto_scale=0.50`, `auto_cap=1`), where the next launch starts; debug.dxr.gs.quality (or
+// last held (`auto_scale=0.50`, `auto_cap=1`), where the next launch starts; debug.dxr.gs.quality (or
 // DXR_GS_QUALITY) overrides the remembered choice at launch.
 //
 // Everything runs on the thread that renders, between frames.
@@ -42,8 +42,6 @@ public:
 			gsLoadSetting(path_, "auto_cap", cap);
 			ctl_.restore(std::strtof(scale.c_str(), nullptr), cap == "1");
 		}
-		savedScale_ = ctl_.scale();
-		savedCap_ = ctl_.capped();
 		apply(gs);
 		char b[128];
 		std::snprintf(b, sizeof(b), "Render quality: %s (%s), auto starts at scale=%.2f cap=%s", label(), source,
@@ -72,37 +70,44 @@ public:
 		return b;
 	}
 
-	//! A new scene is on screen: measure afresh, from the scale in force.
+	//! A new scene was swapped in: once its reveal has ended, measure afresh, from the
+	//! scale in force. Until then the caller calls hold() every frame.
 	void newScene()
 	{
-		ctl_.reset();
+		ctl_.sceneLanded();
 		hold();
 	}
 	//! Something other than the splats decides the frame rate now: do not measure until
 	//! a second after the last call.
 	void hold() { ctl_.pause(nowS()); }
 
-	//! After each frame that drew the splats. True when Auto changed something; `line` then
-	//! says what it measured.
+	//! After each frame that drew the scene whole (no hold() for it). True when Auto changed
+	//! something; `line` then says what it measured. The state Auto starts from is put in
+	//! force without a line: init() has logged it.
 	bool frame(GsAdrenoRenderer &gs, double periodMs, std::string &line)
 	{
-		if (!auto_ || gs.renderScaleForced()) return false;
 		GsAdaptiveScale::Frame f;
 		f.nowS = nowS();
+		ctl_.sceneShown(f.nowS);  // also when Auto is off: the time after a load runs from here
+		if (!auto_ || gs.renderScaleForced()) return false;
 		f.periodMs = periodMs;
 		// No frames for a while: the app was in the background.
 		if (lastS_ >= 0.0 && f.nowS - lastS_ > 2.0) ctl_.pause(f.nowS);
 		lastS_ = f.nowS;
-		const bool changed = ctl_.frame(f);
-		remember(f.nowS);
+		bool apply = false;
+		const bool changed = ctl_.frame(f, &apply);
+		remember();
+		if (apply) push(gs);
 		if (!changed) return false;
-		push(gs);
 		char gpu[48] = "unknown";
-		if (gs.lastGpuViewMs() > 0.0)  // for the reader only: see gs_adaptive_scale.h
+		if (gs.lastGpuViewMs() > 0.0)  // for the reader only: see auto_render_scale.h
 			std::snprintf(gpu, sizeof(gpu), "%.1f ms/view at %.2f", gs.lastGpuViewMs(), gs.lastGpuViewScale());
-		char b[200];
-		std::snprintf(b, sizeof(b), "AUTOSCALE scale=%.2f (was %.2f) cap=%s interval=%.1f ms period=%.1f ms gpu=%s",
-		              ctl_.scale(), ctl_.previousScale(), capText(ctl_.capped()), ctl_.intervalMs(), periodMs, gpu);
+		const dxr::AutoRenderScale::Change &c = ctl_.lastChange();
+		char b[224];
+		std::snprintf(b, sizeof(b),
+		              "AUTOSCALE scale=%.2f (was %.2f) cap=%s reason=%s interval=%.1f ms period=%.1f ms gpu=%s",
+		              c.scale, c.previous, capText(c.extraStep), dxr::AutoRenderScale::reasonName(c.reason),
+		              ctl_.intervalMs(), periodMs, gpu);
 		line = b;
 		return true;
 	}
@@ -137,20 +142,16 @@ private:
 		static_assert(GsAdaptiveScale::kSplatCap == 0.10f);
 		return on ? "0.10" : "off";
 	}
-	// Auto's settled state, for the next launch: only when it changed, at most every 5 s,
-	// and never a raise that is still being tried out.
-	void remember(double now)
+	// Auto's state for the next launch: only one that has held, and only when it is new.
+	void remember()
 	{
-		const float scale = ctl_.scale();
-		const bool cap = ctl_.capped();
-		if (ctl_.onTrial() || (scale == savedScale_ && cap == savedCap_) || now - savedS_ < 5.0) return;
-		savedS_ = now;
+		float scale = 1.0f;
+		bool cap = false;
+		if (!ctl_.takeStateToSave(scale, cap)) return;
 		char b[16];
 		std::snprintf(b, sizeof(b), "%.2f", scale);
-		if (scale != savedScale_) gsSaveSetting(path_, "auto_scale", b);
-		if (cap != savedCap_) gsSaveSetting(path_, "auto_cap", cap ? "1" : "0");
-		savedScale_ = scale;
-		savedCap_ = cap;
+		gsSaveSetting(path_, "auto_scale", b);
+		gsSaveSetting(path_, "auto_cap", cap ? "1" : "0");
 	}
 	static double nowS()
 	{
@@ -170,7 +171,9 @@ private:
 	{
 		gs.setRenderQuality(auto_ ? GsRenderQuality::Full : level_);
 		push(gs);
-		if (auto_) newScene();  // what was measured before does not apply
+		if (!auto_) return;
+		ctl_.reset();  // what was measured before does not apply
+		hold();
 	}
 
 	void push(GsAdrenoRenderer &gs)
@@ -186,7 +189,4 @@ private:
 	GsRenderQuality level_ = GsRenderQuality::Full;  // when not auto_
 	GsAdaptiveScale ctl_;
 	double lastS_ = -1.0;
-	float savedScale_ = 1.0f;  // what viewer.txt says
-	bool savedCap_ = false;
-	double savedS_ = -1.0e9;
 };
