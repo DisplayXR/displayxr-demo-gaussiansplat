@@ -54,6 +54,8 @@ plane: a top bar (Library, the file name, Open, More), a dock (the 2D | 3D switc
 auto-rotate, reset, and **View: Object / Scene** when a scene can take
 either rig) that is a right-edge rail in a landscape window and a bottom bar in a
 portrait one, and **More** for the rest (see-through, 3D depth, info, shortcuts).
+**3D depth** is remembered between runs; a view reset leaves it alone, and a scene that
+opens below 100 % says so for a moment.
 On Android, **3D depth** also works on a photo scene, with its own value (100 % is the
 photo as authored; eye spread and head movement shrink together), and **Focus** below it
 moves the plane that sits on the display nearer (-) or further (+) without moving the

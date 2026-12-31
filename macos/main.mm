@@ -79,6 +79,7 @@
 #include "auto_fit.h"             // dxr::AutoFitVHeight / FitTransition (shared width-aware framing)
 #include "auto_fit_canvas.h"      // dxr::AutoFitCanvas — the runtime-resolved viewport
 #include "gs_cursor_depth.h"      // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, splat ray cast
+#include "gs_depth_memory.h"     // the 3D depth kept between runs
 #include "desktop_places.h"       // gsbrowser::DesktopPlaces / FileSplatIo — samples, recents, folders
 #include "library_cache.h"        // dxr::library::TrimThumbnailCache — the thumbnail cache's limit
 #include "gs_thumbnail.h"         // GsThumbnailMaker — the Library's picture of a user scene
@@ -545,6 +546,8 @@ static void yaw_pitch_from_quat(XrQuaternionf q, float* yaw, float* pitch) {
 // Camera movement (ported from common/input_handler)
 // ============================================================================
 
+static GsDepthMemory g_depthMemory;  // the 3D depth between runs
+
 static void UpdateCameraMovement(AppInputState& input, float dt, float displayHeightM) {
     if (input.resetViewRequested && g_cameraRigActive && g_camRig.valid) {
         // The camera rig's rest pose is the capture camera, and there is
@@ -560,7 +563,9 @@ static void UpdateCameraMovement(AppInputState& input, float dt, float displayHe
         // whole scene lurching toward or away from the viewer.
         for (int i = 0; i < 3; i++) g_focusTarget[i] = g_focusRest[i];
         g_focusEasing = true;
+        const ViewParams before = input.viewParams;
         input.viewParams = ViewParams();
+        g_depthMemory.afterReset(input.viewParams, before);  // a setting, not part of the view
         input.viewParams.scaleFactor = 1.0f;
         input.resetViewRequested = false;
         input.transitioning = false;
@@ -570,7 +575,9 @@ static void UpdateCameraMovement(AppInputState& input, float dt, float displayHe
     }
     if (input.resetViewRequested) {
         input.pitch = g_fitValid ? g_fitPitch : 0.0f;
+        const ViewParams before = input.viewParams;
         input.viewParams = ViewParams();
+        g_depthMemory.afterReset(input.viewParams, before);  // a setting, not part of the view
         if (g_fitValid) {
             input.cameraPosX = g_fitCenter[0];
             input.cameraPosY = g_fitCenter[1];
@@ -3399,6 +3406,7 @@ int main(int argc, char** argv) {
         LOG_INFO("Library off (DXR_GS_BROWSER=0)");
     } else {
         g_places.Init(ExeDir());  // the samples sit beside the binary (the .app's Contents/Resources)
+        if (!DeterministicLoadRequested()) g_depthMemory.load(g_places.Dir());  // captures keep 100 %
         gsbrowser::HudInit bi;
         bi.session = xr.session;
         bi.instance = vkInstance;
@@ -3725,6 +3733,7 @@ int main(int argc, char** argv) {
             g_modeSwitchConfigured = true;
         }
         {
+            g_depthMemory.sync(g_input.viewParams);
             const float steady = g_input.viewParams.steadyIpdFactor;
             auto vcOf = [&](uint32_t m) -> uint32_t {
                 return (m < xr.renderingModeCount && xr.renderingModeViewCounts[m] > 0)

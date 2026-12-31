@@ -259,6 +259,9 @@ jobs:
       - name: Photo focus unit test
         if: needs.DetectChanges.outputs.docs_only != 'true'
         run: ./build/3dgs_common/gs_photo_focus_test
+      - name: 3D depth memory test
+        if: needs.DetectChanges.outputs.docs_only != 'true'
+        run: ./build/3dgs_common/gs_depth_memory_test
       # The wait while a scene loads (3dgs_common/gs_load_wait.h). CPU-only.
       - name: Load wait unit test
         if: needs.DetectChanges.outputs.docs_only != 'true'

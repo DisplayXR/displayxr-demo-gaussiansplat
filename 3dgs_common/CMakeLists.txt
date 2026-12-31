@@ -444,6 +444,10 @@ if(NOT ANDROID)
         )
     endif()
 
+    # gs_depth_memory_test: the 3D depth kept between runs (gs_depth_memory.h). No GPU.
+    add_executable(gs_depth_memory_test gs_depth_memory_test.cpp)
+    set_target_properties(gs_depth_memory_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+
     # gs_photo_focus_test: the camera rig's Focus steps (gs_photo_focus.h): the content
     # depth range, the step limits. CPU-only.
     add_executable(gs_photo_focus_test gs_photo_focus_test.cpp)

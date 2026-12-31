@@ -51,6 +51,7 @@
 // browser's provider types or dxr::ModeKeyAction, whose `None` enumerator the
 // code below therefore never spells (it writes dxr::ModeKeyAction{}).
 #include "browser_hud.h"          // gsbrowser:: — the Library + the viewer chrome, one HUD layer
+#include "gs_depth_memory.h"     // the 3D depth kept between runs
 #include "desktop_places.h"       // gsbrowser::DesktopPlaces / FileSplatIo — samples, recents, folders
 #include "library_cache.h"        // dxr::library::TrimThumbnailCache — the thumbnail cache's limit
 #include "gs_thumbnail.h"         // GsThumbnailMaker — the Library's picture of a user scene
@@ -283,6 +284,7 @@ static bool  g_animationActive = false; //!< derived: animateEnabled && idle > 1
 //! reads it; MarkUserInput() resets it. Mirrors InputState::lastInputTimeSec.
 static double g_lastInputTimeSec = 0.0;
 static float g_scaleFactor = 1.0f;      //!< wheel zoom, [0.1, 10] (Windows: viewParams.scaleFactor)
+static GsDepthMemory g_depthMemory;     //!< g_steadyIpd between runs
 static float g_steadyIpd = 1.0f;        //!< '+/-' and shift+wheel 3D strength, [0.1, 1]
 static float g_ipdFactor = 1.0f;        //!< live ipdFactor, driven by the ModeSwitch ramp
 
@@ -1959,13 +1961,12 @@ static void AdjustDepth(float delta) {
 }
 
 //! Reset the view (SPACE, the dock's Reset): orbit back to the framed pose (the
-//! launch --pose when one was supplied — Windows: g_fitYaw/Pitch/Zoom), zoom and
-//! 3D strength back to their defaults. Windows' resetViewRequested does the same.
+//! launch --pose when one was supplied — Windows: g_fitYaw/Pitch/Zoom), zoom back
+//! to its default. The 3D depth is a setting and stays. Windows' resetViewRequested does the same.
 static void ResetView() {
     g_dispOrbitYaw = g_fitYaw; g_dispOrbitPitch = g_fitPitch;
     g_camOrbitYaw = 0.0f;  g_camOrbitPitch = 0.0f;
     g_scaleFactor = g_fitZoom;
-    g_steadyIpd = 1.0f;
     g_roamReset = g_roamActive;
     MarkUserInput();
     gsbrowser::chrome_note_reset();  // the chrome's "View reset" chip
@@ -2798,6 +2799,8 @@ int main(int argc, char** argv) {
         LOG_INFO("Library off (DXR_GS_BROWSER=0)");
     } else {
         g_places.Init(ExecutableDir());  // the samples + thumbs/ sit beside the binary
+        g_depthMemory.load(g_places.Dir());
+        g_steadyIpd = g_depthMemory.get();
         gsbrowser::HudInit bi;
         bi.session = xr.session;
         bi.instance = vkInstance;
@@ -2973,6 +2976,7 @@ int main(int argc, char** argv) {
         if (xr.renderingModeCount > 0 && xr.pfnRequestDisplayRenderingModeEXT != nullptr) {
             const uint32_t cur = xr.currentRenderingMode < xr.renderingModeCount
                                      ? xr.currentRenderingMode : 0u;
+            g_depthMemory.set(g_steadyIpd);  // the keys, the wheel or the stepper: kept
             const int32_t want = g_absoluteModeRequested;
             g_absoluteModeRequested = -1;
 

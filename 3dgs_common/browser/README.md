@@ -37,7 +37,8 @@ install them beside the binary.
   and **View: Object / Scene** when the loaded scene can take either rig. A right-edge
   rail in a landscape window, a bottom bar in a portrait one.
 - **More:** see-through (where the leg has it), the 3D depth stepper (on Android each rig keeps
-  its own value; a photo's 100 % is the photo as authored), Focus (`ViewerState::focus_available`:
+  its own value; a photo's 100 % is the photo as authored; kept between runs in `depth.txt`,
+  `gs_depth_memory.h`), Focus (`ViewerState::focus_available`:
   Android, camera rig only; steps the zero-parallax plane, `gs_photo_focus.h`), render quality (a
   stepper, where the leg fills `ViewerState::quality`: Android), ghost hands
   (where the leg tracks hands), info, keyboard shortcuts (desktop).
