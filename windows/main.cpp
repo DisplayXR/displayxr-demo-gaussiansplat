@@ -2625,6 +2625,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g_running.store(false);
         PostQuitMessage(0);
         return 0;
+
+    case WM_DESTROY:
+        // The window can go without the WM_CLOSE above: then nothing else ends the message
+        // loop, and the process stays behind without a window.
+        g_running.store(false);
+        PostQuitMessage(0);
+        return 0;
     }
 
     return DefWindowProc(hwnd, msg, wParam, lParam);
