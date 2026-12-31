@@ -51,6 +51,7 @@
 #include <vector>
 
 #include "gs_adreno_renderer.h"
+#include "gs_depth_memory.h"  // the 3D depth kept between runs
 #include "gs_load_queue.h"   // GsLoadQueue — scenes load on a worker; the upload is spread over frames
 #include "gs_vulkan_utils.h"  // gsChooseSwapchainFormat — _SRGB first (INV-4.6)
 #include "gs_rest_anchor.h"  // GsRestTanAt — the rest anchor at another depth / convergence
@@ -333,6 +334,7 @@ float g_depth = 1.0f;
 // apart from the objects'. A share of the photo as authored (100 % = the capture
 // baseline and the full head movement), on the eye spread and the head parallax alike.
 float g_photo_depth = 1.0f;
+GsDepthMemory g_depth_memory;  // both, between runs
 
 // ── Focus (the chrome's More > Focus stepper, camera rig only; gs_photo_focus.h) ──
 // Steps the zero-parallax plane away from (+) or towards (-) the viewer. The orbit
@@ -2019,6 +2021,7 @@ adjust_depth(float delta)
 {
 	float &d = rig_depth();
 	d = std::min(1.0f, std::max(0.1f, d + delta));
+	g_depth_memory.set(d, &d == &g_photo_depth ? GsDepthMemory::Photo : GsDepthMemory::Object);
 	LOGI("3D depth (%s): %d%%", &d == &g_photo_depth ? "photo" : "object", (int)(d * 100.0f + 0.5f));
 }
 
@@ -3061,6 +3064,9 @@ handle_cmd(struct android_app *app, int32_t cmd)
 						gsbrowser::CallActivityIntMethod(vm, activity, "libraryRemoveFolder", (int)index);
 					};
 					bi.state_dir = app->activity->internalDataPath != nullptr ? app->activity->internalDataPath : "";
+					g_depth_memory.load(bi.state_dir);
+					g_depth = g_depth_memory.get(GsDepthMemory::Object);
+					g_photo_depth = g_depth_memory.get(GsDepthMemory::Photo);
 					if (gsbrowser::hud_init(bi)) {
 						g_chrome_px_per_dp.store(bi.px_per_dp > 0.0f ? bi.px_per_dp : 1.5f,
 						                         std::memory_order_relaxed);

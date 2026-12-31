@@ -63,6 +63,7 @@
 #include "toast.h"          // dxr::ToastState — the only UI a shaped, chrome-free window has
 #include "mode_keys.h"      // dxr::ApplyModeKey / kModeChordHint (input_handler.cpp resolves Ctrl+Shift+3/2/1)
 #include "browser_hud.h"    // gsbrowser:: — the Library + the viewer chrome (displayxr::ui), one HUD layer
+#include "gs_depth_memory.h"     // the 3D depth kept between runs
 #include "desktop_places.h" // gsbrowser::DesktopPlaces / FileSplatIo — samples, recents, folders
 #include "library_cache.h"  // dxr::library::TrimThumbnailCache — the thumbnail cache's limit
 #include "gs_thumbnail.h"   // GsThumbnailMaker — the Library's picture of a user scene
@@ -109,6 +110,7 @@ static PFN_sim_display_set_output_mode g_pfnSetOutputMode = nullptr;
 
 // Global state
 static InputState g_inputState;
+static GsDepthMemory g_depthMemory;  // the 3D depth between runs; loaded before the render thread starts
 // Standalone demo: bare TAB toggles the HUD (displayxr::common defaults to
 // SHIFT+TAB so runtime test apps don't shadow the workspace shell's
 // focus-cycle binding).
@@ -3230,6 +3232,7 @@ static void RenderThreadFunc(
                     }
                 }
             }
+            g_depthMemory.sync(g_inputState.viewParams, !g_inputState.cameraMode);
             inputSnapshot = g_inputState;
         }
         // The pose as the user left it last frame: where an eased reset starts
@@ -3610,6 +3613,8 @@ static void RenderThreadFunc(
                 g_inputState.viewParams.scaleFactor = inputSnapshot.viewParams.scaleFactor;
             }
             if (resetRequested) {
+                // The 3D depth is a setting, not part of the view: it survives the reset.
+                g_depthMemory.afterReset(inputSnapshot.viewParams, preMove.viewParams);
                 g_inputState.viewParams = inputSnapshot.viewParams;
                 // Auto-orbit always on; reset only clears the in-flight
                 // transition. The shared UpdateCameraMovement may set
@@ -6092,6 +6097,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                 if (slash) { *slash = '\0'; exeDir = exePath; }
             }
             g_places.Init(exeDir);  // the samples (and thumbs\) sit beside the exe
+            g_depthMemory.load(g_places.Dir());
             gsbrowser::HudInit bi;
             bi.session = xr.session;
             bi.instance = vkInstance;

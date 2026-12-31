@@ -802,6 +802,7 @@ struct ChipBaseline {
 	bool is3D = false, autoRotate = false, seeThrough = false, sceneRig = false, hands = false;
 	std::string depth, focus, quality;
 	int view = -1;
+	bool noteOwed = false;  // the new scene's note about a 3D depth that is not 100 %
 	double quietUntil = 0.0;
 };
 ChipBaseline g_chipBase;
@@ -829,6 +830,7 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 		b.focus = v.focus;
 		b.quality = v.quality;
 		b.view = v.view_current;
+		b.noteOwed = !v.title.empty();
 		b.quietUntil = now + 1.0;
 		return;
 	}
@@ -859,7 +861,16 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 	    v.view_current < (int)v.views.size())
 		chip(Glyph::Camera, "Viewpoint" + dot + v.views[(size_t)v.view_current]);
 	if (reset) chip(Glyph::Reset, "View reset");
-	if (!text.empty() && !v.see_through && (!quiet || reset)) hud.chrome.ShowChip(icon, text);
+	// The depth is remembered: a scene that opens below 100 % says so once it is on screen
+	// in 3D, or a shared device looks as if its 3D were weak.
+	if (b.noteOwed && text.empty() && !quiet && v.is3D && !v.mode_busy && v.loading <= 0.0f && !v.see_through) {
+		b.noteOwed = false;
+		if (!v.depth.empty() && v.depth != "100%") chip(Glyph::None, "3D depth" + dot + v.depth);
+	}
+	if (!text.empty() && !v.see_through && (!quiet || reset)) {
+		b.noteOwed = false;
+		hud.chrome.ShowChip(icon, text);
+	}
 	if (!v.mode_busy) b.is3D = v.is3D;
 	b.autoRotate = v.auto_rotate;
 	b.seeThrough = v.see_through;
