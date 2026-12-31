@@ -110,6 +110,7 @@ static PFN_sim_display_set_output_mode g_pfnSetOutputMode = nullptr;
 
 // Global state
 static InputState g_inputState;
+static GsDepthMemory g_depthMemory;  // the 3D depth between runs; loaded before the render thread starts
 // Standalone demo: bare TAB toggles the HUD (displayxr::common defaults to
 // SHIFT+TAB so runtime test apps don't shadow the workspace shell's
 // focus-cycle binding).
